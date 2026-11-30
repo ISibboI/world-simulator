@@ -1430,8 +1430,8 @@ impl Planet {
 
     /// Puts the carbon the carbon cycle buried in the sea floor in the step into the crust
     /// samples (#234, see [`crate::tectonics::Simulation::alter_sea_floor`]). In the first step,
-    /// the sea floor of the start first gets the carbon of its alteration at the steady uptake
-    /// of that step. Does nothing unless the samples carry the altered crust's carbon.
+    /// the sea floor of the start first gets the carbon of its alteration: the seafloor law's
+    /// uptake at that step's CO₂ and bottom water, over its age. Does nothing unless the samples carry the altered crust's carbon.
     fn alter_sea_floor(&mut self, dt: f64) {
         let params = self.carbon.params();
         if !params.altered_crust_samples {
@@ -1439,10 +1439,9 @@ impl Planet {
         }
         let tau = params.alteration_time;
         let state = *self.carbon.state();
-        // At the first step that makes new sea floor (its rate sets the uptake).
-        if !self.altered_initialized && state.steady_seafloor_uptake > 0.0 {
+        if !self.altered_initialized {
             self.altered_initialized = true;
-            let uptake = state.steady_seafloor_uptake;
+            let uptake = state.seafloor_uptake;
             let carbon = self.tectonics.initialize_altered_carbon(uptake, tau);
             info!(
                 uptake = %format_args!("{uptake:.4} mol/kg"),

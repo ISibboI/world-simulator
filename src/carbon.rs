@@ -411,11 +411,11 @@ pub struct CarbonState {
     pub arc_wedge: f64,
     pub arc_carbonate: f64,
     pub arc_altered: f64,
-    /// The seafloor uptake (mol per kg of new crust) of a steady state at the step's rates:
-    /// the sink per kg when the cycle is active; while the CO₂ is held, the seafloor share of
-    /// the degassing including the return of the altered crust it feeds (#234), which the sea
-    /// floor of the start is given ([`crate::tectonics::Simulation::initialize_altered_carbon`]).
-    pub steady_seafloor_uptake: f64,
+    /// The seafloor weathering law's uptake (mol per kg of new crust, at most
+    /// [`CarbonParams::seafloor_max_carbon`]) at the step's CO₂ and bottom water, with φ = 1
+    /// while the CO₂ is held: what the sea floor of the start is given over its age (#234,
+    /// [`crate::tectonics::Simulation::initialize_altered_carbon`]).
+    pub seafloor_uptake: f64,
 }
 
 /// Carbon reservoirs and cumulative flows of the cycle (mol), for the partition and the
@@ -993,25 +993,10 @@ impl CarbonCycle {
                 budget.altered_crust_to_mantle += subducted - years * altered_crust_return;
             }
         }
-        let steady_seafloor_uptake = if ridge_crust > 0.0 {
-            if active {
-                sinks.seafloor / ridge_crust
-            } else {
-                // The seafloor share `s` of the degassing `D + r B` with the return `r B` of the
-                // burial `B` it feeds: `B = s D / (1 − r s)`.
-                let share = if sinks.total() > 0.0 {
-                    sinks.seafloor / sinks.total()
-                } else {
-                    0.0
-                };
-                let returned = params.slab_return.clamp(0.0, 1.0);
-                (degassing - altered_crust_return) * share
-                    / (1.0 - returned * share).max(1e-9)
-                    / ridge_crust
-            }
-        } else {
-            0.0
-        };
+        // The law's uptake per kg of new crust at the step's CO₂ and bottom water (φ = 1 while
+        // held, as the sinks), for the sea floor of the start (#234).
+        let law_seafloor_uptake =
+            seafloor_uptake(params, phi, x_new, input.deep_water_temperature, predicted);
         if self.phi.is_some() && params.slab_age > 0.0 && ridge_crust > 0.0 {
             let uptake = sinks.seafloor / ridge_crust;
             let weight = 1.0 - math::exp(-input.years / (params.slab_age * 1e6));
@@ -1044,7 +1029,7 @@ impl CarbonCycle {
                 - params.wedge_carbon * rates.subducted
                 - altered_crust_return,
             arc_altered: altered_crust_return,
-            steady_seafloor_uptake,
+            seafloor_uptake: law_seafloor_uptake,
         };
         forcing
     }
