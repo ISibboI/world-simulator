@@ -113,17 +113,35 @@ same parameters), the altered part as the rest.
 ### Runtime
 
 1084 ± 153 s against 1186 ± 138 s on GitHub. The barren runs were split over two machine classes
-(929–1256 s), so the difference cannot be resolved. The modern runs on one class: see §2. The
+(929–1256 s), so the difference cannot be resolved (modern: see §2). The
 per-step placement and the snapshot line are each one pass over the samples.
 
 ## 2. Modern biosphere (regression check)
 
-See §2 below (filled after the run on `cb6ecbc`). A first run on `8c70727` (initial seeding at
-the first step's steady share, see plan §7) gave, against #227: pCO₂ ~same (φ clamped at 3 in
-both, a known modern-only issue), 24.2 ± 0.5 vs 24.2 ± 0.2 °C, arcs 7.15 vs 7.00 Tmol/yr (altered
-crust 3.57, carbonate 1.81, wedge 1.82), seafloor sink 7.0 vs 6.5. The booked reservoir of
-#227 stayed positive in the modern runs (min 61–136 × 10¹⁸ mol); with #234 it is 92–190. Lost
-0.18 × 10¹⁸ mol, closure ≤ 4 × 10⁻¹³.
+`--biosphere modern --epoch 4`, 4 seeds, final code `cb6ecbc` (local machines) against #227's
+`39a4eeb` (GitHub). Modern is a regression check only; φ is clamped at 3 in both (a known
+modern-only issue, not addressed here).
+
+| 200–1000 Myr | #227 | #234 |
+|---|---|---|
+| pCO₂ (ppm) | 1060 ± 120 | 1250 ± 70 |
+| temperature (°C) | 24.2 ± 0.2 | 24.5 ± 0.7 |
+| arcs (Tmol/yr) | 7.00 ± 0.56 | 7.10 ± 0.54 (wedge 1.71, carbonate 1.88, altered crust 3.54) |
+| sinks: land / sea floor | 5.45 / 6.48 | 4.98 / 7.00 |
+| metamorphic | 0.50 ± 0.16 | 0.42 ± 0.11 |
+| altered sea floor, minimum at the 20 Myr snapshots (10¹⁸ mol) | 61–136 (booked) | 100–165 |
+| lost / closure | — / ≤ 4e-13 | 0.22 × 10¹⁸ mol / ≤ 3.5e-13 |
+
+- The start's sea floor is seeded with only 0.0084 mol/kg (4.7 × 10¹⁹ mol). The modern preset
+  starts at ~280 ppm, where the law at φ = 1 takes up little, while φ later clamps at 3. The
+  seeded value is the minimum of the reservoir (≥ 0).
+- With φ clamped, the sinks cannot be scaled to balance, so the CO₂ settles where they do. With
+  #234 the seafloor sink is a larger share and the CO₂ ~+18% higher (+0.3 K). This is within
+  what the clamp already makes uncertain.
+- Runtime: the two ensembles ran on different machines (local 1190 ± 23 s against GitHub
+  1310 ± 13 s), so the cost cannot be resolved. An earlier run of `8c70727` on GitHub for both
+  sides gave +7% (1403 against 1310 s), the upper bound of the cost of the per-step placement and
+  the snapshot pass.
 
 ## 3. Checks
 
