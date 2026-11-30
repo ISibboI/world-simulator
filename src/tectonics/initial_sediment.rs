@@ -73,8 +73,9 @@ pub struct InitialSedimentParams {
     /// with the carbonate sediment (`carbon.carbonate_sediment=0`).
     pub carbonate: bool,
     /// Carbonate share of the initial continental cover (platforms and shelf prisms):
-    /// Phanerozoic platforms are ~20–25% carbonate (Ronov 1980); without calcifiers the
-    /// carbonate share of the burial flux, ~10%.
+    /// Phanerozoic platforms are ~20–25% carbonate (Ronov 1980); the young cover of a barren
+    /// planet right after its oceans formed ~3% (the abiotic preset; Precambrian continental cover
+    /// is poor in carbonate, see `notes/issue-200/initial-carbonate.md`).
     pub platform_carbonate: f64,
     /// Terrigenous accumulation on the sea floor at a passive margin (m/Myr; turbidites and
     /// hemipelagic mud of continental rises accumulate at tens to hundreds of m/Myr), decaying

@@ -200,3 +200,7 @@ modern preset).
    return follows it and cannot go negative): follow-up issue.
 4. **Initial carbonate of the barren cover**: 10% now, the planet settles at ~20%; raise the
    default to 20%?
+
+**Decided (Sebastian, 2026-11-30):** 1 ignored for now (focus on the barren planet; #232 changes
+it), 2 → #233, 3 → #234, 4 → **3%** from the literature, not the model's own ~20% (see
+[initial-carbonate.md](initial-carbonate.md), with the runs).
