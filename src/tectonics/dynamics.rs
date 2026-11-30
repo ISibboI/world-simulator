@@ -1063,6 +1063,7 @@ mod tests {
                     let x = simulation.mesh.vertex(local as u32).x;
                     *crust = if index == 0 && x < 0.0 {
                         Crust {
+                            carbon: CrustCarbon::NONE,
                             thickness: 35_000.0,
                             density: crate::isostasy::CONTINENTAL_DENSITY,
                             birth: -1000.0,
@@ -1610,6 +1611,7 @@ mod tests {
         for plate in &mut simulation.plates {
             for crust in plate.crust.iter_mut().flatten() {
                 *crust = Crust {
+                    carbon: CrustCarbon::NONE,
                     thickness: 35_000.0,
                     density: crate::isostasy::CONTINENTAL_DENSITY,
                     birth: -1000.0,
@@ -1741,6 +1743,7 @@ mod tests {
         let mut simulation = Simulation::new(SphereMesh::icosphere(4), 1, params, 1);
         for crust in simulation.plates[0].crust.iter_mut().flatten() {
             *crust = Crust {
+                carbon: CrustCarbon::NONE,
                 thickness: 35_000.0,
                 density: crate::isostasy::CONTINENTAL_DENSITY,
                 birth: -1000.0,

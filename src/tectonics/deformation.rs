@@ -146,6 +146,7 @@ mod tests {
 
     fn continental(thickness: f64) -> Crust {
         Crust {
+            carbon: CrustCarbon::NONE,
             thickness,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,

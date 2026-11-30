@@ -39,9 +39,9 @@ fn erode_overriding_samples(
     ledger: &mut MassLedger,
     cover_budget: &mut CoverBudget,
     rates: &mut SharedSampleRates,
-) -> f64 {
+) -> (f64, f64) {
     if eroded.is_empty() {
-        return 0.0;
+        return (0.0, 0.0);
     }
     // Per eroded sample, in the order of its first event: (sample, events, cells showing it).
     let mut slots: HashMap<Ownership, usize> = HashMap::default();
@@ -102,7 +102,7 @@ fn erode_overriding_samples(
     }
     let mut thinning: Vec<(Ownership, f64)> = thinning.into_iter().collect();
     thinning.sort_unstable_by_key(|&(sample, _)| (sample.plate, sample.local));
-    let mut carbonate = 0.0;
+    let (mut carbonate, mut altered) = (0.0, 0.0);
     for (sample, mut amount) in thinning {
         let Some(crust) = &mut plates[sample.plate as usize].crust[sample.local as usize] else {
             continue;
@@ -114,13 +114,16 @@ fn erode_overriding_samples(
         carbonate += crust.cohort.carbonate * from_sediment * SEDIMENT_ROCK_DENSITY;
         crust.remove_sediment_to(crust.sediment - from_sediment);
         amount -= from_sediment;
+        let carbon = crust.altered_carbon();
         crust.thin_from_below(
             (crust.thickness - amount).max(crust.thickness.min(OCEANIC_THICKNESS)),
         );
+        // The carbon of the eroded crystalline crust goes down with the slab (#234).
+        altered += carbon - crust.altered_carbon();
         ledger.record(Term::SubductionErosion, crust.mass() - before);
         cover_budget.record_change(CoverTerm::SubductionErosion, &column, crust);
     }
-    carbonate
+    (carbonate, altered)
 }
 
 impl Simulation {
@@ -174,7 +177,9 @@ impl Simulation {
         // (source sample, receiver sample, thickness, density, (felsic and metasediment
         // fractions, the source's thickness it keeps))
         #[allow(clippy::type_complexity)]
-        let mut transfers: Vec<(usize, usize, f64, f64, (f64, f64, f64))> = Vec::new();
+        let mut transfers: Vec<(usize, usize, f64, f64, (f64, f64, f64), CrustCarbon)> = Vec::new();
+        // Per crust sample: incoming carbon times the incoming mass (#234).
+        let mut carbon_in = vec![CrustCarbon::NONE; self.plates.len() * cell_count];
         let mut touched: Vec<usize> = Vec::new();
         let holes = self.one_cell_holes();
         // Per crust sample: the number of cells showing it.
@@ -254,6 +259,7 @@ impl Simulation {
                         amount,
                         source.density,
                         (source.felsic, source.metasediment, floor),
+                        source.carbon,
                     ));
                 }
             }
@@ -264,7 +270,7 @@ impl Simulation {
                 self.plates[index / cell_count].crust[index % cell_count]
                     .map_or(0.0, |c| c.thickness)
             };
-            for &(from, to, amount, density, (felsic, metasediment, floor)) in &transfers {
+            for &(from, to, amount, density, (felsic, metasediment, floor), carbon) in &transfers {
                 let available = (thickness(from) - floor).max(0.0);
                 let room = (params.max_crust_thickness - thickness(to)).max(0.0);
                 let scaled =
@@ -280,6 +286,7 @@ impl Simulation {
                 flow.2 += scaled * density;
                 flow.3 += scaled * density * felsic;
                 flow.4 += scaled * density * metasediment;
+                carbon_in[to] += carbon * (scaled * density);
             }
             for &(from, to, ..) in &transfers {
                 outflow[from] = 0.0;
@@ -293,6 +300,7 @@ impl Simulation {
                 let (outgoing, incoming, incoming_mass, incoming_felsic, incoming_metasediment) =
                     flows[index];
                 flows[index] = (0.0, 0.0, 0.0, 0.0, 0.0);
+                let incoming_carbon = std::mem::take(&mut carbon_in[index]);
                 let crust = self.plates[plate].crust[local]
                     .as_mut()
                     .expect("flows only between existing samples");
@@ -300,13 +308,14 @@ impl Simulation {
                 // Outgoing crust leaves density and felsic fraction unchanged.
                 crust.thickness -= outgoing;
                 if incoming > 0.0 {
-                    crust.add_crust(
+                    crust.add_crust_with_carbon(
                         incoming,
                         incoming_mass / incoming,
                         (
                             incoming_felsic / incoming_mass.max(1e-9),
                             incoming_metasediment / incoming_mass.max(1e-9),
                         ),
+                        incoming_carbon * (1.0 / incoming_mass.max(1e-9)),
                         params.max_crust_thickness,
                     );
                 }
@@ -461,6 +470,7 @@ impl Simulation {
                 // The crystalline crust is stacked with its own composition, its sediment moves
                 // along as sediment.
                 ledger.record(Term::ShorteningConsumed, -loser_crust.mass());
+                trench_sediment.altered_stacked += loser_crust.altered_carbon();
                 // It is the oceanic lithosphere that shortens: where the overriding crust is
                 // continental, the crust is stacked onto the oceanic side of the zone (next to
                 // the contact), not onto the continental margin.
@@ -489,6 +499,7 @@ impl Simulation {
                     density: loser_crust.density,
                     felsic: loser_crust.felsic,
                     metasediment: loser_crust.metasediment,
+                    carbon: loser_crust.carbon,
                     kind: AdditionKind::Shortening,
                     sediment: loser_crust.sediment,
                     cohort: loser_crust.cohort,
@@ -502,6 +513,7 @@ impl Simulation {
                     .entry(pair_key(winner.plate, contact.loser.plate))
                     .or_default() += 1;
                 ledger.record(Term::CollisionConsumed, -loser_crust.mass());
+                trench_sediment.altered_stacked += loser_crust.altered_carbon();
                 cover_budget.record_removal(
                     CoverTerm::Collision,
                     &loser_crust,
@@ -530,6 +542,9 @@ impl Simulation {
                     felsic: (loser_crust.felsic_mass() + sediment_mass) / mass.max(1e-9),
                     // Stacked into an orogen, it becomes part of the continental basement.
                     metasediment: 0.0,
+                    // The carbon of its crystalline crust stays in it (#234).
+                    carbon: loser_crust.carbon
+                        * (loser_crust.thickness * loser_crust.density / mass.max(1e-9)),
                     kind: AdditionKind::Collision,
                     sediment: 0.0,
                     cohort: Cohort::NONE,
@@ -545,6 +560,8 @@ impl Simulation {
                 };
                 ledger.record(term, -crust_mass);
                 ledger.record(Term::SubductedSediment, -sediment_mass);
+                // The carbon its crystalline crust holds goes down with the slab (#234).
+                trench_sediment.altered_subducted += loser_crust.altered_carbon();
                 // Overlaps at diffuse zones that the last velocity solve did not see converging
                 // (new segments, resampling noise) subduct as elsewhere; counted.
                 if polarities
@@ -575,6 +592,7 @@ impl Simulation {
                         1.0
                     },
                     metasediment: 0.0,
+                    carbon: CrustCarbon::NONE,
                     kind: AdditionKind::Arc,
                     sediment: 0.0,
                     cohort: Cohort::NONE,
@@ -649,6 +667,7 @@ impl Simulation {
                         density: METASEDIMENT_DENSITY,
                         felsic: 1.0,
                         metasediment: 0.0,
+                        carbon: CrustCarbon::NONE,
                         kind: AdditionKind::Accretion,
                         sediment: 0.0,
                         cohort: Cohort::NONE,
@@ -889,7 +908,7 @@ impl Simulation {
         // overriding plate and carries it into the mantle, sediment first. On Earth this and
         // sediment subduction recycle about as much crust as arcs produce. It works on the
         // samples the cells finally show (see `erode_overriding_samples`).
-        trench_sediment.carbonate_subducted += erode_overriding_samples(
+        let (carbonate, altered) = erode_overriding_samples(
             mesh,
             plates,
             owners,
@@ -899,6 +918,8 @@ impl Simulation {
             cover_budget,
             shared_rates,
         );
+        trench_sediment.carbonate_subducted += carbonate;
+        trench_sediment.altered_eroded += altered;
         ResolvedBoundaries {
             additions,
             collisions,
@@ -1122,10 +1143,11 @@ impl Simulation {
                     let share = remaining * weight / total_weight;
                     let fitting = share.min((max_thickness - crust.thickness).max(0.0));
                     let before = crust.mass();
-                    crust.add_crust(
+                    crust.add_crust_with_carbon(
                         fitting,
                         addition.density,
                         (addition.felsic, addition.metasediment),
+                        addition.carbon,
                         max_thickness,
                     );
                     // Sediment moved along goes onto the same cells, without a thickness cap
@@ -1162,10 +1184,11 @@ impl Simulation {
                     .expect("owners always point to existing crust");
                 let fitting = remaining.min((max_thickness - crust.thickness).max(0.0));
                 let before = crust.mass();
-                crust.add_crust(
+                crust.add_crust_with_carbon(
                     fitting,
                     addition.density,
                     (addition.felsic, addition.metasediment),
+                    addition.carbon,
                     max_thickness,
                 );
                 change += crust.mass() - before;
@@ -1232,6 +1255,13 @@ pub struct TrenchSediment {
     pub carbonate_accreted: f64,
     pub carbonate_stacked: f64,
     pub carbonate_decarbonated: f64,
+    /// Carbon of the altered oceanic crust (#234, mol/m² summed over cells, see
+    /// [`Crust::carbon`]): subducted with the slab's crystalline crust, removed from the
+    /// overriding plate's underside by subduction erosion, and stacked onto the upper plate in
+    /// collisions, terrane accretion and diffuse shortening (it stays in the crust).
+    pub altered_subducted: f64,
+    pub altered_eroded: f64,
+    pub altered_stacked: f64,
 }
 
 impl TrenchSediment {
@@ -1474,6 +1504,7 @@ fn stretch_rift_marking(
     let (mut thickness, mut mass, mut felsic, mut sediment) = (0.0, 0.0, 0.0, 0.0);
     let (mut metasediment, mut cohort) = (0.0, [0.0; 2]);
     let mut carbonate = 0.0;
+    let mut carbon = CrustCarbon::NONE;
     // Mass-weighted thickness and thermal fraction of the donors after stretching (repeated
     // stretching compounds in the donors).
     let (mut donor_thickness, mut donor_heat) = (0.0, 0.0);
@@ -1499,6 +1530,7 @@ fn stretch_rift_marking(
         mass += given * crust.density;
         felsic += given * crust.density * crust.felsic;
         metasediment += given * crust.density * crust.metasediment;
+        carbon += crust.carbon * (given * crust.density);
         donor_thickness += given * crust.density * (crust.thickness - given);
         donor_heat += given * crust.density * fraction;
         sediment += crust.sediment * share;
@@ -1515,6 +1547,7 @@ fn stretch_rift_marking(
     let fraction = 1.0 - (1.0 - donor_heat / mass.max(1e-9)) / beta.max(1.0);
     let birth = age_for_thermal_fraction(fraction).map_or(time - 1000.0, |age| time - age);
     let mut crust = Crust {
+        carbon: carbon * (1.0 / mass.max(1e-9)),
         thickness,
         density: mass / thickness.max(1e-9),
         birth,
@@ -1590,6 +1623,7 @@ fn heal_gap(
     let (mut thickness, mut mass, mut sediment, mut felsic) = (0.0, 0.0, 0.0, 0.0);
     let (mut metasediment, mut cohort) = (0.0, [0.0; 2]);
     let mut carbonate = 0.0;
+    let mut carbon = CrustCarbon::NONE;
     let mut birth = f64::NEG_INFINITY;
     let (mut orogeny, mut orogenic, mut rifted) = (NO_OROGENY, 0.0, 0.0);
     let mut reheated = NO_REHEATING;
@@ -1606,6 +1640,7 @@ fn heal_gap(
         mass += given * crust.density;
         felsic += given * crust.density * crust.felsic;
         metasediment += given * crust.density * crust.metasediment;
+        carbon += crust.carbon * (given * crust.density);
         birth = birth.max(crust.birth);
         sediment += crust.sediment * share;
         let given_cohort = crust.cohort.amounts(crust.sediment * share);
@@ -1616,6 +1651,7 @@ fn heal_gap(
         crust.sediment -= crust.sediment * share;
     }
     let mut crust = Crust {
+        carbon: carbon * (1.0 / mass.max(1e-9)),
         thickness,
         density: mass / thickness.max(1e-9),
         birth,
@@ -1651,6 +1687,8 @@ pub(super) struct CrustAddition {
     /// Felsic and metasediment mass fractions (see [`Crust::felsic`], [`Crust::metasediment`]).
     felsic: f64,
     metasediment: f64,
+    /// Carbon of the crystalline crust (#234, mol/kg; see [`Crust::carbon`]).
+    carbon: CrustCarbon,
     kind: AdditionKind,
     /// Sediment (rock-equivalent m over one cell) moved along with the crust, and its cohort
     /// fractions (see [`Crust::cohort`]).
@@ -1745,6 +1783,7 @@ mod tests {
                 if let Some(crust) = crust {
                     if plate == 0 && z > -0.3 {
                         *crust = Crust {
+                            carbon: CrustCarbon::NONE,
                             thickness: 18_000.0,
                             density: crate::isostasy::ARC_DENSITY,
                             birth: -50.0,
@@ -1760,6 +1799,7 @@ mod tests {
                         assert!(crust.resists_subduction() && !crust.is_continental());
                     } else if plate == 1 && continental_upper_plate && z < 0.3 {
                         *crust = Crust {
+                            carbon: CrustCarbon::NONE,
                             thickness: 35_000.0,
                             density: crate::isostasy::CONTINENTAL_DENSITY,
                             birth: -1000.0,
@@ -1814,6 +1854,7 @@ mod tests {
     /// Continental crust of an orogenic belt that was deformed at 400 Myr.
     fn suture_crust() -> Crust {
         Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 35_000.0,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
@@ -1949,6 +1990,7 @@ mod tests {
         simulation.polarities.clear();
         for crust in simulation.plates[0].crust.iter_mut().flatten() {
             *crust = Crust {
+                carbon: CrustCarbon::NONE,
                 thickness: 11_000.0,
                 density: crate::isostasy::CONTINENTAL_DENSITY,
                 birth: -1000.0,
@@ -1987,6 +2029,7 @@ mod tests {
         // Against an intra-oceanic arc too thin to resist subduction on its own, the arc rides
         // over the margin and is accreted onto it instead of subducting below it.
         let arc = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 13_000.0,
             density: crate::isostasy::ARC_DENSITY,
             birth: -50.0,
@@ -2008,6 +2051,7 @@ mod tests {
         );
         // Against a continent, the margin is stacked onto it with its sediment.
         let continent = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 35_000.0,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
@@ -2055,6 +2099,7 @@ mod tests {
             density: crate::isostasy::ARC_DENSITY,
             felsic: 0.4,
             metasediment: 0.0,
+            carbon: CrustCarbon::NONE,
             kind: AdditionKind::Arc,
             sediment: 0.0,
             cohort: Cohort::NONE,
@@ -2087,6 +2132,7 @@ mod tests {
         let mut simulation = single_plate();
         for crust in simulation.plates[0].crust.iter_mut().flatten() {
             *crust = Crust {
+                carbon: CrustCarbon::NONE,
                 thickness: 35_000.0,
                 density: crate::isostasy::CONTINENTAL_DENSITY,
                 birth: -1000.0,
@@ -2245,6 +2291,7 @@ mod tests {
             density: crate::isostasy::CONTINENTAL_DENSITY,
             felsic: 1.0,
             metasediment: 0.0,
+            carbon: CrustCarbon::NONE,
             sediment: 0.0,
             cohort: Cohort::NONE,
             kind: AdditionKind::Collision,
@@ -2279,6 +2326,7 @@ mod tests {
             density: crate::isostasy::CONTINENTAL_DENSITY,
             felsic: 1.0,
             metasediment: 0.0,
+            carbon: CrustCarbon::NONE,
             sediment: 0.0,
             cohort: Cohort::NONE,
             kind: AdditionKind::Collision,
@@ -2555,6 +2603,7 @@ mod tests {
         let cell = 100u32;
         let local = simulation.owners[cell as usize].local as usize;
         simulation.plates[0].crust[local] = Some(Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 70_000.0,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
@@ -3012,6 +3061,7 @@ mod tests {
         // Plate 1 (north) is a continent: it overrides, and the oceanic plate shortens.
         for crust in simulation.plates[1].crust.iter_mut().flatten() {
             *crust = Crust {
+                carbon: CrustCarbon::NONE,
                 thickness: 35_000.0,
                 density: crate::isostasy::CONTINENTAL_DENSITY,
                 birth: -1000.0,

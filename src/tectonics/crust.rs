@@ -106,6 +106,66 @@ pub struct Crust {
     /// Diagnostic tracers of the tracked cohort of continental cover (see
     /// `Simulation::start_cover_cohort` and [`Cohort`]). Nothing in the simulation reads them.
     pub cohort: Cohort,
+    /// Carbon held in the crystalline crust (#234, see [`CrustCarbon`]).
+    pub carbon: CrustCarbon,
+}
+
+/// Carbon held in the crystalline crust of a sample (#234), in mol C per kg of crystalline
+/// crust (`thickness · density`): the carbonate that seafloor weathering put into the altered
+/// oceanic crust (veins, breccias, amygdales). A tracer like [`Crust::felsic`]: mixed by mass
+/// where crystalline crust is added or mixed, kept as a concentration where crust is removed
+/// (the carbon leaves with the mass), none in new crust. Further kinds of carbon in the
+/// crystalline crust (marble, #233) are further fields with the same rules.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CrustCarbon {
+    /// Carbon of the altered oceanic crust (mol/kg).
+    pub altered: f64,
+}
+
+impl CrustCarbon {
+    /// No carbon (new crust).
+    pub const NONE: Self = Self { altered: 0.0 };
+
+    /// The mass-weighted mean of `a` in `mass_a` and `b` in `mass_b` (kg or kg/m²); `a` if both
+    /// masses are zero.
+    pub fn mix(mass_a: f64, a: Self, mass_b: f64, b: Self) -> Self {
+        let total = mass_a + mass_b;
+        if total > 0.0 {
+            (a * mass_a + b * mass_b) * (1.0 / total)
+        } else {
+            a
+        }
+    }
+
+    /// Whether every field is finite and not negative.
+    #[cfg(test)]
+    pub fn is_valid(self) -> bool {
+        self.altered.is_finite() && self.altered >= 0.0
+    }
+}
+
+impl std::ops::Add for CrustCarbon {
+    type Output = Self;
+    fn add(self, other: Self) -> Self {
+        Self {
+            altered: self.altered + other.altered,
+        }
+    }
+}
+
+impl std::ops::AddAssign for CrustCarbon {
+    fn add_assign(&mut self, other: Self) {
+        *self = *self + other;
+    }
+}
+
+impl std::ops::Mul<f64> for CrustCarbon {
+    type Output = Self;
+    fn mul(self, factor: f64) -> Self {
+        Self {
+            altered: self.altered * factor,
+        }
+    }
 }
 
 /// Diagnostic tracers of the cover cohort (#34, #35): the mass fraction of a sample's sediment
@@ -386,7 +446,25 @@ impl Crust {
         &mut self,
         thickness: f64,
         density: f64,
+        tracers: (f64, f64),
+        max_thickness: f64,
+    ) {
+        self.add_crust_with_carbon(
+            thickness,
+            density,
+            tracers,
+            CrustCarbon::NONE,
+            max_thickness,
+        );
+    }
+
+    /// [`Crust::add_crust`] of crust that carries the carbon `carbon` (#234, mol/kg).
+    pub(super) fn add_crust_with_carbon(
+        &mut self,
+        thickness: f64,
+        density: f64,
         (felsic, metasediment): (f64, f64),
+        carbon: CrustCarbon,
         max_thickness: f64,
     ) {
         let total = self.thickness + thickness;
@@ -394,6 +472,7 @@ impl Crust {
         if mass + added > 0.0 {
             self.felsic = (mass * self.felsic + added * felsic) / (mass + added);
             self.metasediment = (mass * self.metasediment + added * metasediment) / (mass + added);
+            self.carbon = CrustCarbon::mix(mass, self.carbon, added, carbon);
         }
         if total > 0.0 {
             self.density = (mass + added) / total;
@@ -490,6 +569,11 @@ impl Crust {
             0.0
         };
         amount
+    }
+
+    /// Carbon (mol/m², #234) of the altered oceanic crust held in the crystalline crust.
+    pub fn altered_carbon(&self) -> f64 {
+        self.thickness * self.density * self.carbon.altered
     }
 
     /// Areal mass (kg/m²) of the felsic part of the crystalline crust.
@@ -593,6 +677,7 @@ pub fn oceanic_depth(age: f64) -> f64 {
 /// New oceanic crust formed at the simulated time `time` (Myr).
 pub(super) fn new_oceanic_crust(time: f64) -> Crust {
     Crust {
+        carbon: CrustCarbon::NONE,
         thickness: OCEANIC_THICKNESS,
         density: OCEANIC_DENSITY,
         birth: time,
@@ -653,6 +738,7 @@ mod tests {
     #[test]
     fn a_new_orogeny_deforms_the_whole_sample() {
         let mut crust = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 35_000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
@@ -717,6 +803,7 @@ mod tests {
         assert!((eroded.basement().thickness - OCEANIC_THICKNESS).abs() < 200.0);
         // A thinned continental margin with a metasediment wedge still jams a trench.
         let mut margin = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 9000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
@@ -746,6 +833,7 @@ mod tests {
     #[test]
     fn only_continental_lithosphere_keeps_the_orogeny_mark() {
         let belt = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 35_000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
@@ -775,6 +863,7 @@ mod tests {
     #[test]
     fn sediment_wedges_on_stretched_margins_resist_subduction() {
         let margin = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 11_000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,

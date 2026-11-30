@@ -73,6 +73,10 @@ pub struct Planet {
     /// time, the cohort's initial mass (Gt) and the budgets at the start.
     cover_cohort_time: f64,
     cover_cohort: Option<(f64, f64, CoverBudget, CoverExport)>,
+    /// Whether the sea floor of the start was given the carbon of its alteration (#234), and
+    /// the carbon (mol) the seafloor sink put into the crust so far.
+    altered_initialized: bool,
+    altered_placed: f64,
     /// Changes of the area of closed depressions below sea level between steps, summed (cells).
     inland_change: f64,
     /// Cells that the last erosion step saw as ocean on the sample surface but not on the
@@ -356,6 +360,16 @@ pub struct CarbonPartition {
     pub residual: f64,
     /// Mass (kg) of CO₂ that decarbonation took out of the rock.
     pub decarbonated_co2: f64,
+}
+
+/// The carbon of the altered crust carried by the samples (#234, mol; see
+/// [`Planet::altered_partition`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AlteredPartition {
+    pub inventory: Option<f64>,
+    pub initial: f64,
+    pub lost: f64,
+    pub eroded_to_mantle: f64,
 }
 
 /// The carbonate of the last step and so far (#200).
@@ -646,6 +660,8 @@ impl Planet {
             cover_export: CoverExport::default(),
             cover_cohort_time: f64::INFINITY,
             cover_cohort: None,
+            altered_initialized: false,
+            altered_placed: 0.0,
             inland_change: 0.0,
             ocean_mismatch: 0,
             regolith: RegolithFields::new(cell_count),
@@ -720,6 +736,16 @@ impl Planet {
         &self.carbonate
     }
 
+    /// The carbon cycle's reservoirs and cumulative flows (#200, #234).
+    pub fn carbon_budget(&self) -> &crate::carbon::CarbonBudget {
+        self.carbon.budget()
+    }
+
+    /// The carbon the seafloor sink put into the crust samples so far (mol, #234).
+    pub fn altered_placed(&self) -> f64 {
+        self.altered_placed
+    }
+
     /// The carbon reservoirs and their closure (#200, see `notes/issue-200/plan.md` §4).
     pub fn carbon_partition(&self) -> CarbonPartition {
         use crate::carbonate::{CARBONATE_MOLAR_MASS as M, CO2_MOLAR_MASS};
@@ -735,19 +761,27 @@ impl Planet {
             - accreted
             - stacked;
         let lost = (counted - inventory) / M;
+        // The altered crust (#234): carried by the samples, or #196's booked reservoir. Carbon
+        // that left the samples by no counted process (merges, removed plates, the thickness
+        // cap) went into the mantle; eroded carbon became sediment carbonate (without the
+        // carbonate sediment, it is booked to the mantle as well).
+        let altered = self.altered_partition();
         let partition = CarbonPartition {
             exogenic: state.carbon,
             sediment: inventory / M,
-            altered_crust: budget.altered_crust,
-            buffers: budget.buffers[0] + budget.buffers[1],
+            altered_crust: altered.inventory.unwrap_or(budget.altered_crust),
+            buffers: budget.buffers.iter().sum(),
             crust,
             to_mantle: budget.carbonate_to_mantle
                 + budget.altered_crust_to_mantle
+                + budget.altered_to_mantle
                 + budget.before_start
-                + lost,
-            lost,
+                + lost
+                + altered.lost
+                + altered.eroded_to_mantle,
+            lost: lost + altered.lost,
             mantle_degassing: budget.mantle_degassing,
-            initial: budget.initial + flows.initial / M,
+            initial: budget.initial + flows.initial / M + altered.initial,
             reduced_gases: budget.reduced_gases,
             held: budget.held,
             residual: 0.0,
@@ -765,6 +799,28 @@ impl Planet {
                 - partition.reduced_gases
                 - partition.held,
             ..partition
+        }
+    }
+
+    /// The carbon of the altered crust carried by the samples (#234), in mol: the inventory
+    /// (`None` without the tracking), the initial carbon, what left the samples by no counted
+    /// process, and eroded carbon booked to the mantle (without carbonate sediment).
+    pub fn altered_partition(&self) -> AlteredPartition {
+        if !self.carbon.params().altered_crust_samples {
+            return AlteredPartition::default();
+        }
+        let inventory = self.tectonics.altered_carbon_inventory();
+        let (flows, subducted, _) = self.tectonics.altered_carbon_flows();
+        let eroded_to_mantle = if self.carbon.params().carbonate_sediment {
+            0.0
+        } else {
+            flows.eroded
+        };
+        AlteredPartition {
+            inventory: Some(inventory),
+            initial: flows.initial,
+            lost: flows.initial + flows.deposited - subducted - flows.eroded - inventory,
+            eroded_to_mantle,
         }
     }
 
@@ -906,6 +962,7 @@ impl Planet {
         };
         let simulation = &self.tectonics;
         let carbonate = self.carbon.params().carbonate_sediment;
+        let altered = self.carbon.params().altered_crust_samples;
         add(simulation.time().to_bits());
         let elevation = simulation.surface_elevations();
         let temperature = &self.temperature().annual_mean;
@@ -932,6 +989,10 @@ impl Planet {
             // model without it.
             if carbonate {
                 add(crust.cohort.carbonate.to_bits());
+            }
+            // Likewise the altered crust's carbon (#234).
+            if altered {
+                add(crust.carbon.altered.to_bits());
             }
         }
         hash
@@ -1196,6 +1257,7 @@ impl Planet {
             );
             let cohort_before = self.tectonics.cover_cohort_eroded();
             let carbonate_before = self.tectonics.carbonate_flows().0.surface;
+            let altered_before = self.tectonics.altered_carbon_flows().0.eroded;
             self.tectonics.apply_surface_changes(
                 &result.bedrock_delta,
                 &result.sediment_delta,
@@ -1203,6 +1265,10 @@ impl Planet {
             );
             let cohort_after = self.tectonics.cover_cohort_eroded();
             recycled = carbonate_before - self.tectonics.carbonate_flows().0.surface;
+            // The carbonate of eroded altered crust (#234) dissolves and precipitates again
+            // like eroded carbonate sediment.
+            recycled += (self.tectonics.altered_carbon_flows().0.eroded - altered_before)
+                * crate::carbonate::CARBONATE_MOLAR_MASS;
             if self.carbon.params().carbonate_sediment {
                 deposits = result
                     .sediment_delta
@@ -1337,6 +1403,7 @@ impl Planet {
             self.temperature.params_mut().greenhouse_forcing = forcing;
         }
         info!(time = %format_args!("{time:.1}"), "{}", self.carbon.state().summary());
+        self.alter_sea_floor(dt);
         // The step that ends the phase is the last of the calibration.
         if self.ramp_up.observe(
             time,
@@ -1359,6 +1426,32 @@ impl Planet {
             }
         }
         land
+    }
+
+    /// Puts the carbon the carbon cycle buried in the sea floor in the step into the crust
+    /// samples (#234, see [`crate::tectonics::Simulation::alter_sea_floor`]). In the first step,
+    /// the sea floor of the start first gets the carbon of its alteration at the steady uptake
+    /// of that step. Does nothing unless the samples carry the altered crust's carbon.
+    fn alter_sea_floor(&mut self, dt: f64) {
+        let params = self.carbon.params();
+        if !params.altered_crust_samples {
+            return;
+        }
+        let tau = params.alteration_time;
+        let state = *self.carbon.state();
+        // At the first step that makes new sea floor (its rate sets the uptake).
+        if !self.altered_initialized && state.steady_seafloor_uptake > 0.0 {
+            self.altered_initialized = true;
+            let uptake = state.steady_seafloor_uptake;
+            let carbon = self.tectonics.initialize_altered_carbon(uptake, tau);
+            info!(
+                uptake = %format_args!("{uptake:.4} mol/kg"),
+                carbon = %format_args!("{carbon:.3e} mol"),
+                "The sea floor of the start holds the carbon of its alteration"
+            );
+        }
+        let carbon = state.seafloor_burial.max(0.0) * dt * 1e6;
+        self.altered_placed += self.tectonics.alter_sea_floor(carbon, tau);
     }
 
     /// Precipitates the carbonate of the step (#200): the carbon cycle's land burial and the
@@ -2214,6 +2307,75 @@ mod tests {
         assert_eq!(planet.tectonics().carbonate_inventory(), 0.0);
         assert_eq!(planet.carbonate().stats.new, 0.0);
         assert!(planet.carbonate().deposit.iter().all(|&d| d == 0.0));
+    }
+
+    /// The altered crust carried by the samples (#234) closes the carbon books, held and
+    /// active, with and without the carbonate sediment: the sea floor of the start gets carbon,
+    /// the seafloor burial is put into the crust exactly, nothing goes negative, and what left
+    /// the samples by no counted process is small and never negative (no carbon is created).
+    #[test]
+    fn altered_crust_samples_close_the_carbon_books() {
+        for (phi, carbonate) in [(f64::NAN, true), (1.0, true), (1.0, false)] {
+            let carbon = CarbonParams {
+                phi,
+                carbonate_sediment: carbonate,
+                ..CarbonParams::default()
+            };
+            let mut planet = carbonate_planet(carbon, carbonate);
+            let mut buried = 0.0;
+            for step in 0..8 {
+                planet.step(1.0);
+                buried += planet.carbon_state().seafloor_burial * 1e6;
+                let p = planet.carbon_partition();
+                let scale = p.exogenic + p.sediment + p.altered_crust;
+                // Without the carbonate sediment the land burial is not booked (#200).
+                if carbonate {
+                    assert!(p.residual.abs() <= 1e-9 * scale, "{phi} {step}: {p:?}");
+                }
+                assert!(p.altered_crust >= 0.0, "{phi} {step}: {p:?}");
+                let altered = planet.altered_partition();
+                assert!(altered.lost >= -1e-9 * scale, "{altered:?}");
+                assert!(
+                    altered.lost <= 0.05 * p.altered_crust.max(1.0),
+                    "{altered:?}"
+                );
+            }
+            let altered = planet.altered_partition();
+            assert!(altered.initial > 0.0, "{phi}: {altered:?}");
+            assert!(planet.carbon_partition().altered_crust > 0.0);
+            assert!(
+                (planet.altered_placed() / buried - 1.0).abs() < 1e-9,
+                "{} vs {buried}",
+                planet.altered_placed()
+            );
+            assert!(
+                planet
+                    .tectonics()
+                    .crust_samples()
+                    .all(|crust| crust.carbon.is_valid())
+            );
+            let budget = planet.carbon_budget();
+            assert_eq!(budget.altered_crust, 0.0);
+            assert!(budget.altered_arcs > 0.0, "{budget:?}");
+        }
+    }
+
+    /// Switched off (#234), no crust carries the altered crust's carbon, and the booked
+    /// reservoir of #196 is used.
+    #[test]
+    fn altered_crust_samples_off_leaves_no_carbon_in_the_crust() {
+        let carbon = CarbonParams {
+            altered_crust_samples: false,
+            ..CarbonParams::default()
+        };
+        let mut planet = carbonate_planet(carbon, true);
+        for _ in 0..3 {
+            planet.step(1.0);
+        }
+        assert_eq!(planet.tectonics().altered_carbon_inventory(), 0.0);
+        assert_eq!(planet.altered_placed(), 0.0);
+        assert_eq!(planet.carbon_budget().buffers[2], 0.0);
+        assert_eq!(planet.carbon_budget().altered_arcs, 0.0);
     }
 
     /// A step taken part by part with reads in between (as by a simulation paused inside a
