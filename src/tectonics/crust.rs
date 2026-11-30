@@ -114,17 +114,23 @@ pub struct Crust {
 /// crust (`thickness · density`): the carbonate that seafloor weathering put into the altered
 /// oceanic crust (veins, breccias, amygdales). A tracer like [`Crust::felsic`]: mixed by mass
 /// where crystalline crust is added or mixed, kept as a concentration where crust is removed
-/// (the carbon leaves with the mass), none in new crust. Further kinds of carbon in the
-/// crystalline crust (marble, #233) are further fields with the same rules.
+/// (the carbon leaves with the mass), none in new crust. Marble (#233) follows the same rules.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CrustCarbon {
     /// Carbon of the altered oceanic crust (mol/kg).
     pub altered: f64,
+    /// Carbonate carbon that became part of the crystalline crust (#233, mol/kg): marble of
+    /// burial metamorphism and orogens and the carbonate of accretionary wedges. It weathers
+    /// like limestone when eroded, decarbonates in later orogenies and subducts as carbonate.
+    pub marble: f64,
 }
 
 impl CrustCarbon {
     /// No carbon (new crust).
-    pub const NONE: Self = Self { altered: 0.0 };
+    pub const NONE: Self = Self {
+        altered: 0.0,
+        marble: 0.0,
+    };
 
     /// The mass-weighted mean of `a` in `mass_a` and `b` in `mass_b` (kg or kg/m²); `a` if both
     /// masses are zero.
@@ -140,7 +146,10 @@ impl CrustCarbon {
     /// Whether every field is finite and not negative.
     #[cfg(test)]
     pub fn is_valid(self) -> bool {
-        self.altered.is_finite() && self.altered >= 0.0
+        self.altered.is_finite()
+            && self.altered >= 0.0
+            && self.marble.is_finite()
+            && self.marble >= 0.0
     }
 }
 
@@ -149,6 +158,7 @@ impl std::ops::Add for CrustCarbon {
     fn add(self, other: Self) -> Self {
         Self {
             altered: self.altered + other.altered,
+            marble: self.marble + other.marble,
         }
     }
 }
@@ -164,6 +174,7 @@ impl std::ops::Mul<f64> for CrustCarbon {
     fn mul(self, factor: f64) -> Self {
         Self {
             altered: self.altered * factor,
+            marble: self.marble * factor,
         }
     }
 }
@@ -493,11 +504,21 @@ impl Crust {
 
     /// Thins the crystalline crust to `thickness` (not thicker than now) from below (thickness
     /// caps, subduction erosion of the underside): the basement goes first.
+    /// Marble (#233), which lies in the upper crust, stays in the column (up to pure carbonate).
     pub(super) fn thin_from_below(&mut self, thickness: f64) {
         let thickness = thickness.clamp(0.0, self.thickness);
         let meta = self.metasediment_mass();
+        let marble = self.marble_carbon();
         self.thickness = thickness;
         self.set_metasediment_mass(meta);
+        if marble > 0.0 {
+            let mass = self.thickness * self.density;
+            self.carbon.marble = if mass > 0.0 {
+                (marble / mass).min(1.0 / crate::carbonate::CARBONATE_MOLAR_MASS)
+            } else {
+                0.0
+            };
+        }
     }
 
     fn set_metasediment_mass(&mut self, meta: f64) {
@@ -574,6 +595,11 @@ impl Crust {
     /// Carbon (mol/m², #234) of the altered oceanic crust held in the crystalline crust.
     pub fn altered_carbon(&self) -> f64 {
         self.thickness * self.density * self.carbon.altered
+    }
+
+    /// Carbon (mol/m², #233) of the marble held in the crystalline crust.
+    pub fn marble_carbon(&self) -> f64 {
+        self.thickness * self.density * self.carbon.marble
     }
 
     /// Areal mass (kg/m²) of the felsic part of the crystalline crust.

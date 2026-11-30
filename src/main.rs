@@ -1269,6 +1269,7 @@ fn snapshot(
         log_regolith(planet);
         log_carbonate(planet, previous_carbonate, years);
         log_altered_crust(planet, previous_carbonate, years);
+        log_marble(planet, previous_carbonate, years);
         let trench = &statistics.trench_sediment;
         info!(
             "    sediment turned into crust (Gt/yr): burial metamorphism {:.2} on continental \
@@ -2039,14 +2040,18 @@ struct CarbonateSnapshot {
     budget: crate::carbon::CarbonBudget,
     altered: [f64; 4],
     subducted_crust: f64,
+    /// The marble's flows (#233, mol).
+    marble: crate::tectonics::MarbleFlows,
 }
 
 fn carbonate_snapshot(planet: &Planet) -> CarbonateSnapshot {
     let drivers = planet.tectonics().carbon_drivers();
     CarbonateSnapshot {
         stats: planet.carbonate().stats,
-        subducted_carbonate: drivers.subducted_carbonate,
+        // The sediment's carbonate (the drivers add the marble, #233).
+        subducted_carbonate: planet.tectonics().carbonate_flows().1[0],
         subducted_sediment: drivers.subducted_sediment,
+        marble: planet.tectonics().marble_flows(),
         budget: *planet.carbon_budget(),
         altered: {
             let (flows, subducted, stacked) = planet.tectonics().altered_carbon_flows();
@@ -2054,6 +2059,65 @@ fn carbonate_snapshot(planet: &Planet) -> CarbonateSnapshot {
         },
         subducted_crust: drivers.subducted_crust,
     }
+}
+
+/// Logs the marble carried by the samples (#233) since the last snapshot: the reservoir, where
+/// it formed, what heating again, subduction and erosion took from it, what was lost, and where
+/// it sits.
+fn log_marble(planet: &Planet, previous: &CarbonateSnapshot, years: f64) {
+    let marble = planet.marble_partition();
+    let Some(inventory) = marble.inventory else {
+        return;
+    };
+    let (now, before) = (planet.tectonics().marble_flows(), &previous.marble);
+    let tmol = |now: f64, before: f64| (now - before) / years / 1e12;
+    let simulation = planet.tectonics();
+    // Marble (mol) and crystalline mass (kg/m²) on crust of continental origin and on other
+    // crust; the largest concentration.
+    let (mut continental, mut other, mut max) = ([0.0; 2], [0.0; 2], 0.0f64);
+    for crust in simulation.crust_samples() {
+        max = max.max(crust.carbon.marble);
+        let bin = if crust.is_continental_origin() {
+            &mut continental
+        } else {
+            &mut other
+        };
+        bin[0] += crust.marble_carbon();
+        bin[1] += crust.thickness * crust.density;
+    }
+    // Carbonate mass fraction of the bedrock at the land surface (cells above sea level).
+    let (mut land, mut land_cells) = (0.0, 0.0f64);
+    for cell in 0..simulation.mesh().len() as u32 {
+        if simulation.surface_elevation(cell) >= 0.0 {
+            land += simulation.surface_crust(cell).carbon.marble
+                * crate::carbonate::CARBONATE_MOLAR_MASS;
+            land_cells += 1.0;
+        }
+    }
+    let p = planet.carbon_partition();
+    info!(
+        "    marble (#233): reservoir {:.3}e18 mol ({:.0}% on crust of continental origin; {:.0}% \
+         of the crust's carbonate), lost {:.4}e18 | formed {:.3} Tmol/yr (burial {:.3}, \
+         collisions {:.3}, wedges {:.3}) | heated again in collisions {:.3}, decarbonated {:.3} \
+         | subducted {:.3}, eroded {:.3} | mol/kg: continental {:.4}, other {:.4}, max sample \
+         {:.3}; carbonate in land bedrock {:.3}%",
+        inventory / 1e18,
+        100.0 * continental[0] / (continental[0] + other[0]).max(1e-30),
+        100.0 * p.crust / (p.crust + p.sediment).max(1e-30),
+        marble.lost / 1e18,
+        tmol(now.formed(), before.formed()),
+        tmol(now.burial, before.burial),
+        tmol(now.collision, before.collision),
+        tmol(now.accretion, before.accretion),
+        tmol(now.stacked, before.stacked),
+        tmol(now.decarbonated, before.decarbonated),
+        tmol(now.subducted, before.subducted),
+        tmol(now.eroded, before.eroded),
+        continental[0] / continental[1].max(1e-30),
+        other[0] / other[1].max(1e-30),
+        max,
+        100.0 * land / land_cells.max(1.0),
+    );
 }
 
 /// Logs the carbon of the altered oceanic crust carried by the samples (#234) since the last

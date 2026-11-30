@@ -372,6 +372,15 @@ pub struct AlteredPartition {
     pub eroded_to_mantle: f64,
 }
 
+/// The marble carried by the samples (#233, mol; see [`Planet::marble_partition`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MarblePartition {
+    pub inventory: Option<f64>,
+    pub lost: f64,
+    pub decarbonated: f64,
+    pub initial: f64,
+}
+
 /// The carbonate of the last step and so far (#200).
 pub struct CarbonateFields {
     /// Carbonate precipitated per cell in the last step (rock-equivalent m/Myr).
@@ -574,7 +583,7 @@ impl LakeClimateContrast {
 
 impl Planet {
     pub fn new(
-        tectonics: Simulation,
+        mut tectonics: Simulation,
         climate: ClimateParams,
         temperature: TemperatureParams,
         carbon: CarbonParams,
@@ -582,6 +591,8 @@ impl Planet {
         erosion: Option<ErosionParams>,
         planet_radius: f64,
     ) -> Self {
+        // Marble (#233) needs the carbonate sediment it forms from.
+        tectonics.set_marble(carbon.marble && carbon.carbonate_sediment);
         let climate = Climate::new(tectonics.mesh(), planet_radius, climate);
         let deep_water_latitude = carbon.deep_water_latitude.to_radians();
         let deep_water_cells = (0..tectonics.mesh().len() as u32)
@@ -753,8 +764,13 @@ impl Planet {
         let budget = *self.carbon.budget();
         let inventory = self.tectonics.carbonate_inventory();
         let (flows, [subducted, accreted, stacked, collided]) = self.tectonics.carbonate_flows();
-        // In the crust: accreted, and metamorphosed or stacked without decarbonating.
-        let crust = (accreted + stacked - collided - flows.metamorphosed - flows.decarbonated) / M;
+        // In the crust: accreted, and metamorphosed or stacked without decarbonating; with the
+        // marble tracer (#233) what the samples hold, and the marble that left them by no
+        // counted process (the thickness cap, merges, removed plates) went into the mantle.
+        let marble = self.marble_partition();
+        let crust = marble.inventory.unwrap_or(
+            (accreted + stacked - collided - flows.metamorphosed - flows.decarbonated) / M,
+        );
         // Carbonate that left the sediment by no counted process (lost with removed crust).
         let counted = flows.initial + flows.deposited + flows.surface + flows.metamorphosed
             - subducted
@@ -778,14 +794,16 @@ impl Planet {
                 + budget.before_start
                 + lost
                 + altered.lost
-                + altered.eroded_to_mantle,
-            lost: lost + altered.lost,
+                + altered.eroded_to_mantle
+                + marble.lost,
+            lost: lost + altered.lost + marble.lost,
             mantle_degassing: budget.mantle_degassing,
-            initial: budget.initial + flows.initial / M + altered.initial,
+            initial: budget.initial + flows.initial / M + altered.initial + marble.initial,
             reduced_gases: budget.reduced_gases,
             held: budget.held,
             residual: 0.0,
-            decarbonated_co2: (flows.decarbonated + collided) * CO2_MOLAR_MASS / M,
+            decarbonated_co2: (flows.decarbonated + collided) * CO2_MOLAR_MASS / M
+                + marble.decarbonated * CO2_MOLAR_MASS,
         };
         CarbonPartition {
             residual: partition.exogenic
@@ -799,6 +817,27 @@ impl Planet {
                 - partition.reduced_gases
                 - partition.held,
             ..partition
+        }
+    }
+
+    /// The marble carried by the samples (#233), in mol: the inventory (`None` without the
+    /// tracer), what left the samples by no counted process (into the mantle), and the part
+    /// decarbonated in collisions.
+    pub fn marble_partition(&self) -> MarblePartition {
+        if !self.tectonics.params().marble {
+            return MarblePartition::default();
+        }
+        let inventory = self.tectonics.marble_inventory();
+        let flows = self.tectonics.marble_flows();
+        MarblePartition {
+            inventory: Some(inventory),
+            lost: flows.initial + flows.formed()
+                - flows.subducted
+                - flows.decarbonated
+                - flows.eroded
+                - inventory,
+            decarbonated: flows.decarbonated,
+            initial: flows.initial,
         }
     }
 
@@ -993,6 +1032,10 @@ impl Planet {
             // Likewise the altered crust's carbon (#234).
             if altered {
                 add(crust.carbon.altered.to_bits());
+            }
+            // And the marble (#233).
+            if simulation.params().marble {
+                add(crust.carbon.marble.to_bits());
             }
         }
         hash
@@ -1258,6 +1301,7 @@ impl Planet {
             let cohort_before = self.tectonics.cover_cohort_eroded();
             let carbonate_before = self.tectonics.carbonate_flows().0.surface;
             let altered_before = self.tectonics.altered_carbon_flows().0.eroded;
+            let marble_before = self.tectonics.marble_flows().eroded;
             self.tectonics.apply_surface_changes(
                 &result.bedrock_delta,
                 &result.sediment_delta,
@@ -1269,6 +1313,12 @@ impl Planet {
             // like eroded carbonate sediment.
             recycled += (self.tectonics.altered_carbon_flows().0.eroded - altered_before)
                 * crate::carbonate::CARBONATE_MOLAR_MASS;
+            // Eroded marble (#233) weathers like limestone: it dissolves and precipitates again
+            // (zero when off).
+            if self.tectonics.params().marble {
+                recycled += (self.tectonics.marble_flows().eroded - marble_before)
+                    * crate::carbonate::CARBONATE_MOLAR_MASS;
+            }
             if self.carbon.params().carbonate_sediment {
                 deposits = result
                     .sediment_delta
@@ -1360,6 +1410,9 @@ impl Planet {
             .filter(|&cell| elevation[cell] >= 0.0)
             .map(|cell| LandCell {
                 mafic: 1.0 - self.tectonics.surface_crust(cell as u32).felsic,
+                // Marble (#233) is carbonate, not silicate (zero when off).
+                bedrock_carbonate: self.tectonics.surface_crust(cell as u32).carbon.marble
+                    * crate::carbonate::CARBONATE_MOLAR_MASS,
                 area,
                 temperature: fields.annual_mean[cell],
                 runoff: runoff[cell],
@@ -2375,6 +2428,58 @@ mod tests {
         assert_eq!(planet.altered_placed(), 0.0);
         assert_eq!(planet.carbon_budget().buffers[2], 0.0);
         assert_eq!(planet.carbon_budget().altered_arcs, 0.0);
+    }
+
+    /// The marble (#233) closes the carbon books, held and active: the samples hold it, eroded
+    /// marble dissolves, nothing is created, and what left the samples by no counted process
+    /// is small.
+    #[test]
+    fn marble_closes_the_carbon_books() {
+        for phi in [f64::NAN, 1.0] {
+            let carbon = CarbonParams {
+                phi,
+                ..CarbonParams::default()
+            };
+            let mut planet = carbonate_planet(carbon, true);
+            planet.tectonics.seed_marble(0.05);
+            let start = planet.carbon_partition();
+            assert!(start.crust > 0.0);
+            assert!(start.residual.abs() <= 1e-9 * start.crust, "{start:?}");
+            for step in 0..8 {
+                planet.step(1.0);
+                let p = planet.carbon_partition();
+                let scale = p.exogenic + p.sediment + p.altered_crust + p.crust;
+                assert!(p.residual.abs() <= 1e-9 * scale, "{phi} {step}: {p:?}");
+                let marble = planet.marble_partition();
+                assert!(marble.lost >= -1e-9 * scale, "{marble:?}");
+                assert!(marble.lost <= 0.02 * p.crust, "{marble:?} {p:?}");
+            }
+            let flows = planet.tectonics().marble_flows();
+            assert!(flows.eroded > 0.0, "{flows:?}");
+            assert!(
+                planet
+                    .tectonics()
+                    .crust_samples()
+                    .all(|crust| crust.carbon.is_valid())
+            );
+        }
+    }
+
+    /// Switched off (#233), no crust carries marble and the booked sink of #200 is used.
+    #[test]
+    fn marble_off_leaves_no_marble_in_the_crust() {
+        let carbon = CarbonParams {
+            marble: false,
+            ..CarbonParams::default()
+        };
+        let mut planet = carbonate_planet(carbon, true);
+        for _ in 0..4 {
+            planet.step(1.0);
+        }
+        assert_eq!(planet.tectonics().marble_inventory(), 0.0);
+        assert!(planet.marble_partition().inventory.is_none());
+        let flows = planet.tectonics().marble_flows();
+        assert_eq!(flows.formed(), 0.0);
     }
 
     /// A step taken part by part with reads in between (as by a simulation paused inside a

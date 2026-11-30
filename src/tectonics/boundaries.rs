@@ -39,9 +39,9 @@ fn erode_overriding_samples(
     ledger: &mut MassLedger,
     cover_budget: &mut CoverBudget,
     rates: &mut SharedSampleRates,
-) -> (f64, f64) {
+) -> (f64, f64, f64) {
     if eroded.is_empty() {
-        return (0.0, 0.0);
+        return (0.0, 0.0, 0.0);
     }
     // Per eroded sample, in the order of its first event: (sample, events, cells showing it).
     let mut slots: HashMap<Ownership, usize> = HashMap::default();
@@ -102,7 +102,7 @@ fn erode_overriding_samples(
     }
     let mut thinning: Vec<(Ownership, f64)> = thinning.into_iter().collect();
     thinning.sort_unstable_by_key(|&(sample, _)| (sample.plate, sample.local));
-    let (mut carbonate, mut altered) = (0.0, 0.0);
+    let (mut carbonate, mut altered, mut marble) = (0.0, 0.0, 0.0);
     for (sample, mut amount) in thinning {
         let Some(crust) = &mut plates[sample.plate as usize].crust[sample.local as usize] else {
             continue;
@@ -114,16 +114,18 @@ fn erode_overriding_samples(
         carbonate += crust.cohort.carbonate * from_sediment * SEDIMENT_ROCK_DENSITY;
         crust.remove_sediment_to(crust.sediment - from_sediment);
         amount -= from_sediment;
-        let carbon = crust.altered_carbon();
+        let (carbon, marble_before) = (crust.altered_carbon(), crust.marble_carbon());
         crust.thin_from_below(
             (crust.thickness - amount).max(crust.thickness.min(OCEANIC_THICKNESS)),
         );
-        // The carbon of the eroded crystalline crust goes down with the slab (#234).
+        // The carbon of the eroded crystalline crust goes down with the slab (#234), and so
+        // does its marble (#233).
         altered += carbon - crust.altered_carbon();
+        marble += marble_before - crust.marble_carbon();
         ledger.record(Term::SubductionErosion, crust.mass() - before);
         cover_budget.record_change(CoverTerm::SubductionErosion, &column, crust);
     }
-    (carbonate, altered)
+    (carbonate, altered, marble)
 }
 
 impl Simulation {
@@ -527,24 +529,60 @@ impl Simulation {
                 let co2 = decarbonated * crate::carbonate::CO2_FRACTION;
                 trench_sediment.carbonate_stacked += carbonate;
                 trench_sediment.carbonate_decarbonated += decarbonated;
-                ledger.record(Term::Decarbonation, -co2);
-                ledger.record(Term::CollisionConsumed, co2);
-                let mass = loser_crust.mass() - co2;
+                // Marble (#233): the crust's own marble is heated again and decarbonates like
+                // the sediment's carbonate, whose rest becomes marble. The CO₂ (mass
+                // `co2_marble`) leaves the crystalline crust.
+                let (co2_marble, marble) = if params.marble {
+                    let held = loser_crust.marble_carbon();
+                    // Not again within the same orogeny: marble that survived its prograde
+                    // metamorphism is heated anew only by a later one.
+                    let decarbonated_marble =
+                        if time - loser_crust.orogeny >= params.marble_reheating_interval {
+                            held * params.metamorphic_decarbonation
+                        } else {
+                            0.0
+                        };
+                    let formed =
+                        (carbonate - decarbonated) / crate::carbonate::CARBONATE_MOLAR_MASS;
+                    trench_sediment.marble_stacked += held;
+                    trench_sediment.marble_decarbonated += decarbonated_marble;
+                    trench_sediment.marble_collision += formed;
+                    (
+                        decarbonated_marble * crate::carbonate::CO2_MOLAR_MASS,
+                        held - decarbonated_marble + formed,
+                    )
+                } else {
+                    (0.0, 0.0)
+                };
+                ledger.record(Term::Decarbonation, -co2 - co2_marble);
+                ledger.record(Term::CollisionConsumed, co2 + co2_marble);
+                let mass = loser_crust.mass() - co2 - co2_marble;
                 let sediment_mass = sediment_mass - co2;
-                let thickness = loser_crust.thickness + sediment_mass / METASEDIMENT_DENSITY;
+                let thickness = loser_crust.thickness - co2_marble / loser_crust.density
+                    + sediment_mass / METASEDIMENT_DENSITY;
                 additions.push(CrustAddition {
                     cell: contact.cell,
                     plate: winner.plate,
                     partner: contact.loser.plate,
                     thickness,
                     density: mass / thickness.max(1e-9),
-                    // Sediment is eroded continental (felsic) material.
-                    felsic: (loser_crust.felsic_mass() + sediment_mass) / mass.max(1e-9),
+                    // Sediment is eroded continental (felsic) material; so is the marble's
+                    // metasediment.
+                    felsic: ((loser_crust.felsic_mass() - co2_marble).max(0.0) + sediment_mass)
+                        / mass.max(1e-9),
                     // Stacked into an orogen, it becomes part of the continental basement.
                     metasediment: 0.0,
-                    // The carbon of its crystalline crust stays in it (#234).
-                    carbon: loser_crust.carbon
-                        * (loser_crust.thickness * loser_crust.density / mass.max(1e-9)),
+                    // The carbon of its crystalline crust stays in it (#234), and so does the
+                    // marble (#233).
+                    carbon: if params.marble {
+                        CrustCarbon {
+                            altered: loser_crust.altered_carbon() / mass.max(1e-9),
+                            marble: marble / mass.max(1e-9),
+                        }
+                    } else {
+                        loser_crust.carbon
+                            * (loser_crust.thickness * loser_crust.density / mass.max(1e-9))
+                    },
                     kind: AdditionKind::Collision,
                     sediment: 0.0,
                     cohort: Cohort::NONE,
@@ -560,8 +598,10 @@ impl Simulation {
                 };
                 ledger.record(term, -crust_mass);
                 ledger.record(Term::SubductedSediment, -sediment_mass);
-                // The carbon its crystalline crust holds goes down with the slab (#234).
+                // The carbon its crystalline crust holds goes down with the slab (#234); its
+                // marble (#233) too, except what the accretionary wedge takes (below).
                 trench_sediment.altered_subducted += loser_crust.altered_carbon();
+                let mut marble_subducted = loser_crust.marble_carbon();
                 // Overlaps at diffuse zones that the last velocity solve did not see converging
                 // (new segments, resampling noise) subduct as elsewhere; counted.
                 if polarities
@@ -657,6 +697,25 @@ impl Simulation {
                     (accreted_column - accreted_sediment) * SEDIMENT_ROCK_DENSITY;
                 trench_sediment.metasediment_subducted += loser_crust.metasediment_mass()
                     - (accreted_column - accreted_sediment) * SEDIMENT_ROCK_DENSITY;
+                // Marble (#233): the wedge's carbonate becomes crust as it is, and the
+                // metasediment scraped off carries the lower plate's marble.
+                let accreted_carbon = if params.marble && accreted_mass > 0.0 {
+                    let formed = fraction * accreted_sediment * SEDIMENT_ROCK_DENSITY
+                        / crate::carbonate::CARBONATE_MOLAR_MASS;
+                    let transferred = (loser_crust.carbon.marble
+                        * (accreted_column - accreted_sediment)
+                        * SEDIMENT_ROCK_DENSITY)
+                        .min(marble_subducted);
+                    marble_subducted -= transferred;
+                    trench_sediment.marble_accretion += formed;
+                    CrustCarbon {
+                        marble: (formed + transferred) / accreted_mass,
+                        ..CrustCarbon::NONE
+                    }
+                } else {
+                    CrustCarbon::NONE
+                };
+                trench_sediment.marble_subducted += marble_subducted;
                 if accreted_mass > 0.0 {
                     // Booked as accretion when added; all sediment left with the slab above.
                     additions.push(CrustAddition {
@@ -667,7 +726,7 @@ impl Simulation {
                         density: METASEDIMENT_DENSITY,
                         felsic: 1.0,
                         metasediment: 0.0,
-                        carbon: CrustCarbon::NONE,
+                        carbon: accreted_carbon,
                         kind: AdditionKind::Accretion,
                         sediment: 0.0,
                         cohort: Cohort::NONE,
@@ -908,7 +967,7 @@ impl Simulation {
         // overriding plate and carries it into the mantle, sediment first. On Earth this and
         // sediment subduction recycle about as much crust as arcs produce. It works on the
         // samples the cells finally show (see `erode_overriding_samples`).
-        let (carbonate, altered) = erode_overriding_samples(
+        let (carbonate, altered, marble) = erode_overriding_samples(
             mesh,
             plates,
             owners,
@@ -920,6 +979,7 @@ impl Simulation {
         );
         trench_sediment.carbonate_subducted += carbonate;
         trench_sediment.altered_eroded += altered;
+        trench_sediment.marble_eroded += marble;
         ResolvedBoundaries {
             additions,
             collisions,
@@ -1262,6 +1322,17 @@ pub struct TrenchSediment {
     pub altered_subducted: f64,
     pub altered_eroded: f64,
     pub altered_stacked: f64,
+    /// Marble (#233, mol/m² summed over cells, see [`CrustCarbon::marble`]): formed from the
+    /// carbonate stacked in collisions and scraped off into accretionary wedges; held by the
+    /// lower plate's crust stacked in collisions, of which `marble_decarbonated` decarbonated;
+    /// subducted with the slab's crystalline crust and removed from the overriding plate's
+    /// underside by subduction erosion.
+    pub marble_collision: f64,
+    pub marble_accretion: f64,
+    pub marble_stacked: f64,
+    pub marble_decarbonated: f64,
+    pub marble_subducted: f64,
+    pub marble_eroded: f64,
 }
 
 impl TrenchSediment {
@@ -3331,5 +3402,147 @@ mod tests {
         let crust = eroded.plates[0].crust[local].unwrap();
         assert_eq!(crust.sediment, 0.0);
         assert!((crust.thickness - (35_000.0 - 0.5 * amount + 100.0)).abs() < 1e-9);
+    }
+
+    /// Plate 0 (south) carries `lower` (with carbonate sediment and marble, #233) north into
+    /// plate 1 (`upper`, oceanic if `None`) at `speed` rad/Myr, with the marble tracer on.
+    /// Returns the simulation and the marble (mol/m² summed) it started with.
+    fn marble_arriving_at_a_trench(
+        lower: Crust,
+        upper: Option<Crust>,
+        speed: f64,
+    ) -> (Simulation, f64) {
+        let mut simulation = single_plate();
+        simulation.params.marble = true;
+        simulation.split_plate(0, DVec3::Z).unwrap();
+        simulation.polarities.clear();
+        for crust in simulation.plates[0].crust.iter_mut().flatten() {
+            *crust = lower;
+        }
+        if let Some(upper) = upper {
+            for crust in simulation.plates[1].crust.iter_mut().flatten() {
+                *crust = upper;
+            }
+        }
+        let start = super::ledger::plates_marble(&simulation.plates);
+        simulation.ledger.check(simulation.total_mass());
+        simulation.seed_subduction((0, 1), 1, 600e3);
+        simulation.plates[0].angular_velocity = -DVec3::Y * speed;
+        simulation.plates[1].angular_velocity = DVec3::ZERO;
+        for _ in 0..40 {
+            simulation.substep(0.5);
+            let boundaries = simulation.boundary_cells();
+            simulation.update_slab_lengths(0.5, &boundaries);
+        }
+        (simulation, start)
+    }
+
+    /// The marble books of a run (#233, mol/m² summed): what left the samples by no counted
+    /// process, relative to the marble that went through.
+    fn marble_lost(simulation: &Simulation, start: f64) -> (f64, f64) {
+        let trench = &simulation.trench_sediment;
+        let formed = simulation.marble.burial + trench.marble_collision + trench.marble_accretion;
+        let left = trench.marble_decarbonated
+            + trench.marble_subducted
+            + trench.marble_eroded
+            + simulation.marble.eroded;
+        let inventory = super::ledger::plates_marble(&simulation.plates);
+        (start + formed - left - inventory, start + formed)
+    }
+
+    fn carbonate_margin(orogeny: f64) -> Crust {
+        Crust {
+            carbon: CrustCarbon {
+                altered: 0.01,
+                marble: 0.05,
+            },
+            thickness: 11_000.0,
+            density: crate::isostasy::CONTINENTAL_DENSITY,
+            birth: -1000.0,
+            sediment: 8000.0,
+            felsic: 1.0,
+            metasediment: 0.0,
+            orogeny,
+            orogenic: 0.0,
+            rifted: 0.0,
+            reheated: NO_REHEATING,
+            cohort: Cohort {
+                carbonate: 0.2,
+                ..Cohort::NONE
+            },
+        }
+    }
+
+    /// Stacked in a collision (#233), the margin's marble decarbonates by
+    /// `metamorphic_decarbonation` (its CO₂ leaves the rock, booked in the ledger) unless its
+    /// last orogeny is recent; the surviving sediment carbonate becomes marble; the marble and
+    /// the altered carbon are conserved.
+    #[test]
+    fn stacked_marble_decarbonates_once_per_orogeny() {
+        let continent = Crust {
+            carbon: CrustCarbon::NONE,
+            cohort: Cohort::NONE,
+            thickness: 35_000.0,
+            sediment: 0.0,
+            ..carbonate_margin(NO_OROGENY)
+        };
+        for (orogeny, renewed) in [(NO_OROGENY, true), (0.0, false)] {
+            let (mut simulation, start) =
+                marble_arriving_at_a_trench(carbonate_margin(orogeny), Some(continent), 0.004);
+            let trench = simulation.trench_sediment.clone();
+            assert!(trench.marble_stacked > 0.0, "{trench:?}");
+            let d = simulation.params.metamorphic_decarbonation;
+            if renewed {
+                let expected = d * trench.marble_stacked;
+                assert!(
+                    (trench.marble_decarbonated - expected).abs() <= 1e-9 * expected,
+                    "{trench:?}"
+                );
+            } else {
+                assert_eq!(trench.marble_decarbonated, 0.0);
+            }
+            let formed = (trench.carbonate_stacked - trench.carbonate_decarbonated)
+                / crate::carbonate::CARBONATE_MOLAR_MASS;
+            assert!((trench.marble_collision - formed).abs() <= 1e-9 * formed);
+            let (lost, through) = marble_lost(&simulation, start);
+            assert!(lost.abs() <= 1e-9 * through, "{lost} of {through}");
+            assert!(simulation.crust_samples().all(|c| c.carbon.is_valid()));
+            // The CO₂ of sediment and marble left the rock, booked: the ledger closes.
+            let residual = simulation.ledger.residual;
+            simulation.ledger.check(simulation.total_mass());
+            let total = simulation.total_mass();
+            assert!(
+                (simulation.ledger.residual - residual).abs() < 1e-9 * total,
+                "{} {residual}",
+                simulation.ledger.residual
+            );
+        }
+    }
+
+    /// At an accretionary margin (#233), the wedge takes the scraped-off carbonate as marble
+    /// and the marble of the metasediment scraped off with it; the rest of the lower plate's
+    /// marble subducts; nothing is created or lost.
+    #[test]
+    fn wedges_take_carbonate_and_marble() {
+        let mut ocean = new_oceanic_crust(-60.0);
+        ocean.sediment = 6000.0;
+        ocean.metasediment = 0.3;
+        ocean.felsic = 0.3;
+        ocean.cohort.carbonate = 0.2;
+        ocean.carbon.marble = 0.02;
+        let arc = Crust {
+            thickness: 20_000.0,
+            density: crate::isostasy::ARC_DENSITY,
+            ..new_oceanic_crust(-60.0)
+        };
+        let (simulation, start) = marble_arriving_at_a_trench(ocean, Some(arc), 0.004);
+        let trench = &simulation.trench_sediment;
+        assert!(trench.carbonate_accreted > 0.0 && trench.marble_subducted > 0.0);
+        let formed = trench.carbonate_accreted / crate::carbonate::CARBONATE_MOLAR_MASS;
+        assert!((trench.marble_accretion - formed).abs() <= 1e-9 * formed);
+        let (lost, through) = marble_lost(&simulation, start);
+        assert!(lost >= -1e-9 * through, "{lost} of {through}");
+        assert!(lost <= 1e-3 * through, "{lost} of {through}");
+        assert!(simulation.crust_samples().all(|c| c.carbon.is_valid()));
     }
 }

@@ -238,3 +238,42 @@ pub(super) fn plates_altered_carbon(plates: &[Plate]) -> f64 {
         .map(Crust::altered_carbon)
         .sum()
 }
+
+/// Marble (#233, see [`Crust::carbon`]) formed and lost so far by process, in mol/m² summed over
+/// samples (in mol from [`super::Simulation::marble_flows`]). The trench terms are kept in
+/// [`super::TrenchSediment`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MarbleFlows {
+    /// Held by the crust at the start (0: the start has no marble).
+    pub initial: f64,
+    /// Formed from sediment carbonate that did not decarbonate: by burial metamorphism, stacked
+    /// in collisions and terrane accretion, and scraped off into accretionary wedges.
+    pub burial: f64,
+    pub collision: f64,
+    pub accretion: f64,
+    /// Held by the lower plate's crust stacked in collisions (heated again), and the part of it
+    /// that decarbonated.
+    pub stacked: f64,
+    pub decarbonated: f64,
+    /// Subducted with the slab and by subduction erosion of the overriding plate.
+    pub subducted: f64,
+    /// Removed with crystalline crust by the surface processes (+: erosion of the bedrock).
+    pub eroded: f64,
+}
+
+impl MarbleFlows {
+    /// All marble formed from sediment carbonate.
+    pub fn formed(&self) -> f64 {
+        self.burial + self.collision + self.accretion
+    }
+}
+
+/// Marble (mol/m² summed over samples) in the crust of all samples of the given plates, hidden
+/// ones included.
+pub(super) fn plates_marble(plates: &[Plate]) -> f64 {
+    plates
+        .iter()
+        .flat_map(|plate| plate.crust.iter().flatten())
+        .map(Crust::marble_carbon)
+        .sum()
+}
