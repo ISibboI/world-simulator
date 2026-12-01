@@ -161,6 +161,13 @@ pub struct CarbonParams {
     /// reservoir, whose arcs return the mean uptake of [`Self::slab_age`] per kg of subducted
     /// crust.
     pub altered_crust_samples: bool,
+    /// Whether the carbonate that becomes crust (burial metamorphism, collisions, accretionary
+    /// wedges) is carried by the crust samples as marble (#233, see
+    /// [`crate::tectonics::CrustCarbon::marble`]; needs [`Self::carbonate_sediment`]): eroded,
+    /// it dissolves like limestone; stacked again in a collision, a part decarbonates
+    /// (metamorphic CO₂); subducted, it returns at arcs like subducted carbonate. Off
+    /// (`marble=0`): #200's booked one-way sink "in crust".
+    pub marble: bool,
     /// e-folding time (Myr) of the seafloor uptake with the crust's age: the sink is spread over
     /// the oceanic crust in proportion to its mass times `e^{−age/τ}` (alteration and carbonate
     /// veining mostly within the first 10–20 Myr; Alt & Teagle 1999, Coogan & Gillis 2018).
@@ -195,6 +202,7 @@ impl Default for CarbonParams {
             enabled: true,
             carbonate_sediment: true,
             altered_crust_samples: true,
+            marble: true,
             alteration_time: 10.0,
             slab_carbonate_return: 0.5,
             precipitation: PrecipitationParams::default(),
@@ -249,6 +257,10 @@ impl CarbonParams {
         }
         if name == "altered_crust_samples" {
             self.altered_crust_samples = value != 0.0;
+            return Ok(());
+        }
+        if name == "marble" {
+            self.marble = value != 0.0;
             return Ok(());
         }
         let precipitation = &mut self.precipitation;
@@ -515,6 +527,9 @@ pub struct LandCell {
     /// Carbonate fraction of the eroded sediment (#200): it dissolves without taking up CO₂
     /// over the cycle, so it is not weatherable silicate.
     pub carbonate: f64,
+    /// Carbonate mass fraction of the bedrock (#233: its marble): it dissolves without taking
+    /// up CO₂ over the cycle, so it is not weatherable silicate.
+    pub bedrock_carbonate: f64,
     /// Density of the bedrock in kg/m³.
     pub bedrock_density: f64,
     /// Mafic (basaltic) share of the bedrock, 0 to 1: one minus its felsic fraction.
@@ -1092,7 +1107,10 @@ impl CarbonCycle {
                 let cations =
                     params.felsic_cations + mafic * (params.basalt_cations - params.felsic_cations);
                 let reactivity = 1.0 + mafic * (params.basalt_reactivity - 1.0);
-                let supply = cell.bedrock_erosion * cell.bedrock_density * cations
+                let supply = cell.bedrock_erosion
+                    * cell.bedrock_density
+                    * (1.0 - cell.bedrock_carbonate.clamp(0.0, 1.0))
+                    * cations
                     + params.sediment_weatherable
                         * cell.sediment_erosion
                         * (1.0 - cell.carbonate.clamp(0.0, 1.0))
@@ -1297,6 +1315,7 @@ mod tests {
             mafic: 0.2,
             bare: 0.0,
             carbonate: 0.0,
+            bedrock_carbonate: 0.0,
         }
     }
 

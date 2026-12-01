@@ -1155,6 +1155,7 @@ mod tests {
                 bedrock_density: 2800.0,
                 mafic: cell as f64 / 9.0,
                 carbonate: 0.0,
+                bedrock_carbonate: 0.0,
                 bare: 0.0,
             })
             .collect()
