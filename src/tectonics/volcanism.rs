@@ -384,6 +384,7 @@ mod tests {
 
     fn oceanic(age: f64) -> Crust {
         Crust {
+            carbon: CrustCarbon::NONE,
             thickness: OCEANIC_THICKNESS,
             density: crate::isostasy::OCEANIC_DENSITY,
             birth: -age,

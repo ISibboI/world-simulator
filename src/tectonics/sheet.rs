@@ -399,6 +399,8 @@ struct Mixture {
     mass: f64,
     felsic: f64,
     metasediment: f64,
+    /// Carbon of the crystalline crust times its mass (mol/m², #234).
+    carbon: CrustCarbon,
     sediment: f64,
     /// Cohort amounts (rock-equivalent m, `[mixed, lifo]`, see [`Cohort`]).
     cohort: [f64; 2],
@@ -433,6 +435,7 @@ impl Mixture {
         self.mass += mass;
         self.felsic += mass * crust.felsic;
         self.metasediment += mass * crust.metasediment;
+        self.carbon += crust.carbon * mass;
         let sediment = crust.sediment * share;
         self.sediment += sediment;
         let cohort = crust.cohort.amounts(sediment);
@@ -456,6 +459,7 @@ impl Mixture {
             (time - age).max(self.oldest)
         });
         let mut crust = Crust {
+            carbon: self.carbon * (1.0 / mass),
             thickness: self.thickness,
             density: if self.thickness > 0.0 {
                 self.mass / self.thickness

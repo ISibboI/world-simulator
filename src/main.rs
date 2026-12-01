@@ -1268,6 +1268,7 @@ fn snapshot(
         );
         log_regolith(planet);
         log_carbonate(planet, previous_carbonate, years);
+        log_altered_crust(planet, previous_carbonate, years);
         let trench = &statistics.trench_sediment;
         info!(
             "    sediment turned into crust (Gt/yr): burial metamorphism {:.2} on continental \
@@ -2033,6 +2034,11 @@ struct CarbonateSnapshot {
     stats: crate::planet::CarbonateStats,
     subducted_carbonate: f64,
     subducted_sediment: f64,
+    /// The carbon cycle's budget, the altered crust's flows (#234: placed by the sink, eroded,
+    /// subducted, stacked; mol) and the subducted crust (kg).
+    budget: crate::carbon::CarbonBudget,
+    altered: [f64; 4],
+    subducted_crust: f64,
 }
 
 fn carbonate_snapshot(planet: &Planet) -> CarbonateSnapshot {
@@ -2041,7 +2047,74 @@ fn carbonate_snapshot(planet: &Planet) -> CarbonateSnapshot {
         stats: planet.carbonate().stats,
         subducted_carbonate: drivers.subducted_carbonate,
         subducted_sediment: drivers.subducted_sediment,
+        budget: *planet.carbon_budget(),
+        altered: {
+            let (flows, subducted, stacked) = planet.tectonics().altered_carbon_flows();
+            [planet.altered_placed(), flows.eroded, subducted, stacked]
+        },
+        subducted_crust: drivers.subducted_crust,
     }
+}
+
+/// Logs the carbon of the altered oceanic crust carried by the samples (#234) since the last
+/// snapshot: the reservoir, its flows, the arc degassing by origin and the concentrations.
+fn log_altered_crust(planet: &Planet, previous: &CarbonateSnapshot, years: f64) {
+    if !planet.carbon_params().altered_crust_samples {
+        return;
+    }
+    let now = carbonate_snapshot(planet);
+    let tmol = |now: f64, before: f64| (now - before) / years / 1e12;
+    let (a, b) = (&now.budget, &previous.budget);
+    let altered = planet.altered_partition();
+    let inventory = altered.inventory.unwrap_or(0.0);
+    let subducted = now.altered[2] - previous.altered[2];
+    let crust = now.subducted_crust - previous.subducted_crust;
+    // Concentrations (mol/kg) of the samples: the largest, and the mass-weighted mean of the
+    // oceanic crust by age (< 20, 20–60, ≥ 60 Myr).
+    let simulation = planet.tectonics();
+    let time = simulation.time();
+    let mut max = 0.0f64;
+    let mut by_age = [[0.0; 2]; 3];
+    for crust in simulation.crust_samples() {
+        max = max.max(crust.carbon.altered);
+        if crust.is_oceanic() {
+            let age = crust.age(time);
+            let bin = if age < 20.0 {
+                0
+            } else if age < 60.0 {
+                1
+            } else {
+                2
+            };
+            by_age[bin][0] += crust.altered_carbon();
+            by_age[bin][1] += crust.thickness * crust.density;
+        }
+    }
+    let mean = |bin: [f64; 2]| bin[0] / bin[1].max(1e-30);
+    info!(
+        "    altered sea floor (#234): reservoir {:.3}e18 mol (initial {:.3}e18, lost {:.4}e18) | \
+         uptake {:.3} Tmol/yr, eroded {:.4}, subducted {:.3} ({:.4} mol/kg of {:.1} Gt/yr \
+         crust), stacked {:.4} | arcs: wedge {:.3}, sediment carbonate {:.3}, altered crust {:.3} \
+         Tmol/yr; altered crust to the mantle {:.3} | oceanic crust mol/kg: < 20 Myr {:.4}, \
+         20–60 {:.4}, ≥ 60 {:.4}, max sample {:.4}",
+        inventory / 1e18,
+        altered.initial / 1e18,
+        altered.lost / 1e18,
+        tmol(now.altered[0], previous.altered[0]),
+        tmol(now.altered[1], previous.altered[1]),
+        subducted / years / 1e12,
+        subducted / crust.max(1e-30),
+        crust / years / 1e12,
+        tmol(now.altered[3], previous.altered[3]),
+        tmol(a.wedge_arcs, b.wedge_arcs),
+        tmol(a.carbonate_arcs, b.carbonate_arcs),
+        tmol(a.altered_arcs, b.altered_arcs),
+        tmol(a.altered_to_mantle, b.altered_to_mantle),
+        mean(by_age[0]),
+        mean(by_age[1]),
+        mean(by_age[2]),
+        max,
+    );
 }
 
 /// Logs the carbonate sediment (#200): its precipitation since the last snapshot by depth,

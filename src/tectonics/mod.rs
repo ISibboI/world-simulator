@@ -69,7 +69,7 @@ pub use events::{
 };
 pub use generation::InitialConfiguration;
 pub use initial_sediment::{InitialSedimentParams, PlatformEmplacement};
-pub use ledger::{CarbonateFlows, MassLedger};
+pub use ledger::{AlteredCarbonFlows, CarbonateFlows, MassLedger};
 pub use mantle::{MantleParams, Plume};
 pub use matching::{MatchingParams, MatchingStatistics};
 pub use sheet::{SheetParams, SheetStatistics};
@@ -745,7 +745,9 @@ const FILL_PASSES: usize = 8;
 
 /// Applies a change of bedrock thickness and sediment thickness (m) to `crust`: deposits are
 /// new sediment, sediment removal beyond the available sediment comes from the bedrock at the
-/// same mass, and erosion thins the bedrock from the top (never below zero). Returns the
+/// same mass, and erosion thins the bedrock from the top (never below zero). Adds the change of
+/// the sediment's carbonate (kg/m², #200) and of the crust's altered carbon (mol/m², #234) to
+/// `carbonate`. Returns the
 /// applied change of the areal mass and the requested one (they differ only when the bedrock
 /// runs out).
 fn apply_surface_change(
@@ -753,7 +755,7 @@ fn apply_surface_change(
     thickness: f64,
     sediment: f64,
     cover: &mut CoverBudget,
-    carbonate: &mut f64,
+    carbonate: &mut [f64; 2],
 ) -> (f64, f64) {
     let column = *crust;
     let before = crust.mass();
@@ -773,7 +775,9 @@ fn apply_surface_change(
     crust.thin_from_top(new_thickness.max(0.0));
     cover.record_change(CoverTerm::Surface, &column, crust);
     // The carbonate removed with the sediment (#200; deposits carry none).
-    *carbonate += (crust.carbonate() - column.carbonate()) * SEDIMENT_ROCK_DENSITY;
+    carbonate[0] += (crust.carbonate() - column.carbonate()) * SEDIMENT_ROCK_DENSITY;
+    // The carbon of the altered crust eroded with the bedrock (#234).
+    carbonate[1] += crust.altered_carbon() - column.altered_carbon();
     (crust.mass() - before, expected)
 }
 
@@ -838,6 +842,9 @@ pub struct Simulation {
     /// Carbonate in the sediment so far (#200; areal mass summed over cells, kg/m²): see
     /// [`CarbonateFlows`].
     carbonate: CarbonateFlows,
+    /// Carbon of the altered oceanic crust so far (#234; mol/m² summed over cells): see
+    /// [`AlteredCarbonFlows`].
+    altered: AlteredCarbonFlows,
     /// Changes of the felsic crust and sediment masses so far (areal mass summed over cells, see
     /// [`Simulation::felsic_and_sediment`]) per phase of the step.
     material_budget: MaterialBudget,
@@ -955,6 +962,7 @@ impl Simulation {
                         * inland
                     + rng.random_range(-500.0..500.0);
                 Crust {
+                    carbon: CrustCarbon::NONE,
                     thickness,
                     density: CONTINENTAL_DENSITY,
                     birth: -1000.0,
@@ -1053,6 +1061,7 @@ impl Simulation {
             collision_inflow: 0.0,
             metamorphosed: (0.0, 0.0),
             carbonate: CarbonateFlows::default(),
+            altered: AlteredCarbonFlows::default(),
             material_budget: MaterialBudget::default(),
             cover_budget: CoverBudget::default(),
             cover_start: [0.0; 3],
@@ -1439,7 +1448,137 @@ impl Simulation {
             decarbonated_carbonate: (self.carbonate.decarbonated
                 + self.trench_sediment.carbonate_decarbonated)
                 * cell_area,
+            subducted_altered: (self.trench_sediment.altered_subducted
+                + self.trench_sediment.altered_eroded)
+                * cell_area,
         }
+    }
+
+    /// All crust samples, hidden ones included, in a fixed order (plates, local vertices).
+    pub fn crust_samples(&self) -> impl Iterator<Item = &Crust> {
+        self.plates
+            .iter()
+            .flat_map(|plate| plate.crust.iter().flatten())
+    }
+
+    /// Carbon (mol) of the altered oceanic crust in the crust of all samples, hidden ones
+    /// included (#234).
+    pub fn altered_carbon_inventory(&self) -> f64 {
+        ledger::plates_altered_carbon(&self.plates) * self.cell_area()
+    }
+
+    /// The carbon of the altered oceanic crust gained and lost so far by process (#234), in
+    /// mol: the flows of [`AlteredCarbonFlows`], and subducted (with the slab and by subduction
+    /// erosion) and stacked onto upper plates (it stays in their crust).
+    pub fn altered_carbon_flows(&self) -> (AlteredCarbonFlows, f64, f64) {
+        let area = self.cell_area();
+        let flows = self.altered;
+        let trench = &self.trench_sediment;
+        (
+            AlteredCarbonFlows {
+                initial: flows.initial * area,
+                deposited: flows.deposited * area,
+                eroded: flows.eroded * area,
+            },
+            (trench.altered_subducted + trench.altered_eroded) * area,
+            trench.altered_stacked * area,
+        )
+    }
+
+    /// Puts the carbon of the altered crust into the sea floor that exists when the tracking
+    /// starts (#234): every oceanic sample, hidden ones included, gets `uptake (1 − e^{−age/τ})`
+    /// mol per kg of crystalline crust (`uptake` in mol/kg, `tau` in Myr): what crust of its age
+    /// took up at that rate with [`Self::alter_sea_floor`]'s weights. Returns the carbon (mol).
+    pub fn initialize_altered_carbon(&mut self, uptake: f64, tau: f64) -> f64 {
+        let time = self.time;
+        let mut total = 0.0;
+        if uptake > 0.0 {
+            for crust in self
+                .plates
+                .iter_mut()
+                .flat_map(|plate| plate.crust.iter_mut().flatten())
+            {
+                if !crust.is_oceanic() {
+                    continue;
+                }
+                let age = crust.age(time).max(0.0);
+                let fraction = if tau > 0.0 {
+                    -math::exp_m1(-age / tau)
+                } else {
+                    1.0
+                };
+                crust.carbon.altered += uptake * fraction;
+                total += uptake * fraction * crust.thickness * crust.density;
+            }
+        }
+        self.altered.initial += total;
+        total * self.cell_area()
+    }
+
+    /// Puts `carbon` mol taken up by seafloor weathering into the sea floor (#234): over the
+    /// samples shown at a cell (each once) whose crust is oceanic and below sea level, in
+    /// proportion to their crystalline mass times `e^{−age/τ}` (`tau` in Myr): alteration and
+    /// carbonate precipitation happen mostly in the young crust, while seawater still
+    /// circulates through it. Every sample counts as one cell of area (as in
+    /// [`Self::exchange_carbonate`]), so the total is exact. Without such samples, all shown
+    /// samples take it by mass. Returns the carbon placed (mol).
+    pub fn alter_sea_floor(&mut self, carbon: f64, tau: f64) -> f64 {
+        if carbon <= 0.0 {
+            return 0.0;
+        }
+        let cell_count = self.mesh.len();
+        let (time, sea_level) = (self.time, self.sea_level);
+        let mut seen = vec![false; self.plates.len() * cell_count];
+        // (sample, weight), in the order of the cells.
+        let mut sea_floor: Vec<(Ownership, f64)> = Vec::new();
+        let mut all: Vec<(Ownership, f64)> = Vec::new();
+        for &owner in &self.owners {
+            let index = sample_index(owner, cell_count);
+            if std::mem::replace(&mut seen[index], true) {
+                continue;
+            }
+            let crust = self.plates[owner.plate as usize].crust[owner.local as usize]
+                .as_ref()
+                .expect("owners always point to existing crust");
+            let mass = crust.thickness * crust.density;
+            if mass <= 0.0 {
+                continue;
+            }
+            all.push((owner, mass));
+            if crust.is_oceanic() && crust.surface_elevation(time, sea_level) < 0.0 {
+                let age = crust.age(time).max(0.0);
+                let decay = if tau > 0.0 {
+                    math::exp(-age / tau)
+                } else {
+                    1.0
+                };
+                sea_floor.push((owner, mass * decay));
+            }
+        }
+        let sum = |samples: &[(Ownership, f64)]| samples.iter().map(|&(_, w)| w).sum::<f64>();
+        let samples = if sum(&sea_floor) > 0.0 {
+            sea_floor
+        } else {
+            all
+        };
+        let total = sum(&samples);
+        if total <= 0.0 {
+            return 0.0;
+        }
+        // mol/m² on one sample per unit weight.
+        let per_weight = carbon / self.cell_area() / total;
+        let mut placed = 0.0;
+        for (owner, weight) in samples {
+            let crust = self.plates[owner.plate as usize].crust[owner.local as usize]
+                .as_mut()
+                .expect("owners always point to existing crust");
+            let mass = crust.thickness * crust.density;
+            let added = per_weight * weight;
+            crust.carbon.altered += added / mass;
+            placed += added;
+        }
+        self.altered.deposited += placed;
+        placed * self.cell_area()
     }
 
     /// Carbonate (kg) in the sediment of all samples, hidden ones included (#200).
@@ -1889,7 +2028,7 @@ impl Simulation {
         predicted: SurfaceSeaLevel,
     ) {
         let before = self.felsic_and_sediment();
-        let mut carbonate_change = 0.0;
+        let mut carbonate_change = [0.0; 2];
         let cell_count = self.mesh.len();
         // Per shown sample: owner, cells showing it, one of them, summed thickness and sediment
         // changes.
@@ -2122,7 +2261,8 @@ impl Simulation {
         self.ledger.record(ledger::Term::SurfaceProcesses, change);
         // The carbonate the surface processes removed (#200): before the metamorphism below,
         // which counts its own.
-        self.carbonate.surface += carbonate_change;
+        self.carbonate.surface += carbonate_change[0];
+        self.altered.eroded -= carbonate_change[1];
         let after = self.felsic_and_sediment();
         self.material_budget.surface.0 += after.0 - before.0;
         self.material_budget.surface.1 += after.1 - before.1;
@@ -2160,6 +2300,94 @@ mod tests {
 
     fn simulation(seed: u64) -> Simulation {
         Simulation::new(SphereMesh::icosphere(4), 8, TectonicParams::default(), seed)
+    }
+
+    /// The seafloor sink's carbon (#234) is put into the crust exactly, only on oceanic sea
+    /// floor, more on young than on old crust of the same mass; the sea floor of the start gets
+    /// carbon by its age.
+    #[test]
+    fn altered_carbon_is_placed_exactly() {
+        let mut simulation = simulation(4);
+        let initial = simulation.initialize_altered_carbon(0.05, 10.0);
+        assert!(initial > 0.0);
+        let inventory = simulation.altered_carbon_inventory();
+        assert!(
+            (inventory / initial - 1.0).abs() < 1e-12,
+            "{inventory} {initial}"
+        );
+        let before: Vec<Crust> = simulation.crust_samples().copied().collect();
+        let placed = simulation.alter_sea_floor(3e18, 10.0);
+        assert!((placed / 3e18 - 1.0).abs() < 1e-12, "{placed}");
+        let after = simulation.altered_carbon_inventory();
+        assert!(((after - inventory) / 3e18 - 1.0).abs() < 1e-9);
+        let time = simulation.time;
+        let (mut young, mut old) = ((0.0, 0.0), (0.0, 0.0));
+        for (old_crust, crust) in before.iter().zip(simulation.crust_samples()) {
+            let gained = crust.carbon.altered - old_crust.carbon.altered;
+            assert!(gained >= 0.0);
+            if !crust.is_oceanic() {
+                assert_eq!(gained, 0.0);
+            } else if gained > 0.0 {
+                let age = crust.age(time);
+                let bin = if age < 10.0 { &mut young } else { &mut old };
+                bin.0 += gained;
+                bin.1 += 1.0;
+            }
+            // Initial: uptake (1 − e^{−age/τ}) on oceanic crust, none elsewhere.
+            if old_crust.is_oceanic() {
+                let age = old_crust.age(time).max(0.0);
+                let expected = 0.05 * -math::exp_m1(-age / 10.0);
+                assert!((old_crust.carbon.altered - expected).abs() < 1e-12);
+            } else {
+                assert_eq!(old_crust.carbon.altered, 0.0);
+            }
+        }
+        assert!(young.1 > 0.0 && old.1 > 0.0);
+        assert!(young.0 / young.1 > old.0 / old.1);
+    }
+
+    /// The tracer of the altered crust (#234) is conserved by the tectonics: over some steps
+    /// the carbon subducted (with the slab and by subduction erosion) and the change of the
+    /// inventory account for it up to what left with removed crust, which is never negative
+    /// (no carbon is created) and small.
+    #[test]
+    fn altered_carbon_is_carried_by_the_tectonics() {
+        let mut simulation = simulation(6);
+        simulation.initialize_altered_carbon(0.05, 10.0);
+        let start = simulation.altered_carbon_inventory();
+        for _ in 0..6 {
+            simulation.step(1.0);
+            simulation.alter_sea_floor(1e18, 10.0);
+        }
+        let (flows, subducted, _) = simulation.altered_carbon_flows();
+        let inventory = simulation.altered_carbon_inventory();
+        assert!(subducted > 0.0);
+        let lost = flows.initial + flows.deposited - subducted - flows.eroded - inventory;
+        assert!((flows.initial / start - 1.0).abs() < 1e-12);
+        assert!(lost >= -1e-9 * start, "{lost} of {start}");
+        assert!(lost <= 0.02 * start, "{lost} of {start}");
+        assert!(simulation.crust_samples().all(|c| c.carbon.is_valid()));
+    }
+
+    /// Crust added with carbon (#234) mixes it by mass: the amount (mol/m²) is the sum; the
+    /// thickness cap removes it in proportion.
+    #[test]
+    fn added_crust_carries_its_carbon() {
+        let mut crust = new_oceanic_crust(-30.0);
+        crust.carbon.altered = 0.08;
+        let before = crust.altered_carbon();
+        let carbon = CrustCarbon { altered: 0.02 };
+        crust.add_crust_with_carbon(3000.0, 2900.0, (0.0, 0.0), carbon, 75_000.0);
+        let expected = before + 3000.0 * 2900.0 * 0.02;
+        assert!((crust.altered_carbon() / expected - 1.0).abs() < 1e-12);
+        let concentration = crust.carbon.altered;
+        crust.add_crust(20_000.0, 2900.0, (0.0, 0.0), 12_000.0);
+        assert!(crust.altered_carbon() < expected);
+        let mixed = (expected) / ((10_000.0 + 20_000.0) * 2900.0);
+        assert!(
+            (crust.carbon.altered - mixed).abs() < 1e-12,
+            "{concentration}"
+        );
     }
 
     /// Burial metamorphism of carbonate sediment (#200) loses exactly the CO₂ of the part that
@@ -2392,6 +2620,7 @@ mod tests {
         assert!(!ocean(0.0).is_continental());
 
         let continent = |thickness| Crust {
+            carbon: CrustCarbon::NONE,
             thickness,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
@@ -2420,6 +2649,7 @@ mod tests {
                 let mut thickness = 5000.0;
                 while thickness <= 75_000.0 {
                     let crust = Crust {
+                        carbon: CrustCarbon::NONE,
                         thickness,
                         density,
                         birth: -age,
@@ -2452,6 +2682,7 @@ mod tests {
         for age in [0.0, 1.0, 5.0] {
             for thickness in [15_000.0, 20_000.0] {
                 let arc = Crust {
+                    carbon: CrustCarbon::NONE,
                     thickness,
                     density: ARC_DENSITY,
                     birth: -age,
@@ -2472,6 +2703,7 @@ mod tests {
     #[test]
     fn continental_crust_gets_no_oceanic_thermal_uplift() {
         let continent = |age: f64| Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 40_000.0,
             density: CONTINENTAL_DENSITY,
             birth: -age,
@@ -2496,6 +2728,7 @@ mod tests {
     fn erosion_response_matches_the_elevation_formula() {
         for thickness in [30_000.0, 49_000.0, 60_000.0, 74_000.0] {
             let crust = Crust {
+                carbon: CrustCarbon::NONE,
                 thickness,
                 density: CONTINENTAL_DENSITY,
                 birth: -1000.0,
@@ -2529,6 +2762,7 @@ mod tests {
     #[test]
     fn thinned_continental_crust_is_not_ocean() {
         let eroded = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: OCEANIC_THICKNESS,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,

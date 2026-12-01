@@ -214,3 +214,27 @@ pub(super) fn plates_carbonate(plates: &[Plate]) -> f64 {
         .map(|crust| crust.carbonate() * SEDIMENT_ROCK_DENSITY)
         .sum()
 }
+
+/// Carbon of the altered oceanic crust (#234, see [`Crust::carbon`]) gained and lost so far by
+/// process, in mol/m² summed over samples (multiply by the cell area for mol). Subduction and
+/// stacking are in [`super::TrenchSediment`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AlteredCarbonFlows {
+    /// Put into the sea floor that existed when the tracking started (all samples, hidden ones
+    /// included).
+    pub initial: f64,
+    /// Taken up by seafloor weathering (+, see [`Simulation::alter_sea_floor`]).
+    pub deposited: f64,
+    /// Removed with crystalline crust by the surface processes (+: erosion of the bedrock).
+    pub eroded: f64,
+}
+
+/// Carbon of the altered oceanic crust (mol/m² summed over samples) in the crust of all
+/// samples of the given plates, hidden ones included.
+pub(super) fn plates_altered_carbon(plates: &[Plate]) -> f64 {
+    plates
+        .iter()
+        .flat_map(|plate| plate.crust.iter().flatten())
+        .map(Crust::altered_carbon)
+        .sum()
+}
