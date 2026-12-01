@@ -346,8 +346,9 @@ impl Epoch {
     /// the model, whose crust volume stays near-steady; zircon-based growth curves (Dhuime et
     /// al., 2012) are biased by preservation. Korenaga et al. pair it with a larger early ocean.
     /// With today's crust and 1.5 times the ocean the generator's continents start under water
-    /// (0% land at t = 0), and the tectonics raises 9–17% land within 20 Myr: largely submerged
-    /// continents, as argued for the Archean (Flament et al., 2008). Faster early production and
+    /// (0% land at t = 0), and the tectonics raises ~12% land in the first step and 9–24% by
+    /// 20 Myr, with about half the continental crust under water for ~500 Myr (in the direction
+    /// of the mostly submerged Archean continents of Flament et al., 2008, though more land). Faster early production and
     /// recycling with a hotter mantle, and a more mafic early crust, are #208's phase 3.
     pub fn ocean_volume_factor(&self) -> f64 {
         if self.gyr >= PRESENT_EPOCH {
