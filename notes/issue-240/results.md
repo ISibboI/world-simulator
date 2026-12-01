@@ -54,7 +54,7 @@ What changed and why:
 - **The seeded start** gets ~5 % more carbon: the law at the start's CO₂ with the higher cap.
 - **Conservation closes** to 10⁻¹⁴ relative, as before.
 
-Per seed, the pCO₂ falls in 7 of 8 seeds (all but seed 7). The φ falls in all 8.
+Per seed, the pCO₂ falls in 6 of 8 seeds (seeds 6 and 7 rise). The φ falls in all 8.
 
 ## 2. Modern preset (regression check only)
 
