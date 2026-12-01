@@ -678,6 +678,11 @@ impl Planet {
         self.cover_cohort_time = time;
     }
 
+    /// Whether the carbon cycle has taken a step (its state has fluxes).
+    pub fn carbon_has_stepped(&self) -> bool {
+        self.carbon.years() > 0.0
+    }
+
     /// The parameters of the carbon cycle.
     pub fn carbon_params(&self) -> &CarbonParams {
         self.carbon.params()
@@ -1352,6 +1357,7 @@ impl Planet {
             self.precipitate_carbonate(dt, &deposits, recycled);
         }
         self.update_escape(dt, &land);
+        self.log_climate();
         let carbon_time = start_carbon.elapsed();
         if self.cover_cohort.is_none() && self.tectonics.time() >= self.cover_cohort_time - 1e-9 {
             let mass = self.tectonics.start_cover_cohort();
@@ -1375,10 +1381,6 @@ impl Planet {
         dt: f64,
     ) -> Vec<LandCell> {
         let fields = self.temperature.fields();
-        // Global means (the cells have nearly equal areas), for the log.
-        let cells = fields.annual_mean.len().max(1) as f64;
-        let mean_temperature = fields.annual_mean.iter().sum::<f64>() / cells;
-        let ice_share = fields.ice.iter().filter(|&&ice| ice > 0.5).count() as f64 / cells;
         let runoff = &self.climate.water_cycle().runoff;
         let bedrock_density = self.tectonics.bedrock_densities();
         let area = self.cell_area();
@@ -1430,20 +1432,28 @@ impl Planet {
             self.temperature.params_mut().greenhouse_forcing = forcing;
         }
         info!(time = %format_args!("{time:.1}"), "{}", self.carbon.state().summary());
-        // The climate the step's carbon cycle saw: every step, for the trajectory between the
-        // snapshots (#232).
+        self.alter_sea_floor(dt);
+        land
+    }
+
+    /// Logs the climate of the step every step (#232), for the trajectory between the
+    /// snapshots: the global (area) mean temperature and permanent ice that the step's carbon
+    /// cycle saw, and the reduced gases' forcing and the volcanic aerosol source after the step.
+    fn log_climate(&self) {
+        let fields = self.temperature.fields();
+        // The cells have nearly equal areas.
+        let cells = fields.annual_mean.len().max(1) as f64;
         info!(
-            time = %format_args!("{time:.1}"),
-            "climate: mean {mean_temperature:.2} °C, permanent ice {:.1}% of the surface | \
-             forcing of the reduced gases {:+.2} W/m², volcanic aerosol source {:.2} × Earth",
-            100.0 * ice_share,
+            time = %format_args!("{:.1}", self.tectonics.time()),
+            "climate: mean {:.2} °C, permanent ice {:.1}% of the surface | forcing of the reduced \
+             gases {:+.2} W/m², volcanic aerosol source {:.2} × Earth",
+            fields.annual_mean.iter().sum::<f64>() / cells,
+            100.0 * fields.ice.iter().filter(|&&ice| ice > 0.5).count() as f64 / cells,
             self.escape
                 .gases()
                 .map_or(0.0, |gases| gases.state().forcing()),
             self.temperature.aerosol_sources().volcanic,
         );
-        self.alter_sea_floor(dt);
-        land
     }
 
     /// Puts the carbon the carbon cycle buried in the sea floor in the step into the crust
@@ -1677,7 +1687,9 @@ impl Planet {
         let fields = self.temperature.fields();
         let state = self.carbon.state();
         // None before the carbon cycle's first step (its state has no fluxes yet).
-        let degassing = (self.carbon.years() > 0.0).then_some(state.arc_plume_mantle_degassing);
+        let degassing = self
+            .carbon_has_stepped()
+            .then_some(state.arc_plume_mantle_degassing);
         let lake = |cell: usize| {
             self.water
                 .lake_depth

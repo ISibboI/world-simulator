@@ -119,6 +119,14 @@ impl GlobalStatus {
         let cm_per_year = planet.radius() * 100.0 / 1e6;
         let area = 4.0 * std::f64::consts::PI * planet.radius().powi(2);
         let escape = planet.escape_state();
+        // Tmol/yr; none (—) before the carbon cycle's first step.
+        let fluxes = |rate: f64| {
+            if planet.carbon_has_stepped() {
+                (rate / 1e12) as f32
+            } else {
+                f32::NAN
+            }
+        };
         Self {
             carbon_cycle: planet.carbon_cycle_enabled(),
             solar_constant: planet.temperature().solar_constant as f32,
@@ -127,8 +135,8 @@ impl GlobalStatus {
             polar_temperature: sums.poles.mean(),
             co2: carbon.ratio as f32,
             forcing: carbon.forcing as f32,
-            degassing: (carbon.sources.total() / 1e12) as f32,
-            weathering: (carbon.sinks.total() / 1e12) as f32,
+            degassing: fluxes(carbon.sources.total()),
+            weathering: fluxes(carbon.sinks.total()),
             ice: (sums.ice as f64 / count) as f32,
             land_precipitation: sums.land.mean(),
             land: (sums.land.1 as f64 / count) as f32,
