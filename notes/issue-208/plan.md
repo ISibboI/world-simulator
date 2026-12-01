@@ -1,5 +1,15 @@
 # #208 plan: an epoch-dependent planet
 
+> **Decision (Sebastian on #239, 2026-12-01): the continental crust starts at ~40% at every
+> epoch (Korenaga), not on Dhuime's ramp (8% at epoch 0).** Reason: Korenaga's net crust volume
+> (>80% of today's by the early Archean, near-steady after) fits the model, whose crust volume
+> stays near-steady; zircon-based growth curves are biased by preservation. The larger early
+> ocean (1.5× at epoch 0) stays: Korenaga et al. pair the full crust with it, and it leaves the
+> young continents largely submerged. **Throughput** (crust production and recycling rates
+> scaling with mantle temperature) and **composition** (TTG, more mafic early crust) come later,
+> in phase 3. §1 below is the first version's reasoning, kept as a record; results of both
+> versions: [results.md](results.md) (current), [results-v1-dhuime.md](results-v1-dhuime.md).
+
 Issue: <https://github.com/ISibboI/world-simulator/issues/208> (`complexity: high`). Sebastian
 said "enqueue". Stacked on #238 (`agent/issue-232`: φ = 1, no ramp-up), itself on #237 → #236.
 
@@ -24,9 +34,9 @@ check.
 
 | phase | content | effort | risk | depends on |
 |---|---|---|---|---|
-| **1 (this PR)** | initial state by epoch: continental fraction, ocean volume; CO₂, altered crust and cover carbonate documented (unchanged) | small–medium | medium: an 8%-continent planet is a different planet; the generator and #213's steady start were set up at 40% | — |
+| **1 (this PR)** | initial state by epoch: ocean volume (continental crust 40% at every epoch, decided); CO₂, altered crust and cover carbonate documented (unchanged) | small–medium | medium: an 8%-continent planet is a different planet; the generator and #213's steady start were set up at 40% | — |
 | 2 | day length as an input (tidal braking), and its entry into the climate (heat-transport diffusivity, Hadley/ITCZ width, wind belts) | medium | medium: retunes the climate's meridional transport; needs a scaling law, not a GCM | — (independent of 1 and 3) |
-| 3 | radiogenic heat (input, U/Th/K decay) + mantle temperature (state, parameterised thermal evolution with a Urey ratio). Mantle T drives ridge melt (oceanic crust thickness, ridge depth → freeboard), plate speed/viscosity, arc crust production, lithosphere strength, degassing per melt | large | high (`complexity: high`): touches the tectonics' calibrated rates; the model's own steady state moves | 1 (initial values); couples to #235 (mantle carbon/water) and #229 (plume CO₂ from magma flux) |
+| 3 | radiogenic heat (input, U/Th/K decay) + mantle temperature (state, parameterised thermal evolution with a Urey ratio). Mantle T drives ridge melt (oceanic crust thickness, ridge depth → freeboard), plate speed/viscosity, arc crust production, lithosphere strength, degassing per melt. Per Sebastian (#239): crust **throughput** (production and recycling rates scaling with mantle temperature, fast early recycling at a near-steady volume) and **composition** (TTG, more mafic early crust). Revisit the 1.5× start ocean with the hotter mantle's ridge depth and continental buoyancy | large | high (`complexity: high`): touches the tectonics' calibrated rates; the model's own steady state moves | 1 (initial values); couples to #235 (mantle carbon/water) and #229 (plume CO₂ from magma flux) |
 | 4 | ocean volume over time (regassing/outgassing) | — | — | **#235** (mantle water), with phase 3's mantle temperature. Not duplicated here: phase 1 gives only its start value |
 
 Phase 2 before 3: it is independent, medium-sized, and gives a visible change; phase 3 is the
@@ -50,7 +60,7 @@ piecewise-linear function (no transcendental math, so `--web-math` is unaffected
 (today) every value equals today's default exactly, so `--epoch 4` runs (modern regression) keep
 their state hashes bit for bit. Values for future epochs (`e > 4`) stay at today's.
 
-### 1. Continental fraction
+### 1. Continental fraction (first version, superseded by the decision above)
 
 Growth curves give the fraction of today's continental volume at time t. The literature spans
 ~0% (Hurley & Rand 1969; Veizer & Jansen 1979) to ~100% at 4 Ga (Armstrong 1981; Korenaga

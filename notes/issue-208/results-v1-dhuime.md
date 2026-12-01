@@ -1,8 +1,10 @@
-# #208 phase 1 results: the epoch sets the initial continental crust and ocean volume
+# #208 phase 1, first version (superseded): 8% continents at epoch 0 (Dhuime)
+
+> Superseded by Sebastian's decision on #239 (Korenaga, 40% at every epoch); see [results.md](results.md).
 
 Plan: [plan.md](plan.md), reviewed in [review-plan.md](review-plan.md). Independent evaluation
 (its corrections are applied below):
-[review-results.md](review-results.md). Code at `5c2279a` (branch `agent/issue-208`, stacked
+[review-results-v1-dhuime.md](review-results-v1-dhuime.md). Code at `5c2279a` (branch `agent/issue-208`, stacked
 on #238). Numbers from [`analyse.py`](analyse.py) (`analyse.py NEW BASE [END]`).
 
 Project goal: an Earth-like planet, not Earth. Earth values are orientation only.
