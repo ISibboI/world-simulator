@@ -115,3 +115,9 @@ are applied above.
 - Volcanic sulfate pulses (LIPs, #106/#221) are not included; `Sources` can take them as an
   extra term once the volcanism record is merged.
 - The Earth shares of the CCN sources are literature estimates with wide ranges (plan.md).
+
+---
+
+**Superseded in part by #232** (2026-12): φ is 1 by default and no longer calibrated, the ramp-up
+phase and the CO₂ hold are gone, the carbon cycle acts from t = 0, and the volcanic aerosol
+reference is Earth's degassing. See [notes/issue-232/](../issue-232/).

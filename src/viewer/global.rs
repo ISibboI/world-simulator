@@ -1,6 +1,6 @@
 //! The global state of the planet that the view shows in its own panel ([`PlanetPanel`], #209):
-//! the ramp-up phase (#213), the Sun, the climate, the surface and the plates, as a few numbers
-//! per state.
+//! the Sun, the climate and the carbon cycle, the surface and the plates, as a few numbers per
+//! state.
 //!
 //! The simulation computes a [`GlobalStatus`] with every state it sends, from the planet and
 //! the cell attributes it sends anyway (read only: the simulation is not affected). The record
@@ -18,18 +18,12 @@ use super::{CellInfo, PlateInfo};
 use crate::planet::Planet;
 
 /// The `f32` values of [`GlobalStatus::to_bytes`].
-const FLOATS: usize = 20;
+const FLOATS: usize = 21;
 
 /// The global state of a state of the planet (see the module documentation). Means over cells
 /// are area-weighted, since the cells of the mesh have nearly equal areas.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GlobalStatus {
-    /// When the ramp-up phase ended (Myr); NaN while it runs.
-    pub ramp_up_end: f32,
-    /// Whether the phase ended because the tectonics settled (not at its longest duration).
-    pub ramp_up_settled: bool,
-    /// Whether the carbon cycle holds the CO₂ of the start (during the phase).
-    pub co2_held: bool,
     /// Whether the carbon cycle runs at all (`--no-carbon-cycle` keeps the CO₂ of the start).
     pub carbon_cycle: bool,
     /// The solar constant of the climate (W/m²), raised by the Sun's brightening.
@@ -43,6 +37,10 @@ pub struct GlobalStatus {
     /// the next climate update uses.
     pub co2: f32,
     pub forcing: f32,
+    /// The carbon cycle's sources (tectonic degassing) and sinks (silicate and seafloor
+    /// weathering) in the last step (Tmol C/yr, #232): where they differ, the CO₂ changes.
+    pub degassing: f32,
+    pub weathering: f32,
     /// Share of the surface under permanent ice (cover above one half): sea ice, lake ice and
     /// ice sheets.
     pub ice: f32,
@@ -85,10 +83,6 @@ impl GlobalStatus {
     /// The global state of `planet`, whose cells and plates (as the view gets them) are
     /// `cells` and `plates`.
     pub fn of(planet: &Planet, cells: &[CellInfo], plates: &[PlateInfo]) -> Self {
-        let (ramp_up_end, ramp_up_settled) = match planet.ramp_up_status() {
-            crate::ramp_up::RampUpStatus::Running => (f64::NAN, false),
-            crate::ramp_up::RampUpStatus::Ended { at, settled } => (at, settled),
-        };
         let mesh = planet.tectonics().mesh();
         let count = cells.len().max(1) as f64;
         let mut sums = Sums::default();
@@ -125,10 +119,15 @@ impl GlobalStatus {
         let cm_per_year = planet.radius() * 100.0 / 1e6;
         let area = 4.0 * std::f64::consts::PI * planet.radius().powi(2);
         let escape = planet.escape_state();
+        // Tmol/yr; none (—) before the carbon cycle's first step.
+        let fluxes = |rate: f64| {
+            if planet.carbon_has_stepped() {
+                (rate / 1e12) as f32
+            } else {
+                f32::NAN
+            }
+        };
         Self {
-            ramp_up_end: ramp_up_end as f32,
-            ramp_up_settled,
-            co2_held: planet.holds_co2(),
             carbon_cycle: planet.carbon_cycle_enabled(),
             solar_constant: planet.temperature().solar_constant as f32,
             temperature: (sums.temperature / count) as f32,
@@ -136,6 +135,8 @@ impl GlobalStatus {
             polar_temperature: sums.poles.mean(),
             co2: carbon.ratio as f32,
             forcing: carbon.forcing as f32,
+            degassing: fluxes(carbon.sources.total()),
+            weathering: fluxes(carbon.sinks.total()),
             ice: (sums.ice as f64 / count) as f32,
             land_precipitation: sums.land.mean(),
             land: (sums.land.1 as f64 / count) as f32,
@@ -163,9 +164,7 @@ impl GlobalStatus {
     /// The record as [`GlobalStatus::BYTES`] bytes (little endian).
     pub fn to_bytes(self) -> [u8; Self::BYTES] {
         let mut bytes = [0; Self::BYTES];
-        bytes[0] = u8::from(self.ramp_up_settled)
-            | u8::from(self.co2_held) << 1
-            | u8::from(self.carbon_cycle) << 2;
+        bytes[0] = u8::from(self.carbon_cycle);
         let mut at = 1;
         for value in self.values() {
             bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
@@ -192,29 +191,28 @@ impl GlobalStatus {
             u16::from_le_bytes(bytes[at..at + 2].try_into().expect("2 bytes"))
         };
         Some(Self {
-            ramp_up_settled: bytes[0] & 1 != 0,
-            co2_held: bytes[0] & 2 != 0,
-            carbon_cycle: bytes[0] & 4 != 0,
-            ramp_up_end: float(0),
-            solar_constant: float(1),
-            temperature: float(2),
-            equator_temperature: float(3),
-            polar_temperature: float(4),
-            co2: float(5),
-            forcing: float(6),
-            ice: float(7),
-            land_precipitation: float(8),
-            land: float(9),
-            continental: float(10),
-            sea_level: float(11),
-            lake_area: float(12),
-            lake_volume: float(13),
-            plate_speed: float(14),
-            water_lost: float(15),
-            oxygen: float(16),
-            seismic_moment: float(17),
-            magma_supply: float(18),
-            eruptions: float(19),
+            carbon_cycle: bytes[0] & 1 != 0,
+            solar_constant: float(0),
+            temperature: float(1),
+            equator_temperature: float(2),
+            polar_temperature: float(3),
+            co2: float(4),
+            forcing: float(5),
+            degassing: float(6),
+            weathering: float(7),
+            ice: float(8),
+            land_precipitation: float(9),
+            land: float(10),
+            continental: float(11),
+            sea_level: float(12),
+            lake_area: float(13),
+            lake_volume: float(14),
+            plate_speed: float(15),
+            water_lost: float(16),
+            oxygen: float(17),
+            seismic_moment: float(18),
+            magma_supply: float(19),
+            eruptions: float(20),
             plates: count(0),
             large_plates: count(1),
         })
@@ -223,13 +221,14 @@ impl GlobalStatus {
     /// The values of [`GlobalStatus::to_bytes`] in their order.
     fn values(&self) -> [f32; FLOATS] {
         [
-            self.ramp_up_end,
             self.solar_constant,
             self.temperature,
             self.equator_temperature,
             self.polar_temperature,
             self.co2,
             self.forcing,
+            self.degassing,
+            self.weathering,
             self.ice,
             self.land_precipitation,
             self.land,
@@ -244,27 +243,6 @@ impl GlobalStatus {
             self.magma_supply,
             self.eruptions,
         ]
-    }
-
-    /// The line about the ramp-up phase, and a second, quieter line that explains it.
-    pub fn ramp_up_lines(&self) -> (String, &'static str) {
-        if self.ramp_up_end.is_nan() {
-            let held = if self.co2_held { " — CO₂ held" } else { "" };
-            (
-                format!("Ramp-up (tectonics settling){held}"),
-                "Until the plate count and the degassing are steady.",
-            )
-        } else if self.ramp_up_settled {
-            (
-                format!("Ramp-up ended at {:.0} Myr", self.ramp_up_end),
-                "The tectonics had settled; the carbon cycle sets the CO₂ since.",
-            )
-        } else {
-            (
-                format!("Ramp-up ended at {:.0} Myr", self.ramp_up_end),
-                "Its longest duration, before the tectonics settled.",
-            )
-        }
     }
 }
 
@@ -313,8 +291,8 @@ pub struct SimulationStatus<'a> {
 }
 
 /// The panel of the simulation's state in the bottom right corner of the view, above the time
-/// bar (#209): the time of the run and its pace (or why it failed), the step-time hint, the
-/// ramp-up phase (#213) and the global statistics of the displayed state. Like the cell widget
+/// bar (#209): the time of the run and its pace (or why it failed), the step-time hint and the
+/// global statistics of the displayed state. Like the cell widget
 /// it can be hidden, and starts hidden on narrow screens; hidden, a button with the time
 /// remains, with the step-time hint above it, so that nothing is lost on a phone.
 #[derive(Default)]
@@ -347,11 +325,7 @@ impl PlanetPanel {
                 (None, Some(time)) => format!("{time:.0} Myr"),
                 (None, None) => "starting".to_owned(),
             };
-            let ramp_up = view.is_some_and(|view| view.global.ramp_up_end.is_nan());
-            let text = format!(
-                "Planet · {state}{}",
-                if ramp_up { " (ramp-up)" } else { "" }
-            );
+            let text = format!("Planet · {state}");
             return egui::Area::new(egui::Id::unique("planet panel button"))
                 .anchor(egui::Align2::RIGHT_BOTTOM, [-MARGIN, -MARGIN - above])
                 .show(ctx, |ui| {
@@ -399,9 +373,6 @@ impl PlanetPanel {
                             hint(ui);
                         }
                         if let Some(view) = view {
-                            let (line, detail) = view.global.ramp_up_lines();
-                            ui.label(line);
-                            ui.label(egui::RichText::new(detail).weak());
                             ui.separator();
                             let body = egui::TextStyle::Body.resolve(ui.style()).size;
                             planet_rows(ui, view, width < SPARKLINES_BESIDE * body);
@@ -518,15 +489,14 @@ fn planet_rows(ui: &mut egui::Ui, view: &PlanetView, narrow: bool) {
                 "Annual mean surface temperature between 10°S and 10°N, and poleward of 70°.",
             );
             ui.end_row();
-            // Held during the ramp-up phase: its line above says so.
             let co2_note = if global.carbon_cycle { "" } else { " (fixed)" };
             row(
                 ui,
                 "CO₂",
                 value(global.co2, |ratio| format!("{}{co2_note}", co2(ratio))),
                 "CO₂ of the atmosphere as a partial pressure, and relative to the pre-industrial \
-                 280 ppm (PAL): set by the carbon cycle, held during the ramp-up phase, fixed \
-                 without the carbon cycle. A young planet under a fainter Sun needs far more.",
+                 280 ppm (PAL): set by the carbon cycle, fixed without it. A young planet under \
+                 a fainter Sun needs far more.",
             );
             spark(ui, |g| g.co2);
             ui.end_row();
@@ -535,6 +505,21 @@ fn planet_rows(ui: &mut egui::Ui, view: &PlanetView, narrow: bool) {
                 "Greenhouse forcing",
                 value(global.forcing, |f| format!("{f:+.2} W/m²")),
                 "Forcing of that CO₂ relative to 280 ppm, which the next climate update uses.",
+            );
+            ui.end_row();
+            row(
+                ui,
+                "Degassing / weathering",
+                format!(
+                    "{} / {}",
+                    value(global.degassing, |d| format!("{d:.1}")),
+                    value(global.weathering, |w| format!("{w:.1} Tmol C/yr"))
+                ),
+                "The carbon cycle's CO₂ sources (degassing at ridges, arcs, plumes and by \
+                 metamorphism) and sinks (silicate weathering on land and of the young sea \
+                 floor). Where they differ, the CO₂ changes: weathering speeds up as the \
+                 climate warms and the CO₂ rises, which pulls them together over millions of \
+                 years. Without the carbon cycle both are only computed and the CO₂ stays.",
             );
             ui.end_row();
             row(
@@ -812,9 +797,6 @@ impl Mean {
 #[cfg(test)]
 pub(super) fn example() -> GlobalStatus {
     GlobalStatus {
-        ramp_up_end: f32::NAN,
-        ramp_up_settled: false,
-        co2_held: true,
         carbon_cycle: true,
         solar_constant: 1052.5,
         temperature: 14.2,
@@ -822,6 +804,8 @@ pub(super) fn example() -> GlobalStatus {
         polar_temperature: -21.4,
         co2: 1.3,
         forcing: 1.4,
+        degassing: 10.8,
+        weathering: 10.2,
         ice: 0.08,
         land_precipitation: 0.71,
         land: 0.29,
@@ -847,26 +831,24 @@ mod tests {
     #[test]
     fn the_bytes_give_the_record_back() {
         let status = example();
-        let back = GlobalStatus::from_bytes(&status.to_bytes()).unwrap();
-        assert!(back.ramp_up_end.is_nan());
+        assert_eq!(GlobalStatus::from_bytes(&status.to_bytes()), Some(status));
+        let other = GlobalStatus {
+            carbon_cycle: false,
+            degassing: f32::NAN,
+            ..status
+        };
+        let back = GlobalStatus::from_bytes(&other.to_bytes()).unwrap();
+        assert!(back.degassing.is_nan());
         assert_eq!(
             GlobalStatus {
-                ramp_up_end: 0.0,
+                degassing: 0.0,
                 ..back
             },
             GlobalStatus {
-                ramp_up_end: 0.0,
-                ..status
+                degassing: 0.0,
+                ..other
             }
         );
-        let ended = GlobalStatus {
-            ramp_up_end: 42.0,
-            ramp_up_settled: true,
-            co2_held: false,
-            carbon_cycle: false,
-            ..status
-        };
-        assert_eq!(GlobalStatus::from_bytes(&ended.to_bytes()), Some(ended));
         assert_eq!(GlobalStatus::from_bytes(&[0; 3]), None);
     }
 
