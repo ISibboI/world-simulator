@@ -1,7 +1,7 @@
 # #240 results: the seafloor cap from a CO₂-dependent alteration depth
 
 Model: [plan.md](plan.md), with the changes after the [plan review](review-plan.md).
-Code `f22567b` (branch `agent/issue-240`), against #236's merged code `cb6ecbc` (`main` at
+Code `f22567b` (branch `agent/issue-240`; the later commits only guard a non-positive minimum pressure and add tests, with no change at the defaults), against #236's merged code `cb6ecbc` (`main` at
 `d0592d5` differs only in notes). Runs on GitHub runners, `--duration 1000 --snapshot-interval
 20`: barren default 8 seeds; `--biosphere modern --epoch 4` 4 seeds as a regression check.
 Baselines: #236's `barren-new2` and `modern-new2` ensembles (same args, same seeds). Means over
@@ -18,15 +18,15 @@ but nothing calibrates the depth–pressure relation. Its anchors were set by de
 |---|---|---|
 | pCO₂ (bar) | 0.422 ± 0.071 | 0.406 ± 0.064 |
 | pCO₂ at 1000 Myr | 0.350 ± 0.051 | 0.330 ± 0.043 |
-| pCO₂ range over the run | 0.280–0.586 | 0.276–0.566 |
+| pCO₂ min–max over the run (seed means) | 0.280–0.586 | 0.276–0.566 |
 | global temperature (°C) | 15.64 ± 0.79 | 15.56 ± 0.45 |
 | φ (calibrated at the end of the hold) | 1.213 ± 0.160 | 1.165 ± 0.149 |
 | sinks, total (Tmol/yr) | 10.76 ± 0.45 | 11.27 ± 1.04 |
 | – land | 2.64 ± 0.22 | 2.52 ± 0.25 |
 | – sea floor | 8.12 ± 0.39 | 8.76 ± 0.98 |
 | seafloor share of the sinks | 0.755 ± 0.018 | 0.775 ± 0.024 |
-| alteration depth d_alt (m) | (500 implied) | **797 ± 36** (run range 717–876) |
-| cap c_max (mol/kg) | 0.26 | **0.421 ± 0.019** (run range 0.379–0.463) |
+| alteration depth d_alt (m) | (500 implied) | **797 ± 36** (min–max, seed means: 717–876) |
+| cap c_max (mol/kg) | 0.26 | **0.421 ± 0.019** (min–max, seed means: 0.379–0.463) |
 | start's sea floor: seeded uptake (mol/kg) | 0.051 ± 0.009 | 0.054 ± 0.010 |
 | start's sea floor: seeded carbon (10¹⁸ mol) | 287 ± 50 | 301 ± 55 |
 | crust carbon, mol/kg: < 20 Myr / 20–60 / ≥ 60 | 0.053 / 0.088 / 0.084 | 0.054 / 0.089 / 0.085 |
@@ -47,7 +47,9 @@ What changed and why:
   75.5 → 77.5 %), and pCO₂ ends ~4 % lower (0.42 → 0.41 bar; −0.02 bar at 1000 Myr). That is
   within the seed spread. The temperature change (−0.08 K) is noise.
 - **The crust's carbon per kg is unchanged** (young, middle, old and max sample within 0.001
-  mol/kg). The cap does not bind anywhere on the barren default. The higher total seafloor sink
+  mol/kg). The law is far from saturation (kinetic rate / cap ≈ 0.13–0.26), so the cap does
+  not bind as a ceiling. It still trims the uptake through the saturation curve, by ~6–12 % at
+  0.42 mol/kg (~10–20 % at the old 0.26), and that smaller trim is the whole effect of this change. The higher total seafloor sink
   (+0.6 Tmol/yr) comes with more new crust in this ensemble (ridge degassing 3.46 vs 3.24
   Tmol/yr, subducted crust 118 vs 111 Gt/yr). After the first steps the seeds are
   chaotically different runs, so the sources differ by ~5 % for that reason alone.
@@ -62,6 +64,12 @@ Modern pCO₂ is ~0.001 bar, far below the 0.1 bar anchor, so d_alt = 500 m and 
 0.264 mol/kg throughout: the old 0.26 plus 1.6 %. Nothing else changes in the law. The 4-seed
 ensemble matches #236 within the seed spread: T 24.2 ± 0.9 vs 24.5 ± 0.7 °C, sinks 11.5 vs
 12.0 Tmol/yr, closure residual ≤ 4 × 10⁻¹³ (#236: 3 × 10⁻¹³).
+
+The seafloor sink (6.48 ± 0.93 vs 7.00 ± 0.71 Tmol/yr) and the crust's carbon per kg
+(subducted 0.058 vs 0.061 mol/kg, 20–60 Myr 0.068 vs 0.074) are 5–8 % lower than in #236. The
+law change alone would *raise* them by ~0.3 % (cap 0.264 vs 0.26). So this is seed noise:
+the bottom water is ~0.4 K colder in this ensemble, two seeds have lower pCO₂, and with φ
+clamped at 3 nothing re-balances.
 
 φ is clamped at 3 in both ensembles. This is a modern-only issue that was there before #240
 (the "calibrated φ … clamped" warning in every seed of both) and is deferred, not addressed here.
@@ -80,6 +88,8 @@ ensemble matches #236 within the seed spread: T 24.2 ± 0.9 vs 24.5 ± 0.7 °C, 
 - **Fixed H.** H is the fixed 7 km of new crust (`tectonics::OCEANIC_THICKNESS`). Once #208
   phase 3 makes new crust thicker on a hotter mantle, H should follow it in the same formula
   (research §0).
+- **Guarded parameters.** A `seafloor_alteration_pressure_min` ≤ 0 (no log scale) or a
+  maximum depth below the minimum gives the constant minimum depth, never a NaN cap.
 - **Not in the viewer.** The viewer's global panel does not show the carbon sinks, so d_alt
   and c_max are not there either. They are in the `carbon:` log line (`seafloor cap:
   alteration depth … m, … mol/kg`) and in `CarbonState`.

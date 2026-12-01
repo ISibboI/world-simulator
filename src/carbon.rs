@@ -344,7 +344,13 @@ impl CarbonParams {
         // with the CO₂): a maximum below the minimum counts as the minimum.
         let d_min = self.seafloor_alteration_depth_min;
         let d_max = self.seafloor_alteration_depth_max.max(d_min);
-        let depth = if pressure.is_nan() || pressure <= p_min || p_max <= p_min {
+        // Without a positive minimum pressure there is no log scale: the minimum depth.
+        let depth = if pressure.is_nan()
+            || pressure <= p_min
+            || p_max <= p_min
+            || p_min.is_nan()
+            || p_min <= 0.0
+        {
             d_min
         } else if pressure >= p_max {
             d_max
@@ -1739,6 +1745,13 @@ mod tests {
         let mut flat = CarbonParams::default();
         flat.set("seafloor_alteration_pressure_max", 0.1).unwrap();
         assert_eq!(flat.alteration_depth(50.0), 500.0);
+        // No positive minimum pressure: the minimum depth, never NaN.
+        for p_min in [0.0, -1.0, f64::NAN] {
+            let mut zero = CarbonParams::default();
+            zero.set("seafloor_alteration_pressure_min", p_min).unwrap();
+            assert_eq!(zero.alteration_depth(5.0), 500.0, "{p_min}");
+            assert!(zero.seafloor_max_carbon(5.0).is_finite());
+        }
         // A maximum below the minimum: the depth does not fall with the pressure.
         let mut inverted = CarbonParams::default();
         inverted
