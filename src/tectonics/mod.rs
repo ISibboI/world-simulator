@@ -2964,32 +2964,28 @@ mod tests {
         assert!((statistics.continental_fraction - 0.4).abs() < 0.01);
     }
 
-    /// A young planet's start (#208): 8% continental crust and a 1.5× ocean give continents
-    /// above the sea (on this coarse mesh the margins are a cell wide, so little of them is
-    /// flooded) and plates on the whole sphere; the crust keeps covering it over a few steps.
+    /// A young planet's start (#208): today's continental crust under a 1.5× ocean is largely
+    /// flooded, but the plates still cover the whole sphere and keep it covered over a few
+    /// steps.
     #[test]
-    fn a_young_planet_starts_with_small_flooded_continents() {
+    fn a_young_planet_starts_with_flooded_continents() {
         let params = TectonicParams {
-            continental_fraction: 0.08,
             ocean_volume: 1.5 * TectonicParams::default().ocean_volume,
             ..TectonicParams::default()
         };
         let mut simulation = Simulation::new(SphereMesh::icosphere(4), 21, params, 0);
         let statistics = simulation.statistics();
-        assert!((statistics.continental_fraction - 0.08).abs() < 0.005);
+        assert!((statistics.continental_fraction - 0.4).abs() < 0.01);
         assert!(statistics.plate_areas.iter().all(|&area| area > 0));
         let land = statistics.land_fraction;
-        assert!(
-            land > 0.05 && land <= statistics.continental_fraction,
-            "{land}"
-        );
+        assert!(land < 0.5 * statistics.continental_fraction, "{land}");
         for _ in 0..5 {
             simulation.step(1.0);
         }
         for cell in 0..simulation.mesh().len() as u32 {
             simulation.surface_crust(cell);
         }
-        assert!(simulation.statistics().continental_fraction > 0.05);
+        assert!(simulation.statistics().continental_fraction > 0.3);
     }
 
     #[test]

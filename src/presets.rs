@@ -21,10 +21,10 @@
 //! The greenhouse forcing of the epoch is the start of the carbon cycle ([`crate::carbon`],
 //! #154), which then changes it during the run (`--no-carbon-cycle` keeps it).
 //!
-//! The epoch also sets the **initial state** of what the simulation then evolves itself (#208,
-//! [`Start`]): the continental crust (less of it on a young planet) and the ocean volume (a
-//! young, hotter mantle held less water). `--present-day-start` gives every epoch today's
-//! values instead.
+//! The epoch also sets the **initial ocean volume**, which the simulation then evolves itself
+//! (#208, [`Start`]): a young, hotter mantle held less water. `--present-day-start` gives every
+//! epoch today's ocean instead. The continental crust starts at today's ~40% at every epoch
+//! (Korenaga's near-steady crust volume, see [`Epoch::ocean_volume_factor`]).
 //!
 //! Not covered (#208's later phases): dynamic vegetation, soils, ocean chemistry beyond the
 //! carbonate buffer, the shorter day of a young planet (tidal braking), and its radiogenic heat
@@ -319,11 +319,11 @@ impl Epoch {
 /// How the epoch sets the initial state of the run (#208).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Start {
-    /// The state of a planet of the epoch's age: [`Epoch::continental_fraction`] and
-    /// [`Epoch::ocean_volume_factor`]; today's values from epoch 4 on.
+    /// The state of a planet of the epoch's age: [`Epoch::ocean_volume_factor`]; today's from
+    /// epoch 4 on.
     #[default]
     Epoch,
-    /// Today's continental crust and ocean volume at every epoch, as before #208
+    /// Today's ocean volume at every epoch, as before #208
     /// (`--present-day-start`). Later phases of #208 add their simulated state's start here
     /// (the mantle temperature); time-dependent inputs (the Sun, the day, radiogenic heat) do
     /// not depend on it.
@@ -331,36 +331,6 @@ pub enum Start {
 }
 
 impl Epoch {
-    /// The continental crust of a planet of this epoch relative to today's (volume, 0.2–1),
-    /// from the net growth of Dhuime et al. (2012, Science 335): ~65% of today's volume at 3.0
-    /// Ga, built at 2.9–3.4 km³/yr over 4–3 Ga and 0.6–0.9 km³/yr after. With today's ~7.2 ×
-    /// 10⁹ km³ (Cogley, 1984), 3.15 km³/yr leave ~20% at 4.0 Ga. Piecewise linear: 0.20 at
-    /// epoch 0, 0.65 at epoch 1 (3.0 Ga), 1 from epoch 4 (today) on. Growth curves span ~0
-    /// (Hurley & Rand, 1969) to ~100% (Armstrong, 1981; Korenaga, 2018) at 4.0 Ga; Dhuime's is
-    /// the middle of the zircon-based ones. The continental crust is simulated state: the
-    /// tectonics builds it at arcs and recycles it at trenches, the epoch sets only its start.
-    /// A start at a later epoch is therefore not the state a run from an earlier one reaches:
-    /// a barren run from epoch 0 has ~10% continental crust after 1 Gyr, while epoch 1 starts
-    /// with 26% (the model's crust grows slower than the curve; a hotter mantle is phase 3).
-    pub fn continental_volume(&self) -> f64 {
-        let e = self.gyr;
-        if e >= PRESENT_EPOCH {
-            1.0
-        } else if e <= 1.0 {
-            0.2 + 0.45 * e
-        } else {
-            0.65 + 0.35 * (e - 1.0) / (PRESENT_EPOCH - 1.0)
-        }
-    }
-
-    /// The initial share of the surface with continental crust: today's (the default of
-    /// [`TectonicParams::continental_fraction`], 40%) times [`Self::continental_volume`] (the
-    /// same thickness, so the area follows the volume): 8% at epoch 0, 26% at epoch 1, 31% at
-    /// epoch 2, 40% today.
-    pub fn continental_fraction(&self) -> f64 {
-        TectonicParams::default().continental_fraction * self.continental_volume()
-    }
-
     /// The initial ocean volume relative to today's: 1.5 at epoch 0, falling linearly to 1 at
     /// epoch 4 and staying there. A hotter mantle stores less water in its minerals (Dong et al.,
     /// 2021, AGU Adv. 2: 2.3 ocean masses today, 0.7 for a mantle 300 K hotter), and the
@@ -369,6 +339,16 @@ impl Epoch {
     /// today's are possible (Kurokawa et al., 2018). 0.5 ocean masses over 4 Gyr, a constant
     /// net regassing of 1.7 × 10¹⁴ g/yr, is the conservative end. Simulated state: it changes
     /// only by escape during a run (#210); regassing is #235.
+    ///
+    /// The continental crust starts at today's ~40% at every epoch (Sebastian's decision on
+    /// #239): in Korenaga's view the net crust volume was >80% of today's by the early Archean
+    /// and near-steady after (Armstrong, 1981; Korenaga, 2018; Guo & Korenaga, 2020), as in
+    /// the model, whose crust volume stays near-steady; zircon-based growth curves (Dhuime et
+    /// al., 2012) are biased by preservation. Korenaga et al. pair it with a larger early ocean.
+    /// With today's crust and 1.5 times the ocean the generator's continents start under water
+    /// (0% land at t = 0), and the tectonics raises 9–17% land within 20 Myr: largely submerged
+    /// continents, as argued for the Archean (Flament et al., 2008). Faster early production and
+    /// recycling with a hotter mantle, and a more mafic early crust, are #208's phase 3.
     pub fn ocean_volume_factor(&self) -> f64 {
         if self.gyr >= PRESENT_EPOCH {
             1.0
@@ -378,14 +358,13 @@ impl Epoch {
     }
 
     /// Sets the initial state of a planet of this epoch (#208, see [`Start::Epoch`]) on top of
-    /// today's: the continental fraction and the ocean volume. From epoch 4 on it changes
+    /// today's: the ocean volume. From epoch 4 on it changes
     /// nothing, so today's runs keep their parameters bit for bit. The carbonate share of the
     /// initial cover stays the biosphere's (3% barren, #200; 20% with life).
     pub fn apply_start(&self, tectonics: &mut TectonicParams) {
         if self.gyr >= PRESENT_EPOCH {
             return;
         }
-        tectonics.continental_fraction = self.continental_fraction();
         tectonics.ocean_volume *= self.ocean_volume_factor();
     }
 }
@@ -531,37 +510,29 @@ mod tests {
         assert!((co2_ratio_for_forcing(-29.0) - math::exp(-29.0 / 5.35)).abs() < 1e-15);
     }
 
-    /// The initial state of the epoch (#208): the piecewise-linear values at their corners,
-    /// continuous and monotone in between; from epoch 4 on, and with the present-day start at
-    /// every epoch, the parameters are bit for bit those without it.
+    /// The initial state of the epoch (#208): the ocean's linear ramp, continuous and monotone;
+    /// the continental crust today's at every epoch; from epoch 4 on, and with the present-day
+    /// start at every epoch, the parameters are bit for bit those without it.
     #[test]
     fn the_epoch_sets_the_initial_state() {
         let at = |gyr: f64| Epoch::new(gyr, None).unwrap();
         let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
-        assert!(close(at(0.0).continental_fraction(), 0.08));
-        assert!(close(at(1.0).continental_fraction(), 0.26));
-        assert!(close(at(PRESENT_EPOCH).continental_fraction(), 0.4));
         assert!(close(at(0.0).ocean_volume_factor(), 1.5));
         assert!(close(at(2.0).ocean_volume_factor(), 1.25));
-        for corner in [1.0, PRESENT_EPOCH] {
-            let (below, above) = (at(corner - 1e-9), at(corner));
-            let near = |a: f64, b: f64| (a - b).abs() < 1e-8;
-            assert!(near(below.continental_volume(), above.continental_volume()));
-            assert!(near(
-                below.ocean_volume_factor(),
-                above.ocean_volume_factor()
-            ));
-        }
+        let (below, above) = (at(PRESENT_EPOCH - 1e-9), at(PRESENT_EPOCH));
+        assert!((below.ocean_volume_factor() - above.ocean_volume_factor()).abs() < 1e-8);
         for step in 0..590 {
             let (a, b) = (at(step as f64 * 0.01), at((step + 1) as f64 * 0.01));
-            assert!(a.continental_volume() <= b.continental_volume());
             assert!(a.ocean_volume_factor() >= b.ocean_volume_factor());
         }
 
         let defaults = TectonicParams::default();
         for biosphere in [Biosphere::Abiotic, Biosphere::Modern] {
             let young = Parameters::new(RADIUS, biosphere, at(0.0));
-            assert!(close(young.tectonics.continental_fraction, 0.08));
+            assert_eq!(
+                young.tectonics.continental_fraction,
+                defaults.continental_fraction
+            );
             assert!(close(
                 young.tectonics.ocean_volume,
                 1.5 * defaults.ocean_volume

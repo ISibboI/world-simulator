@@ -91,12 +91,11 @@ struct Cli {
     #[arg(long)]
     plates: Option<usize>,
 
-    /// Fraction of the surface initially covered by continental crust. Default: that of the
-    /// epoch (#208), from 8% at epoch 0 (a young planet, ~20% of today's continental volume) to
-    /// 40% from epoch 4 (today) on, or 40% with `--present-day-start`. The tectonics then
-    /// builds and recycles it.
-    #[arg(long)]
-    continental_fraction: Option<f64>,
+    /// Fraction of the surface initially covered by continental crust, at every epoch (#208:
+    /// the net crust volume was near today's since the early Archean; Korenaga, 2018). The
+    /// tectonics then builds and recycles it.
+    #[arg(long, default_value_t = 0.4)]
+    continental_fraction: f64,
 
     /// Initial arrangement of the continents.
     #[arg(long, value_enum, default_value_t = InitialConfiguration::Dispersed)]
@@ -226,15 +225,14 @@ struct Cli {
     /// at most down to an atmosphere without CO₂, −30 W/m²; at epoch 0 ~0.5 bar of CO₂, the
     /// atmosphere after the early drawdown into the sea floor). The carbon cycle then changes the
     /// CO₂ and the forcing during the run (unless `--no-carbon-cycle`). Unless
-    /// `--present-day-start` is given, it also sets the initial state (#208): the continental
-    /// crust (8% of the surface at epoch 0, 40% from epoch 4 on) and the ocean volume (1.5 times
-    /// today's at epoch 0, today's from epoch 4 on). See `presets::Epoch`.
+    /// `--present-day-start` is given, it also sets the initial ocean volume (#208): 1.5 times
+    /// today's at epoch 0, today's from epoch 4 on (a hotter mantle held less water; the young
+    /// continents start largely under water). See `presets::Epoch`.
     #[arg(long, default_value_t = sun::EARLIEST_EPOCH)]
     epoch: f64,
 
-    /// Start every epoch with today's continental crust (40% of the surface) and ocean volume,
-    /// as before #208. By default the epoch sets them: a young planet starts with less
-    /// continental crust and a larger ocean (its hotter mantle held less water).
+    /// Start every epoch with today's ocean volume, as before #208. By default the epoch sets
+    /// it: a young planet starts with a larger ocean (its hotter mantle held less water).
     #[arg(long)]
     present_day_start: bool,
 
@@ -607,9 +605,7 @@ impl Cli {
         };
         let mut parameters = Parameters::with_start(EARTH_RADIUS, self.biosphere, epoch, start);
         let params = &mut parameters.tectonics;
-        if let Some(fraction) = self.continental_fraction {
-            params.continental_fraction = fraction;
-        }
+        params.continental_fraction = self.continental_fraction;
         params.initial = self.initial;
         params.matching.verify = self.verify_matching;
         params.initial_sediment.enabled = !self.no_initial_sediment;
@@ -2629,8 +2625,9 @@ fn log_sediment_reservoirs(statistics: &PlanetStatistics) {
 mod tests {
     use super::*;
 
-    /// The epoch sets the start's continental crust and ocean (#208); `--continental-fraction`
-    /// and `--set ocean_volume=` override them, and `--present-day-start` gives today's.
+    /// The epoch sets the start's ocean (#208), the continental crust is 40% at every epoch;
+    /// `--continental-fraction` and `--set ocean_volume=` override them, and
+    /// `--present-day-start` gives today's ocean.
     #[test]
     fn the_epoch_start_and_its_overrides() {
         let start = |args: &[&str]| {
@@ -2643,21 +2640,14 @@ mod tests {
         };
         let close =
             |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() < 1e-12 && (b - d).abs() < 1e-12;
-        assert!(close(start(&[]), (0.08, 1.5)));
-        assert!(close(
-            start(&["--epoch", "2"]),
-            (0.4 * (0.65 + 0.35 / 3.0), 1.25)
-        ));
+        assert!(close(start(&[]), (0.4, 1.5)));
+        assert!(close(start(&["--epoch", "2"]), (0.4, 1.25)));
         assert!(close(start(&["--epoch", "4"]), (0.4, 1.0)));
         assert!(close(start(&["--present-day-start"]), (0.4, 1.0)));
         assert!(close(start(&["--continental-fraction", "0.3"]), (0.3, 1.5)));
         assert!(close(
-            start(&["--present-day-start", "--continental-fraction", "0.2"]),
-            (0.2, 1.0)
-        ));
-        assert!(close(
             start(&["--set", "ocean_volume=1.335e18"]),
-            (0.08, 1.0)
+            (0.4, 1.0)
         ));
     }
 }
