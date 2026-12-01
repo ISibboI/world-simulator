@@ -1963,8 +1963,16 @@ mod tests {
         use clap::Parser;
         // Seed 1: lakes on the model's lake ice after STEPS, frozen in January and open in July
         // (seed 0 has no lakes yet with #213's start; the seed and STEPS change when the climate
-        // of the first steps does, e.g. with #207's snow or #232's active carbon cycle).
-        let cli = crate::Cli::parse_from(["world-simulator", "--subdivisions", "4", "--seed", "1"]);
+        // of the first steps does, e.g. with #207's snow or #232's active carbon cycle; today's
+        // continents, #208, for land enough to hold lakes).
+        let cli = crate::Cli::parse_from([
+            "world-simulator",
+            "--subdivisions",
+            "4",
+            "--seed",
+            "1",
+            "--present-day-start",
+        ]);
         let mut planet = crate::build_planet(&cli).unwrap();
         for _ in 0..STEPS {
             planet.step(cli.dt);

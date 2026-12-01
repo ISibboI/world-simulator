@@ -574,7 +574,8 @@ fn planet_rows(ui: &mut egui::Ui, view: &PlanetView, narrow: bool) {
                 "Continental crust",
                 value(global.continental, |c| format!("{:.1}%", 100.0 * c)),
                 "Share of the surface with continental crust, flooded shelves included: made by \
-                 the tectonics (arcs, collisions) and recycled at trenches.",
+                 the tectonics (arcs, collisions) and recycled at trenches. The epoch sets its \
+                 start: a young planet has less (8% at epoch 0, 40% today).",
             );
             ui.end_row();
             row(

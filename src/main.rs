@@ -56,7 +56,7 @@ use crate::isostasy::{ARC_DENSITY, OCEANIC_DENSITY};
 use crate::planet::{
     CoverCohort, CoverExport, CoverTurnover, EXPORT_DESTINATIONS, Planet, PlanetStatistics,
 };
-use crate::presets::{Biosphere, Epoch, Parameters};
+use crate::presets::{Biosphere, Epoch, Parameters, Start};
 use crate::sphere::SphereMesh;
 use crate::tectonics::{
     CoverBudget, CoverTerm, InitialConfiguration, MassLedger, MaterialBudget, PLUME_CRUST_DENSITY,
@@ -91,9 +91,12 @@ struct Cli {
     #[arg(long)]
     plates: Option<usize>,
 
-    /// Fraction of the surface initially covered by continental crust.
-    #[arg(long, default_value_t = 0.4)]
-    continental_fraction: f64,
+    /// Fraction of the surface initially covered by continental crust. Default: that of the
+    /// epoch (#208), from 8% at epoch 0 (a young planet, ~20% of today's continental volume) to
+    /// 40% from epoch 4 (today) on, or 40% with `--present-day-start`. The tectonics then
+    /// builds and recycles it.
+    #[arg(long)]
+    continental_fraction: Option<f64>,
 
     /// Initial arrangement of the continents.
     #[arg(long, value_enum, default_value_t = InitialConfiguration::Dispersed)]
@@ -220,10 +223,20 @@ struct Cli {
     /// simulate, and a run that would pass it is shortened to end there). Sets the solar constant of the Sun, which then brightens during the run (~1% per
     /// 100 Myr; `--set temperature.solar_brightening=0` keeps it), and, unless `--co2` is given, a
     /// greenhouse forcing that offsets the difference to today's Sun at the start (in the future
-    /// at most down to an atmosphere without CO₂, −30 W/m²). The carbon cycle then changes the
-    /// CO₂ and the forcing during the run (unless `--no-carbon-cycle`). See `presets::Epoch`.
+    /// at most down to an atmosphere without CO₂, −30 W/m²; at epoch 0 ~0.5 bar of CO₂, the
+    /// atmosphere after the early drawdown into the sea floor). The carbon cycle then changes the
+    /// CO₂ and the forcing during the run (unless `--no-carbon-cycle`). Unless
+    /// `--present-day-start` is given, it also sets the initial state (#208): the continental
+    /// crust (8% of the surface at epoch 0, 40% from epoch 4 on) and the ocean volume (1.5 times
+    /// today's at epoch 0, today's from epoch 4 on). See `presets::Epoch`.
     #[arg(long, default_value_t = sun::EARLIEST_EPOCH)]
     epoch: f64,
+
+    /// Start every epoch with today's continental crust (40% of the surface) and ocean volume,
+    /// as before #208. By default the epoch sets them: a young planet starts with less
+    /// continental crust and a larger ocean (its hotter mantle held less water).
+    #[arg(long)]
+    present_day_start: bool,
 
     /// CO₂ relative to the pre-industrial 280 ppm at the start; the greenhouse forcing becomes
     /// 5.35 ln(ratio) W/m², plus 0.39 ln²(ratio) above 1 (at least −30 W/m², no CO₂), instead of
@@ -587,9 +600,16 @@ impl Cli {
     /// (`--set`), which are also returned in order.
     fn parameters(&self) -> anyhow::Result<(Parameters, Vec<(&str, f64)>)> {
         let epoch = Epoch::new(self.epoch, self.co2)?;
-        let mut parameters = Parameters::new(EARTH_RADIUS, self.biosphere, epoch);
+        let start = if self.present_day_start {
+            Start::PresentDay
+        } else {
+            Start::Epoch
+        };
+        let mut parameters = Parameters::with_start(EARTH_RADIUS, self.biosphere, epoch, start);
         let params = &mut parameters.tectonics;
-        params.continental_fraction = self.continental_fraction;
+        if let Some(fraction) = self.continental_fraction {
+            params.continental_fraction = fraction;
+        }
         params.initial = self.initial;
         params.matching.verify = self.verify_matching;
         params.initial_sediment.enabled = !self.no_initial_sediment;
@@ -690,6 +710,9 @@ fn build_planet(cli: &Cli) -> anyhow::Result<Planet> {
         ga = sun::PRESENT_EPOCH - cli.epoch,
         solar_constant_at_start = parameters.temperature.orbit.solar_constant,
         greenhouse_forcing = parameters.temperature.greenhouse_forcing,
+        continental_fraction = parameters.tectonics.continental_fraction,
+        ocean_volume = parameters.tectonics.ocean_volume,
+        cover_carbonate = parameters.tectonics.initial_sediment.platform_carbonate,
         "Planet presets (after the overrides; `--set temperature.solar_constant` does not \
          change the greenhouse forcing)"
     );
