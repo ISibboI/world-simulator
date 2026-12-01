@@ -20,7 +20,6 @@ mod planet;
 mod presets;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod query;
-mod ramp_up;
 mod reduced;
 mod render;
 mod sea;
@@ -126,11 +125,9 @@ struct Cli {
     no_erosion: bool,
 
     /// Keep the greenhouse forcing of the start for the whole run instead of letting the carbon
-    /// cycle (#154) change it: by default, tectonic degassing and weathering set the CO₂ in
-    /// every step after the ramp-up phase (#213: until the tectonics has settled from the
-    /// generated start, typically a few tens of Myr, at most `ramp_up.max_duration`), at whose
-    /// end the weathering is calibrated to balance the degassing. The fluxes are still computed
-    /// and logged.
+    /// cycle (#154) change it: by default, tectonic degassing and weathering (the published
+    /// laws, scaled by `carbon.phi`, 1 by default) set the CO₂ in every step from the start
+    /// (#232). The fluxes are still computed and logged.
     #[arg(long)]
     no_carbon_cycle: bool,
 
@@ -702,7 +699,6 @@ fn build_planet(cli: &Cli) -> anyhow::Result<Planet> {
         climate,
         temperature,
         carbon,
-        ramp_up,
         escape,
     } = parameters;
     let mut params = params;
@@ -719,7 +715,6 @@ fn build_planet(cli: &Cli) -> anyhow::Result<Planet> {
         erosion,
         EARTH_RADIUS,
     );
-    planet.set_ramp_up(ramp_up);
     planet.track_cover_cohort_from(cli.cover_cohort);
     Ok(planet)
 }
@@ -2253,7 +2248,7 @@ fn log_carbonate(planet: &Planet, previous: &CarbonateSnapshot, years: f64) {
         "    carbon reservoirs (10¹⁸ mol): exogenic {:.3}, sediment carbonate {:.3}, altered sea \
          floor {:.3}, in crust (marble, wedges) {:.3}, source buffers {:.4} | since the start: \
          from the mantle {:.3}, into the mantle {:.3} (lost with crust {:.4}), reduced gases \
-         {:.4}, CO₂ hold {:.4}, decarbonation CO₂ {:.3e} kg | closure residual {:.2e} mol ({:.1e} \
+         {:.4}, decarbonation CO₂ {:.3e} kg | closure residual {:.2e} mol ({:.1e} \
          of the reservoirs)",
         e18(p.exogenic),
         e18(p.sediment),
@@ -2264,7 +2259,6 @@ fn log_carbonate(planet: &Planet, previous: &CarbonateSnapshot, years: f64) {
         e18(p.to_mantle),
         e18(p.lost),
         e18(p.reduced_gases),
-        e18(p.held),
         p.decarbonated_co2,
         p.residual,
         p.residual / (p.exogenic + p.sediment + p.altered_crust.abs() + p.crust).max(1e-30),

@@ -13,7 +13,6 @@ use crate::erosion::{
     CrustClass, ErosionParams, Hydrology, RegolithStats, Surface, SurfaceWater, WaveErosion, erode,
 };
 use crate::escape::{Escape, EscapeParams, EscapeState};
-use crate::ramp_up::{RampUp, RampUpParams, RampUpStatus};
 use crate::tectonics::{
     CarbonateExchange, CohortMasses, CoverBudget, CoverMasses, Crust, Simulation, Statistics,
     TectonicStep,
@@ -26,8 +25,6 @@ pub struct Planet {
     temperature: TemperatureModel,
     /// The carbon cycle, which sets the greenhouse forcing (#154).
     carbon: CarbonCycle,
-    /// The ramp-up phase, during which the carbon cycle holds the CO₂ (#213).
-    ramp_up: RampUp,
     /// Cells poleward of [`CarbonParams::deep_water_latitude`], whose ocean sets the bottom
     /// water temperature.
     deep_water_cells: Vec<bool>,
@@ -35,10 +32,9 @@ pub struct Planet {
     escape: Escape,
     /// Cells within [`EscapeParams::tropics_latitude`], whose ocean sets the cold trap.
     tropical_cells: Vec<bool>,
-    /// The greenhouse forcing of the start (W/m²; all gases), and without the carbon cycle the
-    /// CO₂'s share of it: the start's less the reduced gases' (#202) at the end of the ramp-up.
-    start_forcing: f64,
-    held_co2_forcing: f64,
+    /// The CO₂'s share of the start's greenhouse forcing (W/m²): all gases' less the reduced
+    /// gases' (#202). Without the carbon cycle the CO₂ keeps it.
+    fixed_co2_forcing: f64,
     /// `None` disables erosion.
     erosion: Option<ErosionParams>,
     planet_radius: f64,
@@ -340,8 +336,8 @@ pub struct CarbonateStats {
 /// carbonate sources, and carbonate locked in crystalline crust (wedges, marble); what went
 /// into the mantle (unreturned subducted carbonate and altered crust, and carbonate lost with
 /// removed crust) and came out of it (ridges, mantle wedge, plumes). The residual of
-/// `reservoirs + to_mantle − mantle_degassing − initial − reduced_gases − held` is the closure
-/// error (~0).
+/// `reservoirs + to_mantle − mantle_degassing − initial − reduced_gases` is the closure error
+/// (~0).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CarbonPartition {
     pub exogenic: f64,
@@ -353,10 +349,8 @@ pub struct CarbonPartition {
     pub lost: f64,
     pub mantle_degassing: f64,
     pub initial: f64,
-    /// Exogenic carbon from the reduced gases (#202) and from holding the CO₂ (see
-    /// [`crate::carbon::CarbonBudget`]).
+    /// Exogenic carbon from the reduced gases (#202, see [`crate::carbon::CarbonBudget`]).
     pub reduced_gases: f64,
-    pub held: f64,
     pub residual: f64,
     /// Mass (kg) of CO₂ that decarbonation took out of the rock.
     pub decarbonated_co2: f64,
@@ -624,8 +618,6 @@ impl Planet {
             4.0 * std::f64::consts::PI * planet_radius * planet_radius,
         );
         carbon.start(tectonics.carbon_drivers());
-        let ramp_up = RampUp::new(RampUpParams::default());
-        carbon.set_calibration_span(ramp_up.params().span);
         let mut temperature = TemperatureModel::new(tectonics.mesh(), temperature);
         let elevation = tectonics.surface_elevations();
         let seeds = crate::sea::ocean_seeds(
@@ -649,12 +641,10 @@ impl Planet {
             climate,
             temperature,
             carbon,
-            ramp_up,
             deep_water_cells,
             escape,
             tropical_cells,
-            start_forcing,
-            held_co2_forcing: start_forcing - start_gas_forcing,
+            fixed_co2_forcing: start_forcing - start_gas_forcing,
             erosion,
             planet_radius,
             precipitation: vec![0.0; cell_count],
@@ -688,25 +678,9 @@ impl Planet {
         self.cover_cohort_time = time;
     }
 
-    /// Replaces the parameters of the ramp-up phase; before the first step.
-    pub fn set_ramp_up(&mut self, params: RampUpParams) {
-        self.carbon.set_calibration_span(params.span);
-        self.ramp_up = RampUp::new(params);
-    }
-
-    /// Whether the ramp-up phase runs or when it ended (#213).
-    pub fn ramp_up_status(&self) -> RampUpStatus {
-        self.ramp_up.status()
-    }
-
-    /// Whether the carbon cycle holds the CO₂ of the start (during the ramp-up phase).
     /// The parameters of the carbon cycle.
     pub fn carbon_params(&self) -> &CarbonParams {
         self.carbon.params()
-    }
-
-    pub fn holds_co2(&self) -> bool {
-        self.carbon.holds_co2()
     }
 
     /// The carbon cycle after the last step: CO₂ and its forcing (#154).
@@ -800,7 +774,6 @@ impl Planet {
             mantle_degassing: budget.mantle_degassing,
             initial: budget.initial + flows.initial / M + altered.initial + marble.initial,
             reduced_gases: budget.reduced_gases,
-            held: budget.held,
             residual: 0.0,
             decarbonated_co2: (flows.decarbonated + collided) * CO2_MOLAR_MASS / M
                 + marble.decarbonated * CO2_MOLAR_MASS,
@@ -814,8 +787,7 @@ impl Planet {
                 + partition.to_mantle
                 - partition.mantle_degassing
                 - partition.initial
-                - partition.reduced_gases
-                - partition.held,
+                - partition.reduced_gases,
             ..partition
         }
     }
@@ -1403,6 +1375,10 @@ impl Planet {
         dt: f64,
     ) -> Vec<LandCell> {
         let fields = self.temperature.fields();
+        // Global means (the cells have nearly equal areas), for the log.
+        let cells = fields.annual_mean.len().max(1) as f64;
+        let mean_temperature = fields.annual_mean.iter().sum::<f64>() / cells;
+        let ice_share = fields.ice.iter().filter(|&&ice| ice > 0.5).count() as f64 / cells;
         let runoff = &self.climate.water_cycle().runoff;
         let bedrock_density = self.tectonics.bedrock_densities();
         let area = self.cell_area();
@@ -1440,8 +1416,6 @@ impl Planet {
         let sunlight_change = (params.solar_constant(time + dt) - params.solar_constant(time))
             * (1.0 - crate::presets::BOND_ALBEDO)
             / 4.0;
-        let holds_co2 = self.carbon.holds_co2();
-        self.ramp_up.log_start(holds_co2.then_some("CO₂"));
         let forcing = self.carbon.step(&StepInput {
             years: dt * 1e6,
             drivers: self.tectonics.carbon_drivers(),
@@ -1456,35 +1430,28 @@ impl Planet {
             self.temperature.params_mut().greenhouse_forcing = forcing;
         }
         info!(time = %format_args!("{time:.1}"), "{}", self.carbon.state().summary());
+        // The climate the step's carbon cycle saw: every step, for the trajectory between the
+        // snapshots (#232).
+        info!(
+            time = %format_args!("{time:.1}"),
+            "climate: mean {mean_temperature:.2} °C, permanent ice {:.1}% of the surface | \
+             forcing of the reduced gases {:+.2} W/m², volcanic aerosol source {:.2} × Earth",
+            100.0 * ice_share,
+            self.escape
+                .gases()
+                .map_or(0.0, |gases| gases.state().forcing()),
+            self.temperature.aerosol_sources().volcanic,
+        );
         self.alter_sea_floor(dt);
-        // The step that ends the phase is the last of the calibration.
-        if self.ramp_up.observe(
-            time,
-            dt * 1e6,
-            self.tectonics.effective_plate_count(),
-            self.carbon.tectonic_degassing(),
-        ) {
-            self.carbon.end_hold();
-            // The volcanic cloud nuclei of this degassing are Earth's (#204), as for φ.
-            let sources = self.temperature.aerosol_sources().calibrate(
-                &self.temperature.params().aerosol,
-                self.carbon.state().arc_plume_mantle_degassing,
-            );
-            self.temperature.set_aerosol_sources(sources);
-            if holds_co2 {
-                info!(
-                    phi = self.carbon.state().phi,
-                    "The carbon cycle sets the CO₂ from now on"
-                );
-            }
-        }
         land
     }
 
     /// Puts the carbon the carbon cycle buried in the sea floor in the step into the crust
     /// samples (#234, see [`crate::tectonics::Simulation::alter_sea_floor`]). In the first step,
     /// the sea floor of the start first gets the carbon of its alteration: the seafloor law's
-    /// uptake at that step's CO₂ and bottom water, over its age. Does nothing unless the samples carry the altered crust's carbon.
+    /// uptake (at the run's φ) at that step's CO₂ and bottom water, over its age, the same law
+    /// that alters later crust. Does nothing unless the samples carry the altered crust's
+    /// carbon.
     fn alter_sea_floor(&mut self, dt: f64) {
         let params = self.carbon.params();
         if !params.altered_crust_samples {
@@ -1709,8 +1676,8 @@ impl Planet {
         let params = &self.temperature.params().aerosol;
         let fields = self.temperature.fields();
         let state = self.carbon.state();
-        // None before the carbon cycle's first step.
-        let degassing = (state.ratio > 0.0).then_some(state.arc_plume_mantle_degassing);
+        // None before the carbon cycle's first step (its state has no fluxes yet).
+        let degassing = (self.carbon.years() > 0.0).then_some(state.arc_plume_mantle_degassing);
         let lake = |cell: usize| {
             self.water
                 .lake_depth
@@ -1779,24 +1746,13 @@ impl Planet {
         }
         if let Some(gases) = self.escape.gases() {
             // The carbon of the CH₄ made and destroyed, and the forcing of the gases on top of
-            // the CO₂'s (which makes up their change while the CO₂ is held).
+            // the CO₂'s (the carbon cycle's, or without it the start's).
             self.carbon.exchange(gases.carbon_returned());
             let gas_forcing = gases.state().forcing();
             let co2_forcing = if self.carbon.params().enabled {
-                let area = 4.0 * std::f64::consts::PI * self.planet_radius * self.planet_radius;
-                self.carbon.hold_forcing(
-                    self.start_forcing - gas_forcing,
-                    crate::carbon::ocean_mass(self.tectonics.ocean_volume()),
-                    area,
-                );
                 self.carbon.forcing()
             } else {
-                // As the carbon cycle's hold: the CO₂ makes up the gases until the tectonics
-                // has settled, then stays.
-                if self.ramp_up.is_running() {
-                    self.held_co2_forcing = self.start_forcing - gas_forcing;
-                }
-                self.held_co2_forcing
+                self.fixed_co2_forcing
             };
             self.temperature.params_mut().greenhouse_forcing = co2_forcing + gas_forcing;
         }
@@ -2309,15 +2265,15 @@ mod tests {
         )
     }
 
-    /// The carbonate sediment (#200) closes the carbon books, while the CO₂ is held and when
+    /// The carbonate sediment (#200) closes the carbon books, with the cycle off and when
     /// the cycle is active: the reservoirs and what went into the mantle equal the start and
     /// what came out of it. The burial precipitates, and the dissolved load is fully taken from
     /// the clastic sediment.
     #[test]
     fn carbonate_sediment_closes_the_carbon_books() {
-        for phi in [f64::NAN, 1.0] {
+        for enabled in [false, true] {
             let carbon = CarbonParams {
-                phi,
+                enabled,
                 ..CarbonParams::default()
             };
             let mut planet = carbonate_planet(carbon, true);
@@ -2329,18 +2285,18 @@ mod tests {
             }
             let p = planet.carbon_partition();
             let scale = p.exogenic + p.sediment;
-            assert!(p.residual.abs() <= 1e-9 * scale, "{phi}: {p:?}");
-            assert!(p.lost.abs() <= 1e-3 * p.sediment, "{phi}: {p:?}");
+            assert!(p.residual.abs() <= 1e-9 * scale, "{enabled}: {p:?}");
+            assert!(p.lost.abs() <= 1e-3 * p.sediment, "{enabled}: {p:?}");
             let stats = planet.carbonate().stats;
-            assert!(stats.new > 0.0, "{phi}: {stats:?}");
+            assert!(stats.new > 0.0, "{enabled}: {stats:?}");
             assert!(
                 stats.unmatched.abs() <= 1e-9 * stats.clastic_removed,
-                "{phi}: {stats:?}"
+                "{enabled}: {stats:?}"
             );
             let deposited: f64 = stats.by_depth.iter().sum();
             assert!(
                 (deposited / (stats.new + stats.recycled) - 1.0).abs() < 1e-9,
-                "{phi}: {stats:?}"
+                "{enabled}: {stats:?}"
             );
         }
     }
@@ -2361,15 +2317,15 @@ mod tests {
         assert!(planet.carbonate().deposit.iter().all(|&d| d == 0.0));
     }
 
-    /// The altered crust carried by the samples (#234) closes the carbon books, held and
+    /// The altered crust carried by the samples (#234) closes the carbon books, off and
     /// active, with and without the carbonate sediment: the sea floor of the start gets carbon,
     /// the seafloor burial is put into the crust exactly, nothing goes negative, and what left
     /// the samples by no counted process is small and never negative (no carbon is created).
     #[test]
     fn altered_crust_samples_close_the_carbon_books() {
-        for (phi, carbonate) in [(f64::NAN, true), (1.0, true), (1.0, false)] {
+        for (enabled, carbonate) in [(false, true), (true, true), (true, false)] {
             let carbon = CarbonParams {
-                phi,
+                enabled,
                 carbonate_sediment: carbonate,
                 ..CarbonParams::default()
             };
@@ -2382,9 +2338,9 @@ mod tests {
                 let scale = p.exogenic + p.sediment + p.altered_crust;
                 // Without the carbonate sediment the land burial is not booked (#200).
                 if carbonate {
-                    assert!(p.residual.abs() <= 1e-9 * scale, "{phi} {step}: {p:?}");
+                    assert!(p.residual.abs() <= 1e-9 * scale, "{enabled} {step}: {p:?}");
                 }
-                assert!(p.altered_crust >= 0.0, "{phi} {step}: {p:?}");
+                assert!(p.altered_crust >= 0.0, "{enabled} {step}: {p:?}");
                 let altered = planet.altered_partition();
                 assert!(altered.lost >= -1e-9 * scale, "{altered:?}");
                 assert!(
@@ -2393,7 +2349,7 @@ mod tests {
                 );
             }
             let altered = planet.altered_partition();
-            assert!(altered.initial > 0.0, "{phi}: {altered:?}");
+            assert!(altered.initial > 0.0, "{enabled}: {altered:?}");
             assert!(planet.carbon_partition().altered_crust > 0.0);
             assert!(
                 (planet.altered_placed() / buried - 1.0).abs() < 1e-9,
@@ -2430,14 +2386,14 @@ mod tests {
         assert_eq!(planet.carbon_budget().altered_arcs, 0.0);
     }
 
-    /// The marble (#233) closes the carbon books, held and active: the samples hold it, eroded
+    /// The marble (#233) closes the carbon books, off and active: the samples hold it, eroded
     /// marble dissolves, nothing is created, and what left the samples by no counted process
     /// is small.
     #[test]
     fn marble_closes_the_carbon_books() {
-        for phi in [f64::NAN, 1.0] {
+        for enabled in [false, true] {
             let carbon = CarbonParams {
-                phi,
+                enabled,
                 ..CarbonParams::default()
             };
             let mut planet = carbonate_planet(carbon, true);
@@ -2449,7 +2405,7 @@ mod tests {
                 planet.step(1.0);
                 let p = planet.carbon_partition();
                 let scale = p.exogenic + p.sediment + p.altered_crust + p.crust;
-                assert!(p.residual.abs() <= 1e-9 * scale, "{phi} {step}: {p:?}");
+                assert!(p.residual.abs() <= 1e-9 * scale, "{enabled} {step}: {p:?}");
                 let marble = planet.marble_partition();
                 assert!(marble.lost >= -1e-9 * scale, "{marble:?}");
                 assert!(marble.lost <= 0.02 * p.crust, "{marble:?} {p:?}");

@@ -1192,14 +1192,6 @@ impl Simulation {
         self.plates.len()
     }
 
-    /// The effective number of plates `1 / Σ aᵢ²` of the plates' area shares `aᵢ` (an
-    /// inverse Simpson index): the plate count weighted towards the large plates, which tiny
-    /// plates that come and go hardly change. Equal plates give their count.
-    pub fn effective_plate_count(&self) -> f64 {
-        let squares: f64 = self.plate_area_fractions().iter().map(|a| a * a).sum();
-        if squares > 0.0 { 1.0 / squares } else { 0.0 }
-    }
-
     /// The id of a plate that stays the same while the plate exists, whereas its index
     /// (`plate`) changes when another plate is removed; ids are never reused.
     pub fn plate_id(&self, plate: u32) -> u32 {

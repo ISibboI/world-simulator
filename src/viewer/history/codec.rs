@@ -462,7 +462,7 @@ pub struct State {
 }
 
 /// Version of the format, the first byte of every frame.
-const VERSION: u8 = 15;
+const VERSION: u8 = 16;
 /// Bytes per plate: its rotation (angular velocity), id and orientation.
 pub const PLATE_BYTES: usize = 32;
 /// Bytes before the compressed part: version, kind, time, cells, plates and the global state
@@ -890,7 +890,6 @@ mod tests {
             .map(|step| State {
                 time: f64::from(step),
                 global: GlobalStatus {
-                    ramp_up_end: step as f32,
                     temperature: 14.0 + step as f32,
                     ..crate::viewer::global::example()
                 },

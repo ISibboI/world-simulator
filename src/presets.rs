@@ -29,7 +29,6 @@ use crate::climate::ClimateParams;
 use crate::erosion::ErosionParams;
 use crate::escape::EscapeParams;
 use crate::math;
-use crate::ramp_up::RampUpParams;
 use crate::sun::{self, MAX_EPOCH, MAX_LUMINOSITY, PRESENT_EPOCH, PRESENT_SOLAR_CONSTANT};
 use crate::tectonics::TectonicParams;
 use crate::temperature::TemperatureParams;
@@ -314,7 +313,6 @@ pub struct Parameters {
     pub climate: ClimateParams,
     pub temperature: TemperatureParams,
     pub carbon: CarbonParams,
-    pub ramp_up: RampUpParams,
     pub escape: EscapeParams,
 }
 
@@ -330,7 +328,6 @@ impl Parameters {
             climate: ClimateParams::default(),
             temperature: TemperatureParams::default(),
             carbon: CarbonParams::default(),
-            ramp_up: RampUpParams::default(),
             escape: EscapeParams::default(),
         };
         biosphere.apply(
@@ -346,11 +343,10 @@ impl Parameters {
     }
 
     /// Overrides one parameter: `erosion.`, `climate.`, `temperature.`, `carbon.`, `escape.`,
-    /// `reduced.` (the reduced gases of the escape) and `ramp_up.` select those parameters, anything else is a tectonic parameter.
+    /// and `reduced.` (the reduced gases of the escape) select those parameters, anything else
+    /// is a tectonic parameter.
     pub fn set(&mut self, name: &str, value: f64) -> anyhow::Result<()> {
-        if let Some(name) = name.strip_prefix("ramp_up.") {
-            self.ramp_up.set(name, value)
-        } else if let Some(name) = name.strip_prefix("reduced.") {
+        if let Some(name) = name.strip_prefix("reduced.") {
             self.escape.gases.set(name, value)
         } else if let Some(name) = name.strip_prefix("escape.") {
             self.escape.set(name, value)
@@ -397,7 +393,6 @@ mod tests {
             climate: ClimateParams::default(),
             temperature: TemperatureParams::default(),
             carbon: CarbonParams::default(),
-            ramp_up: RampUpParams::default(),
             escape: EscapeParams::default(),
         }
     }
