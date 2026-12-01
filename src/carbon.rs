@@ -1720,7 +1720,7 @@ mod tests {
         }
         let mut previous = 0.0;
         for i in 0..=80 {
-            let pressure = 10f64.powf(-2.0 + 0.05 * f64::from(i));
+            let pressure = math::powf(10.0, -2.0 + 0.05 * f64::from(i));
             let depth = params.alteration_depth(pressure);
             assert!(depth >= previous, "{pressure}");
             previous = depth;
@@ -1763,7 +1763,7 @@ mod tests {
         };
         let mut previous = 0.0;
         for i in 0..=60 {
-            let pressure = 10f64.powf(-2.0 + 0.1 * f64::from(i));
+            let pressure = math::powf(10.0, -2.0 + 0.1 * f64::from(i));
             let x = math::ln(pressure / REFERENCE_PRESSURE);
             let uptake = seafloor_uptake(&params, 1.0, x, 2.0, 0.0);
             let cap = params.seafloor_max_carbon(pressure);
