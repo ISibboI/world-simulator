@@ -2624,3 +2624,40 @@ fn log_sediment_reservoirs(statistics: &PlanetStatistics) {
         100.0 * r.shelf_on_filled_basins,
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The epoch sets the start's continental crust and ocean (#208); `--continental-fraction`
+    /// and `--set ocean_volume=` override them, and `--present-day-start` gives today's.
+    #[test]
+    fn the_epoch_start_and_its_overrides() {
+        let start = |args: &[&str]| {
+            let cli = Cli::parse_from([&["world-simulator"], args].concat());
+            let (parameters, _) = cli.parameters().unwrap();
+            (
+                parameters.tectonics.continental_fraction,
+                parameters.tectonics.ocean_volume / 1.335e18,
+            )
+        };
+        let close =
+            |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() < 1e-12 && (b - d).abs() < 1e-12;
+        assert!(close(start(&[]), (0.08, 1.5)));
+        assert!(close(
+            start(&["--epoch", "2"]),
+            (0.4 * (0.65 + 0.35 / 3.0), 1.25)
+        ));
+        assert!(close(start(&["--epoch", "4"]), (0.4, 1.0)));
+        assert!(close(start(&["--present-day-start"]), (0.4, 1.0)));
+        assert!(close(start(&["--continental-fraction", "0.3"]), (0.3, 1.5)));
+        assert!(close(
+            start(&["--present-day-start", "--continental-fraction", "0.2"]),
+            (0.2, 1.0)
+        ));
+        assert!(close(
+            start(&["--set", "ocean_volume=1.335e18"]),
+            (0.08, 1.0)
+        ));
+    }
+}

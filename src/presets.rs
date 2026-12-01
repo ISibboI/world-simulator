@@ -339,6 +339,9 @@ impl Epoch {
     /// (Hurley & Rand, 1969) to ~100% (Armstrong, 1981; Korenaga, 2018) at 4.0 Ga; Dhuime's is
     /// the middle of the zircon-based ones. The continental crust is simulated state: the
     /// tectonics builds it at arcs and recycles it at trenches, the epoch sets only its start.
+    /// A start at a later epoch is therefore not the state a run from an earlier one reaches:
+    /// a barren run from epoch 0 has ~10% continental crust after 1 Gyr, while epoch 1 starts
+    /// with 26% (the model's crust grows slower than the curve; a hotter mantle is phase 3).
     pub fn continental_volume(&self) -> f64 {
         let e = self.gyr;
         if e >= PRESENT_EPOCH {
