@@ -112,6 +112,9 @@ pub struct SheetParams {
     pub tolerance: f64,
     /// Most conjugate-gradient iterations per step.
     pub max_iterations: usize,
+    /// Experiment (#230): shortening rate (1/s) from which the sheet's shortening marks
+    /// continental crust orogenic (0: any shortening, the default).
+    pub orogenic_min_rate: f64,
 }
 
 impl Default for SheetParams {
@@ -134,6 +137,7 @@ impl Default for SheetParams {
             fronts: 2,
             tolerance: 1e-3,
             max_iterations: 200,
+            orogenic_min_rate: 0.0,
         }
     }
 }
@@ -168,6 +172,7 @@ impl SheetParams {
             "split_speed" => &mut self.split_speed,
             "split_time" => &mut self.split_time,
             "tolerance" => &mut self.tolerance,
+            "orogenic_min_rate" => &mut self.orogenic_min_rate,
             _ => anyhow::bail!("unknown sheet parameter {name}"),
         };
         *field = value;
@@ -1606,6 +1611,7 @@ impl Simulation {
         let time = self.time;
         let max_thickness = self.params.max_crust_thickness;
         let rift_fabric = self.params.rift_fabric;
+        let orogenic_min_rate = self.params.sheet.orogenic_min_rate;
         let mut shortening_total = (0.0, 0.0);
         let (mut moved, mut change) = (0.0, 0.0);
         // Scratch per local vertex, reset after each use.
@@ -1708,7 +1714,9 @@ impl Simulation {
                             if plate.sheet.dilatation[v] as f64 >= RIFT_FABRIC_MIN_RATE {
                                 new.mark_extension(strain * rift_fabric);
                             }
-                        } else if new.is_continental_origin() {
+                        } else if new.is_continental_origin()
+                            && -(plate.sheet.dilatation[v] as f64) >= orogenic_min_rate
+                        {
                             // Shortening deforms it: orogenic in proportion to the strain.
                             let shortening = -strain;
                             shortening_total.0 += shortening;

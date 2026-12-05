@@ -54,7 +54,7 @@ def load_cells(path):
         return np.array(out)
 
     names = ["strain", "dil", "visc", "d_time", "d_dil", "d_absdil", "d_strain", "d_thick",
-             "seis", "thick", "lat", "lon"]
+             "seis", "thick", "lat", "lon", "orogenic", "rifted", "strength_age"]
     data = {n: col(n) for n in names}
     data["cls"] = col("cls", int)
     data["plate"] = col("plate", int)
@@ -131,12 +131,11 @@ def analyse(rundir):
         if t < T_MIN:
             continue
         pooled["strain"].append(s)
-        pooled["dil"].append(data["dil"])
         pooled["zone"].append(zone)
         pooled["crust"].append(crust)
         pooled["visc"].append(data["visc"])
         for k in ["d_time", "d_dil", "d_absdil", "d_strain", "d_thick", "seis", "seis_src",
-                  "thick"]:
+                  "thick", "orogenic", "rifted", "strength_age", "dil"]:
             pooled[k].append(data[k])
     if not pooled:
         print(f"{rundir}: no dumps at t >= {T_MIN}")
@@ -195,12 +194,43 @@ def analyse(rundir):
     print("Viscosity p10/50/90 (Pa s m) at >= 1e-16: "
           + "/".join(f"{np.nanpercentile(P['visc'][hi], q):.2e}" for q in [10, 50, 90]))
 
+    # Why continental lithosphere is weak: main's sheet_strength terms.
+    cont = crust == "continental"
+    thermal = np.minimum(np.sqrt(np.maximum(P["strength_age"], 0) / 100.0), 1.0)
+    orog = 1 - 0.75 * P["orogenic"]
+    fabric = 1 - 0.5 * P["rifted"]
+    thick = np.minimum((35e3 / np.maximum(P["thick"], 1.0)) ** 2, 1.0)
+    s_sheet = 0.5 * np.maximum(thermal * orog * fabric, 0.05) * thick
+    print("\nContinental crust: sheet strength s (0.5 x thermal x orogenic x fabric x (35/h)^2) "
+          "and its terms, p50 (and share < 0.75 for the terms), by strain-rate class")
+    for name, m in [("all continental", cont), ("cont. strain >= 1e-16", cont & hi),
+                    ("cont. 1e-17..1e-16", cont & (s >= 1e-17) & (s < 1e-16)),
+                    ("cont. zero strain", cont & (s == 0)),
+                    ("cont. interior >= 1e-16", cont & hi & (zone == "interior"))]:
+        if m.sum() == 0:
+            continue
+        parts = []
+        for tname, t in [("thermal", thermal), ("orogenic", orog), ("fabric", fabric),
+                         ("thickness", thick)]:
+            parts.append(f"{tname} {np.median(t[m]):.2f} ({pct(np.mean(t[m] < 0.75))}%)")
+        print(f"  {name:26s} n={m.sum():7d} s p10/50/90 "
+              + "/".join(f"{np.percentile(s_sheet[m], q):.2f}" for q in [10, 50, 90])
+              + "  | " + ", ".join(parts))
+    m = cont & hi
+    if m.sum():
+        sign = P["dil"][m]
+        print(f"  cont. >= 1e-16: shortening (dil < -eps/2) {pct(np.mean(sign < -0.5 * s[m]))}%, "
+              f"stretching {pct(np.mean(sign > 0.5 * s[m]))}%, shear otherwise")
+
     # Q3: does it move mass?  Per sample, integrals since its crust was placed.
     tracked = P["d_time"]
-    print("\nIntegrals per sample since its crust was placed (samples tracked >= 100 Myr):")
+    print("\nIntegrals per sample since its crust was placed (samples tracked >= 100 Myr). "
+          "<eps>, <|dil|>, |<dil>|: time means (1/s); coher = |int dil| / int |dil|; dh: thickness "
+          "change by the sheet's transport (includes advection of thickness gradients by moving "
+          "sub-blocks); net strain = int dil dt (areal strain, ~ -dh/h by strain alone)")
     print(f"  {'group':28s} {'n':>7s} {'track':>6s} {'<eps>':>9s} {'<|dil|>':>9s} "
           f"{'|<dil>|':>9s} {'coher':>6s} {'net dh/h':>9s} {'|dh|/h p50':>10s} {'p90':>8s} "
-          f"{'dh rate m/Myr p50':>17s}")
+          f"{'dh rate m/Myr p50':>17s} {'|net strain| p50':>16s} {'p90':>6s} {'>0.1':>6s}")
     for name, m0 in groups:
         m = m0 & (tracked >= 100)
         if m.sum() < 10:
@@ -216,7 +246,10 @@ def analyse(rundir):
         print(f"  {name:28s} {m.sum():7d} {np.median(tracked[m]):6.0f} {np.median(eps):9.2e} "
               f"{np.median(absd):9.2e} {np.median(netd):9.2e} {coher:6.2f} "
               f"{np.mean(rel):+9.4f} {np.median(np.abs(rel)):10.4f} "
-              f"{np.percentile(np.abs(rel), 90):8.4f} {np.median(rate):17.2f}")
+              f"{np.percentile(np.abs(rel), 90):8.4f} {np.median(rate):17.2f} "
+              f"{np.median(np.abs(P['d_dil'][m])):16.4f} "
+              f"{np.percentile(np.abs(P['d_dil'][m]), 90):6.3f} "
+              f"{pct(np.mean(np.abs(P['d_dil'][m]) > 0.1)):>6s}")
 
     # Seismicity: share of the planet's moment rate from intraplate deformation (source 7).
     seis = P["seis"]
