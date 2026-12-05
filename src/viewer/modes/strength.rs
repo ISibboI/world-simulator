@@ -36,6 +36,7 @@ enum Shown {
     Thermal,
     Continental,
     Fabric,
+    Melt,
 }
 
 impl Shown {
@@ -45,6 +46,7 @@ impl Shown {
             2 => Shown::Thermal,
             3 => Shown::Continental,
             4 => Shown::Fabric,
+            5 => Shown::Melt,
             _ => Shown::Strength,
         }
     }
@@ -56,6 +58,7 @@ impl Shown {
             Shown::Thermal => cell.strength_thermal,
             Shown::Continental => cell.strength_continental,
             Shown::Fabric => cell.strength_fabric(),
+            Shown::Melt => cell.strength_melt,
         }
     }
 }
@@ -72,13 +75,14 @@ const OPTIONS: [ModeOption; 4] = [
         hover: "The strength; the weakest of its terms (what weakens the lithosphere most); or \
                 one term: thermal (young or plume-heated lithosphere), continental (mobile belts, \
                 non-cratonic continents, thick crust), rift fabric (rifted margins and failed \
-                rifts)",
+                rifts), plume melt (below plume heads now)",
         kind: OptionKind::Choice(&[
             "Strength",
             "Weakest",
             "Thermal",
             "Continental",
             "Rift fabric",
+            "Plume melt",
         ]),
     },
     ModeOption {
@@ -163,6 +167,7 @@ fn scale(shown: Shown) -> ColorScale {
             Shown::Thermal => "Thermal term (√ of thermal age / 100 Myr)",
             Shown::Continental => "Continental term (elastic thickness / old sea floor's)",
             Shown::Fabric => "Rift fabric term",
+            Shown::Melt => "Plume melt term",
         }
         .into(),
         ticks: [0.0, 0.25, 0.5, 0.75, 1.0]
@@ -267,7 +272,7 @@ impl RenderMode for LithosphereStrength {
                     weakness_color(weakness),
                     match weakness {
                         Weakness::Young => "Young lithosphere (sea floor, arcs, rifts)",
-                        Weakness::Plume => "Plume-heated",
+                        Weakness::Plume => "Plume-heated or melt-pervaded",
                         Weakness::Continental => "Mobile belt, non-cratonic continent",
                         Weakness::Rifted => "Rifted margin, failed rift",
                     }
@@ -330,6 +335,11 @@ impl RenderMode for LithosphereStrength {
                               continental lithosphere (rifted margins, failed rifts) weaken it \
                               (0.5 when fully stretched) and heal over ~200 Myr."
                 .to_owned(),
+            Shown::Melt => "The plume-melt term: the melt of a plume head pervades the \
+                            lithosphere above it while the head's magmatism lasts (a few Myr) \
+                            and weakens it in every mode (down to 0.3 at the centre); no melt \
+                            forms below thick cratonic keels."
+                .to_owned(),
         };
         Legend {
             description: description.into(),
@@ -348,6 +358,7 @@ mod tests {
         CellInfo {
             strength_thermal: thermal,
             strength_continental: continental,
+            strength_melt: 1.0,
             rifted,
             age,
             ..bytemuck::Zeroable::zeroed()
@@ -420,6 +431,13 @@ mod tests {
             cell(terms(10.0), 1.0, 0.0, 20.0).weakness(),
             Some(Weakness::Plume)
         );
+        // Old ocean pervaded by a plume head's melt (#216).
+        let melted = CellInfo {
+            strength_melt: 0.4,
+            ..cell(1.0, 1.0, 0.0, 150.0)
+        };
+        assert!((melted.lithosphere_strength() - 0.4).abs() < 1e-6);
+        assert_eq!(melted.weakness(), Some(Weakness::Plume));
     }
 
     #[test]

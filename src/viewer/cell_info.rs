@@ -11,7 +11,7 @@ use crate::tectonics::{self, BoundaryClass, SeismicSource, VolcanicSource};
 /// Per-cell attributes of a surface state, sent with every update next to the vertices.
 ///
 /// Everything is stored as 32-bit values, so that an array of them can be sent as one byte
-/// buffer (to the page on the web) and read back without parsing: 172 bytes per cell, 6.9 MB
+/// buffer (to the page on the web) and read back without parsing: 176 bytes per cell, 7.2 MB
 /// per update at the default 6 subdivisions (41k cells).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -38,6 +38,9 @@ pub struct CellInfo {
     /// [`CellInfo::rifted`].
     pub strength_thermal: f32,
     pub strength_continental: f32,
+    /// The melt term of the lithosphere strength: the weakening by the pervasive melt of a plume
+    /// head below the lithosphere now (see `tectonics::weak_zones::melt_strength`, #216), 0 to 1.
+    pub strength_melt: f32,
     /// Annual mean surface temperature in °C (NaN if unknown).
     pub temperature: f32,
     /// Mean surface temperature of the first month of the year (early January, the month
@@ -312,6 +315,7 @@ impl CellInfo {
             self.strength_thermal,
             self.strength_continental,
             self.rifted,
+            self.strength_melt,
         ];
         if terms.iter().any(|term| term.is_nan()) {
             return f32::NAN;
@@ -320,6 +324,7 @@ impl CellInfo {
             f64::from(self.strength_thermal),
             f64::from(self.strength_continental),
             f64::from(self.rifted),
+            f64::from(self.strength_melt),
         ) as f32
     }
 
@@ -341,21 +346,25 @@ impl CellInfo {
             self.strength_continental,
             self.strength_fabric(),
         );
-        Some(if thermal <= continental && thermal <= fabric {
-            // A plume reset the thermal age where the thermal term is clearly below the one of
-            // the lithosphere's age (both quantised in past frames: 0.25 Myr steps of the age
-            // change the term by up to 0.015 next to a ridge axis, the term itself by 0.002).
-            let by_age = tectonics::thermal_strength(f64::from(self.age)) as f32;
-            if by_age - thermal > PLUME_RESET_MARGIN {
+        Some(
+            if self.strength_melt < thermal.min(continental).min(fabric) {
                 Weakness::Plume
+            } else if thermal <= continental && thermal <= fabric {
+                // A plume reset the thermal age where the thermal term is clearly below the one of
+                // the lithosphere's age (both quantised in past frames: 0.25 Myr steps of the age
+                // change the term by up to 0.015 next to a ridge axis, the term itself by 0.002).
+                let by_age = tectonics::thermal_strength(f64::from(self.age)) as f32;
+                if by_age - thermal > PLUME_RESET_MARGIN {
+                    Weakness::Plume
+                } else {
+                    Weakness::Young
+                }
+            } else if continental <= fabric {
+                Weakness::Continental
             } else {
-                Weakness::Young
-            }
-        } else if continental <= fabric {
-            Weakness::Continental
-        } else {
-            Weakness::Rifted
-        })
+                Weakness::Rifted
+            },
+        )
     }
 
     pub fn is_oceanic(&self) -> bool {
@@ -403,7 +412,8 @@ const PLUME_RESET_MARGIN: f32 = 0.025;
 pub enum Weakness {
     /// Young (hot, thin) lithosphere: young sea floor, arcs, freshly rifted continental crust.
     Young,
-    /// Lithosphere a plume heated (its thermal age reset), carried along with the plate.
+    /// Lithosphere a plume heated (its thermal age reset), carried along with the plate, or
+    /// that a plume head pervades with melt now (#216).
     Plume,
     /// Continental lithosphere that is not cratonic: mobile belts (still hot and thin since
     /// their last orogeny, suturing or accretion), fertile lithosphere without a cratonic keel,
@@ -618,6 +628,7 @@ pub fn cell_infos(planet: &Planet) -> Vec<CellInfo> {
                 rifted: crust.rifted as f32,
                 strength_thermal: strength.thermal as f32,
                 strength_continental: strength.continental as f32,
+                strength_melt: strength.melt as f32,
                 temperature: field(&temperature.annual_mean, index),
                 temperature_january: month(0, index),
                 temperature_july: month(6, index),
@@ -1309,6 +1320,7 @@ mod tests {
             since_orogeny: 87.6,
             strength_thermal: 1.0,
             strength_continental: 0.8,
+            strength_melt: 1.0,
             temperature: 12.34,
             temperature_january: -3.21,
             temperature_july: 25.0,
@@ -1720,7 +1732,7 @@ mod tests {
     #[test]
     fn cell_info_is_whole_words() {
         // The web version sends it as u32 words.
-        assert_eq!(std::mem::size_of::<CellInfo>(), 172);
+        assert_eq!(std::mem::size_of::<CellInfo>(), 176);
         assert_eq!(std::mem::align_of::<CellInfo>(), 4);
     }
 
