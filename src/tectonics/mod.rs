@@ -487,6 +487,7 @@ impl TectonicParams {
             "initial_sediment.lowland_weight" => &mut sediment.lowland_weight,
             "initial_sediment.shelf_depth" => &mut sediment.shelf_depth,
             "initial_sediment.slope_depth" => &mut sediment.slope_depth,
+            "initial_sediment.platform_ocean_volume" => &mut sediment.platform_ocean_volume,
             "basal_drag" => &mut self.basal_drag,
             "continental_drag_factor" => &mut self.continental_drag_factor,
             "collision_resistance" => &mut self.collision_resistance,
@@ -1877,6 +1878,12 @@ impl Simulation {
     }
 
     fn solve_sea_level_with_deficit(&self) -> crate::isostasy::SeaLevel {
+        self.solve_sea_level_for(self.ocean_volume())
+    }
+
+    /// The sea level (and its deficit) at which the ocean would hold `volume` m³ on the
+    /// current crust (see [`Self::solve_sea_level`]).
+    fn solve_sea_level_for(&self, volume: f64) -> crate::isostasy::SeaLevel {
         let (dry, sediment): (Vec<f64>, Vec<f64>) = (0..self.mesh.len() as u32)
             .map(|cell| {
                 let crust = self.surface_crust(cell);
@@ -1894,7 +1901,7 @@ impl Simulation {
             &dry,
             &pores,
             cell_area,
-            self.ocean_volume(),
+            volume,
             (self.sea_level, self.params.min_sea_fraction),
         )
     }
