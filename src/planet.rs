@@ -682,30 +682,11 @@ impl Planet {
             ocean_mass,
             planet_area,
         );
-        // The initial cover's carbonate and the alteration of the start's sea floor, still CO₂
-        // right after the oceans rained out (#208).
+        // The start's exogenic carbon, when given (#245): its CO₂ sets the forcing.
         let mut fixed_co2_forcing = start_forcing - start_gas_forcing;
-        let cover = tectonics.dissolved_cover_carbon();
-        let unaltered = carbon.params().unaltered_start && carbon.params().altered_crust_samples;
-        let altered = if unaltered {
-            let uptake = carbon.reference_seafloor_uptake();
-            let params = carbon.params();
-            // The capacity at the alteration depth of the same CO₂ (#240).
-            let (tau, cations) = (params.alteration_time, params.seafloor_alterable_cations);
-            let depth = params.alteration_depth(carbon.state().pressure);
-            let altered = tectonics.altered_carbon_for(uptake, tau, depth, cations);
-            info!(
-                uptake = %format_args!("{uptake:.4e} mol/m²"),
-                carbon = %format_args!("{altered:.3e} mol"),
-                "The sea floor of the start is unaltered; the carbon of its alteration starts as CO₂"
-            );
-            altered
-        } else {
-            0.0
-        };
-        let dissolved = cover + altered;
-        if dissolved > 0.0 {
-            let co2_forcing = carbon.add_start_carbon(dissolved, ocean_mass, planet_area);
+        let start_carbon = carbon.params().start_carbon;
+        if start_carbon > 0.0 {
+            let co2_forcing = carbon.set_start_carbon(start_carbon, ocean_mass, planet_area);
             temperature.greenhouse_forcing = if escape.gases().is_some() {
                 co2_forcing + start_gas_forcing
             } else {
@@ -713,13 +694,21 @@ impl Planet {
             };
             fixed_co2_forcing = co2_forcing;
             info!(
-                cover = %format_args!("{cover:.3e} mol"),
-                carbon = %format_args!("{dissolved:.3e} mol"),
+                carbon = %format_args!("{start_carbon:.3e} mol"),
                 pco2 = %format_args!("{:.3} bar", carbon.state().pressure),
                 forcing = %format_args!("{co2_forcing:+.2} W/m²"),
-                "The carbon of the start's cover and sea floor that have not formed yet starts as CO₂"
+                "The exogenic carbon of the start"
             );
+            if carbon.state().ratio > 36.0 {
+                warn!(
+                    "the start's CO₂ is {:.0} times the pre-industrial; the CO₂ forcing is fitted up \
+                     to 36 times (Byrne & Goldblatt, 2014) and extrapolated above, and the climate \
+                     model keeps a 1 atm atmosphere (#243)",
+                    carbon.state().ratio
+                );
+            }
         }
+        let unaltered = carbon.params().unaltered_start && carbon.params().altered_crust_samples;
         carbon.start(tectonics.carbon_drivers());
         let mut temperature = TemperatureModel::new(tectonics.mesh(), temperature);
         let elevation = tectonics.surface_elevations();
@@ -1871,7 +1860,7 @@ impl Planet {
             years: dt * 1e6,
             tropical_temperatures: &temperatures,
             co2_pressure: self.carbon.state().pressure,
-            sun_age: crate::sun::age_of_run(self.temperature.params().epoch, time),
+            sun_age: crate::sun::age_of_run(time),
             planet_radius: self.planet_radius,
             ocean_volume: self.tectonics.ocean_volume(),
             volcanic_degassing: self.carbon.state().arc_plume_mantle_degassing,
@@ -2487,9 +2476,12 @@ mod tests {
     }
 
     fn carbonate_planet(carbon: CarbonParams, carbonate: bool) -> Planet {
-        let mut params = TectonicParams::default();
-        params.initial_sediment.carbonate = carbonate;
-        let simulation = Simulation::new(SphereMesh::icosphere(4), 8, params, 5);
+        let mut simulation =
+            Simulation::new(SphereMesh::icosphere(4), 8, TectonicParams::default(), 5);
+        if carbonate {
+            // Every run starts bare (#245): a platform cover of 1 km with 20% carbonate.
+            simulation.seed_carbonate_cover(1000.0, 0.2);
+        }
         Planet::new(
             simulation,
             ClimateParams::default(),

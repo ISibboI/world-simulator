@@ -56,9 +56,6 @@ const MAIN: &[&str] = &[
     "initial",
     "duration",
     "dt",
-    "biosphere",
-    "epoch",
-    "present-day-start",
     "no-erosion",
     "no-carbon-cycle",
     "no-escape",
@@ -613,7 +610,7 @@ mod tests {
         assert_eq!(kinds("no-erosion"), Kind::Flag);
         assert_eq!(kinds("set"), Kind::Lines);
         assert!(
-            matches!(kinds("biosphere"), Kind::Choice(values) if values.contains(&"abiotic".to_owned()))
+            matches!(kinds("initial"), Kind::Choice(values) if values.contains(&"dispersed".to_owned()))
         );
     }
 
@@ -631,18 +628,18 @@ mod tests {
             "--seed",
             "3",
             "--no-erosion",
-            "--biosphere=modern",
+            "--initial=supercontinent",
             "--set",
             "basal_drag=8e14",
             "--set=climate.x=-1",
-            "--epoch=0.5",
+            "--dt=0.5",
             "--co2",
             "2",
         ]);
         let mut panel = ParameterPanel::new(&given, None);
         assert_eq!(field(&mut panel, "seed").text, "3");
         assert!(field(&mut panel, "no-erosion").flag);
-        assert_eq!(field(&mut panel, "biosphere").text, "modern");
+        assert_eq!(field(&mut panel, "initial").text, "supercontinent");
         assert_eq!(
             field(&mut panel, "set").text,
             "basal_drag=8e14\nclimate.x=-1"
@@ -653,9 +650,9 @@ mod tests {
             strings(&[
                 "world-simulator",
                 "--seed=3",
+                "--initial=supercontinent",
+                "--dt=0.5",
                 "--no-erosion",
-                "--biosphere=modern",
-                "--epoch=0.5",
                 "--co2=2",
                 "--set=basal_drag=8e14",
                 "--set=climate.x=-1",
@@ -745,16 +742,12 @@ mod tests {
             )
             .is_ok()
         );
-        assert!(error(&["world-simulator", "--epoch=-1"]).contains("epoch"));
-        // Past 1.2 S₀ (#212): later epochs are refused, longer runs shortened to end there.
-        assert!(error(&["world-simulator", "--epoch=7"]).contains("runaway greenhouse"));
-        assert!(error(&["world-simulator", "--epoch=5.904"]).contains("end at once"));
-        let late = launch_from(
-            strings(&["world-simulator", "--epoch=5.5", "--duration=1000"]),
-            None,
-        )
-        .unwrap();
-        assert_eq!(late.cli.run_duration(), 404.0);
+        assert!(error(&["world-simulator", "--co2=0"]).contains("CO₂"));
+        // Past 1.2 S₀ (#212, 5904 Myr after the start): longer runs are shortened to end there,
+        // and a time step past it is refused.
+        assert!(error(&["world-simulator", "--dt=6000"]).contains("runaway greenhouse"));
+        let late = launch_from(strings(&["world-simulator", "--duration=7000"]), None).unwrap();
+        assert_eq!(late.cli.run_duration(), 5904.0);
         let early = launch_from(strings(&["world-simulator", "--duration=1000"]), None).unwrap();
         assert_eq!(early.cli.run_duration().to_bits(), 1000.0f64.to_bits());
         assert!(error(&["world-simulator", "--set=nonexistent=1"]).contains("nonexistent"));

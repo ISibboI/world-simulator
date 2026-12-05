@@ -60,7 +60,7 @@ const ZERO_CELSIUS: f64 = 273.15;
 const SEA_WATER_FREEZING: f64 = -1.8;
 
 /// Parameters of the carbon cycle; the defaults describe today's Earth (with plants, see
-/// [`crate::presets::Biosphere`] for a barren planet). Rates in mol C per year.
+/// [`crate::presets::barren`] for the barren planet of every run). Rates in mol C per year.
 #[derive(Clone, Debug)]
 pub struct CarbonParams {
     /// Whether the CO₂ follows the carbon cycle (`--no-carbon-cycle` turns it off): otherwise
@@ -180,11 +180,16 @@ pub struct CarbonParams {
     /// crust.
     pub altered_crust_samples: bool,
     /// Whether the sea floor of the start is unaltered (#208, epoch 0 right after the oceans
-    /// rained out; needs [`Self::altered_crust_samples`]): instead of the carbon of its
-    /// alteration, the carbon the seafloor law would have given it (at the start's CO₂ of the
-    /// epoch's forcing and the reference bottom water) starts as CO₂ of the atmosphere and the
-    /// ocean.
+    /// rained out; needs [`Self::altered_crust_samples`]): it holds no carbon of alteration
+    /// and takes up its own from the start's CO₂ ([`Self::start_carbon`]); otherwise it starts
+    /// with the carbon the seafloor law gives sea floor of its age.
     pub unaltered_start: bool,
+    /// The exogenic carbon (mol) of the start, in the atmosphere and the ocean (#245): the
+    /// start's CO₂ and its forcing follow from it by the atmosphere–ocean partition
+    /// ([`exogenic_carbon`]). 0 (the struct default) takes the start's CO₂ from the greenhouse
+    /// forcing of the climate instead; the start sets [`crate::presets::START_CARBON`]
+    /// (`--set carbon.start_carbon=`), unless `--co2` gives the start's CO₂.
+    pub start_carbon: f64,
     /// Whether the carbonate that becomes crust (burial metamorphism, collisions, accretionary
     /// wedges) is carried by the crust samples as marble (#233, see
     /// [`crate::tectonics::CrustCarbon::marble`]; needs [`Self::carbonate_sediment`]): eroded,
@@ -215,6 +220,7 @@ impl Default for CarbonParams {
             carbonate_sediment: true,
             altered_crust_samples: true,
             unaltered_start: false,
+            start_carbon: 0.0,
             marble: true,
             alteration_time: 10.0,
             slab_carbonate_return: 0.5,
@@ -293,6 +299,7 @@ impl CarbonParams {
         let precipitation = &mut self.precipitation;
         let field = match name {
             "slab_carbonate_return" => &mut self.slab_carbonate_return,
+            "start_carbon" => &mut self.start_carbon,
             "alteration_time" => &mut self.alteration_time,
             "carbonate_rate_constant" => &mut precipitation.rate_constant,
             "carbonate_reaction_order" => &mut precipitation.reaction_order,
@@ -769,26 +776,11 @@ impl CarbonCycle {
         &self.params
     }
 
-    /// The seafloor law's uptake (mol per m² of sea floor, #240) at the current CO₂ and the reference
-    /// bottom water, before the first step: what the sea floor of an unaltered start would have
-    /// taken up (#208, [`CarbonParams::unaltered_start`]).
-    pub fn reference_seafloor_uptake(&self) -> f64 {
-        let params = &self.params;
-        seafloor_uptake(
-            params,
-            params.phi,
-            math::ln(self.ratio),
-            params.seafloor_reference_temperature,
-            0.0,
-        )
-    }
-
-    /// Adds `carbon` mol to the exogenic carbon of the start (#208: the carbonate the initial
-    /// cover would have held, as CO₂) before the first step: the CO₂ ratio, its forcing and the
-    /// budget's initial carbon follow from the larger inventory by the atmosphere–ocean
-    /// partition ([`exogenic_carbon`]). Returns the new forcing (W/m²).
-    pub fn add_start_carbon(&mut self, carbon: f64, ocean_mass: f64, planet_area: f64) -> f64 {
-        let total = self.carbon + carbon;
+    /// Sets the exogenic carbon of the start to `total` mol (#245, [`CarbonParams::start_carbon`])
+    /// before the first step: the CO₂ ratio, its forcing and the budget's initial carbon follow
+    /// from the inventory by the atmosphere–ocean partition ([`exogenic_carbon`]). Returns the
+    /// new forcing (W/m²).
+    pub fn set_start_carbon(&mut self, total: f64, ocean_mass: f64, planet_area: f64) -> f64 {
         let x = solve_increasing(
             |x| exogenic_carbon(&self.params, math::exp(x), ocean_mass, planet_area) - total,
             math::ln(self.ratio),
@@ -1279,13 +1271,13 @@ mod tests {
     const AREA: f64 = 5.1e14;
     const OCEAN: f64 = 1.37e21;
 
-    /// Carbon added to the start (#208) is all in the exogenic inventory: the new CO₂ holds it,
+    /// The start's carbon (#245) is all in the exogenic inventory: the new CO₂ holds it,
     /// the budget starts from it, and the forcing is the new CO₂'s.
     #[test]
     fn start_carbon_raises_the_co2_and_the_inventory() {
         let mut cycle = CarbonCycle::new(CarbonParams::default(), 60.0, OCEAN, AREA);
         let before = cycle.state().carbon;
-        let forcing = cycle.add_start_carbon(3.3e20, OCEAN, AREA);
+        let forcing = cycle.set_start_carbon(before + 3.3e20, OCEAN, AREA);
         let state = *cycle.state();
         assert_eq!(state.carbon, before + 3.3e20);
         assert_eq!(cycle.budget().initial, state.carbon);
