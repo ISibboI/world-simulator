@@ -941,7 +941,9 @@ impl Simulation {
                         // plate is open sea floor.
                         gap_statistics.new_crust_cells += 1;
                         let replaced = plate.crust[local as usize].map_or(0.0, |c| c.mass());
-                        // No opening measured here: crust of normal thickness.
+                        // No opening measured here: crust of normal thickness. Its whole area
+                        // is new sea floor (for the seafloor weathering), also where it
+                        // replaces consumed crust (the ledger books the net mass).
                         let crust = new_oceanic_crust(time);
                         ledger.record(Term::NewSeaFloor, crust.mass() - replaced);
                         gap_statistics.record_new_sea_floor(&crust);

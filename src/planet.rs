@@ -23,7 +23,7 @@ use crate::temperature::{TemperatureFields, TemperatureModel, TemperatureParams}
 /// depth took part in the step's alteration (their capacity is set by their thickness, not by
 /// `depth`): how many, their area, the carbon spilled and the carbon left in the reservoir.
 /// Nothing when there were none. New oceanic crust is always thicker than the alteration (≤ 2 km
-/// by default): at least ~2.8 km, at the slowest spreading (#141); only crust thinned later can
+/// by default): at least ~2.8 km, at the slowest default spreading (#141); only crust thinned later can
 /// be thinner, and this reports it.
 fn warn_thin_alteration(time: f64, depth: f64, alteration: &crate::tectonics::Alteration) {
     if alteration.thin_samples == 0 {

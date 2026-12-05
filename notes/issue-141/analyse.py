@@ -36,6 +36,22 @@ def bfs_distance(nb, sources, limit=30):
         frontier = nxt
     return dist
 
+def bfs_label(nb, sources, limit=3):
+    """Nearest-source label (multi-source BFS): {cell: label} within `limit` rings."""
+    label = dict(sources)
+    frontier = list(sources)
+    for _ in range(limit):
+        nxt = []
+        for c in frontier:
+            for n in nb[c]:
+                if n not in label:
+                    label[n] = label[c]
+                    nxt.append(n)
+        frontier = nxt
+    return label
+
+RATE_BINS = [(0, 1), (1, 2), (2, 3), (3, 5), (5, 99)]
+
 def main(dirs):
     seeds = sorted(d for root in dirs for d in glob.glob(os.path.join(root, 'seed-*')))
     times = sorted({int(os.path.basename(p)[6:11]) for s in seeds for p in glob.glob(os.path.join(s, 'cells_*.csv'))})
@@ -49,6 +65,7 @@ def main(dirs):
         co_tail = defaultdict(int)
         co_by_ring = defaultdict(list)
         rates = []  # (full spreading rate cm/yr) per ridge record
+        young_by_rate = defaultdict(list)
         n_cells = 0
         for s in seeds:
             path = os.path.join(s, f'cells_{t:05d}.csv')
@@ -64,14 +81,18 @@ def main(dirs):
             # Distance (cells) from ridge and trench records.
             bpath = os.path.join(s, f'boundaries_{t:05d}.csv')
             ridge, trench = [], []
+            ridge_rate = {}
             if os.path.exists(bpath):
                 for b in csv.DictReader(open(bpath)):
                     if b['kind'] == 'r':
                         ridge.append(int(b['cell']))
                         rates.append(-float(b['conv']))
+                        c0 = int(b['cell'])
+                        ridge_rate[c0] = max(ridge_rate.get(c0, -99), -float(b['conv']))
                     elif b['kind'] == 't':
                         trench.append(int(b['cell']))
             dridge = bfs_distance(nb, ridge, 5)
+            rate_at = bfs_label(nb, ridge_rate, 2)
             dtrench = bfs_distance(nb, trench, 3)
             for r in rows:
                 c = int(r['cell'])
@@ -80,6 +101,10 @@ def main(dirs):
                 if k == 2:
                     oc.append(h)
                     age = float(r['floor_age']) if r.get('floor_age') not in (None, '') else float(r['age'])
+                    if age < 5 and c in rate_at:
+                        for lo, hi in RATE_BINS:
+                            if lo <= rate_at[c] < hi:
+                                young_by_rate[(lo, hi)].append(h)
                     for lo, hi in ocean_age_bins:
                         if lo <= age < hi:
                             oc_age[(lo, hi)].append(h)
@@ -122,6 +147,12 @@ def main(dirs):
             v = oc_age[b]
             if v:
                 print(f'    {b[0]:>4}-{b[1] if b[1] < 1e8 else "":<4} {len(v):6d}  {fmt(pct(v,(5,50,95)),2)}  {sum(v)/len(v):.2f}')
+        if young_by_rate:
+            print('  oceanic crust < 5 Myr within 2 cells of a ridge, by its full rate (cm/yr): n, p5/p50/p95, mean')
+            for b in RATE_BINS:
+                v = young_by_rate[b]
+                if v:
+                    print(f'    {b[0]:>2}-{b[1]:<3} {len(v):6d}  {fmt(pct(v,(5,50,95)),2)}  {sum(v)/len(v):.2f}')
         print('  oceanic tails (cells):', dict(oc_tail))
         print('  continental tails (cells):', dict(co_tail))
         print('  continental by distance (cells) from non-continental crust: ring n p10/p50/p90')

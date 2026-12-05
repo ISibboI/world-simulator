@@ -390,7 +390,8 @@ impl CarbonParams {
     /// partial pressure `pressure` (bar), `u_max = X_cat ρ min(d_alt, H)` (#240): the alterable
     /// cations of the altered depth [`Self::alteration_depth`] of new crust (the tectonics'
     /// [`crate::isostasy::OCEANIC_DENSITY`] and [`crate::tectonics::OCEANIC_THICKNESS`]). Ridge
-    /// crust is thinner at slow spreading (#141), but at least ~2.8 km, more than the deepest
+    /// crust is thinner at slow spreading (#141), but at least ~2.8 km (with the default
+    /// `min_spreading_rate`), more than the deepest
     /// alteration (2 km by default), so the cap is the same; the samples' own capacity uses
     /// their thickness.
     pub fn seafloor_max_areal_carbon(&self, pressure: f64) -> f64 {
