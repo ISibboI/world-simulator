@@ -666,6 +666,7 @@ mod tests {
                         thickness: 35_000.0,
                         density: crate::isostasy::CONTINENTAL_DENSITY,
                         birth: -1000.0,
+                        floor_birth: NO_SEA_FLOOR,
                         sediment: 0.0,
                         felsic: 1.0,
                         metasediment: 0.0,
@@ -746,6 +747,7 @@ mod tests {
             thickness: 40e3,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -758,6 +760,7 @@ mod tests {
         let rifted = Crust {
             thickness: 20e3,
             birth: -4.0,
+            floor_birth: -4.0,
             ..craton
         };
         assert_eq!(lithosphere_strength(&old_ocean, 0.0), 1.0);
@@ -781,6 +784,7 @@ mod tests {
             thickness: 35_000.0,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -890,6 +894,7 @@ mod tests {
             thickness: 35_000.0,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -941,6 +946,7 @@ mod tests {
             thickness: 40e3,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,

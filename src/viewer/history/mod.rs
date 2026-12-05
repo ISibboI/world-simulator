@@ -530,6 +530,7 @@ mod tests {
                 magma_supply: 0.0,
                 eruptions: 0.0,
                 activity: 0,
+                sea_floor_age: f32::NAN,
             })
             .collect()
     }
