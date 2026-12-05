@@ -13,8 +13,11 @@ Script: [analyse.py](analyse.py) (`analyse.py ON OFF [MAIN]`).
 `E_ocean = (1 − c) · E_bulk(max(T, −1.8 °C))` with `c` the temperature model's monthly sea-ice
 cover `min(h / 0.5 m, 1)` (the open share its albedo and the aerosols' clouds use; new field
 `TemperatureFields::monthly_sea_ice`). Sublimation from the ice is neglected, as for lakes
-(#173). Ice-free ocean is unchanged. See [plan.md](plan.md) and the
-[plan review](plan-review.md).
+(#173). Ice-free ocean is unchanged (partly open cells whose monthly mean surface is below −1.8 °C
+now evaporate a little more from their open part, as its water is at least at the freezing
+point; negligible here). See [plan.md](plan.md) and the
+[plan review](plan-review.md); independent check of these results:
+[results-review.md](results-review.md).
 
 ## Results
 
@@ -40,8 +43,8 @@ cover `min(h / 0.5 m, 1)` (the open share its albedo and the aerosols' clouds us
 | lake evaporation / returned to the air (km³/yr) | 1073 / 1089 | 1680 / 1748 | −608 ± 836 / −660 ± 834 |
 
 **Direct effect.** The ice removes 0.0023 m/yr of global evaporation (0.2 %), the same at every
-snapshot (0.0021–0.0025 ensemble mean; SE over seeds 7e-5). Over the ice itself this is
-≈ 0.17 m/yr: the barren planet is warm (18 °C, poles −2.5 °C), its sea ice is seasonal (winter
+snapshot (0.0020–0.0025 ensemble mean; SE over seeds 7e-5). Over the ice itself this is
+≈ 0.15 m/yr: the barren planet is warm (18 °C, poles −2.5 °C), its sea ice is seasonal (winter
 only, ≈ 2 % of the ocean in the annual mean, ≈ 3.5 % at the winter maximum, none in summer), so
 the old formula evaporated it near the freezing point. The polar ocean now evaporates 8 % less
 and the air poleward of 60° gets 3 % less precipitation, both many standard errors from zero
@@ -51,19 +54,23 @@ and steady through the run (time series in the script's output).
 first snapshot (the climate feeds erosion and sea level), so the other differences are
 chaotic, not caused: global P −0.021 ± 0.018 is ten times the direct effect and not
 significant; T, sea-ice area and extent, land P, weathering and lake evaporation are within
-about one standard error. pCO₂ (+6 %, 1.8 SE), frozen surface (1.6 SE) and stored snow (2.2 SE)
+1.5 standard errors (detection limit of 8 paired seeds: about 0.5 K in T, 0.04 m/yr in
+global P). pCO₂ (+6 %, 1.8 SE), frozen surface (1.6 SE) and stored snow (2.2 SE)
 are borderline; their sign (slightly colder, more snow, less weathering → more CO₂) is
 consistent with each other but not with the mechanism (less polar precipitation would mean less
-snow), and the time series swings both ways (T −0.6 K at 600–800 Myr, ±0.1 K elsewhere).
+snow), comes mostly from seeds 6 and 7, and the time series swings both ways (T −0.6 K at 600–800 Myr, ±0.1 K elsewhere).
 Reading: no detectable effect on the planet's climate state.
 
 **Budgets.**
 - Water: the solve keeps P = E; the logs show P = E to 2 decimals at 335 of 336 snapshots. The
-  exception is one snapshot (on, seed 6, 900 Myr) where a month's Newton solve did not converge
-  and 1.93 % of the precipitation came out negative and was clipped (P 1.08 vs E 1.06). Clipping
-  exists on main too (off: up to 0.11 %, 8 non-zero snapshots; on: 18, of which one at 1.93 %
-  and one at 0.22 %); it is a solver-convergence issue, not a leak of the change, and recovers by
-  the next snapshot. Lake water given to the air equals the lakes' evaporation (as on main), and
+  exception is one snapshot (on, seed 6, 900 Myr) where 1.93 % of the precipitation came out
+  negative and was clipped (P 1.08 vs E 1.06), presumably from a month whose solve did not fully
+  converge (inferred; the log does not say). Clipping exists on main too (off: up to 0.11 %,
+  8 non-zero snapshots in 5 seeds), but is more frequent with the change (on: 18 snapshots in
+  7 seeds, of which one at 1.93 % and one at 0.22 %, both seed 6 in a cold phase). A plausible
+  cause: fully iced cells now evaporate nothing, so an unconverged solve more easily leaves
+  negative precipitation there. Clipping is not a leak of water by the change (P = E holds where
+  the solve converges) and it recovers by the next snapshot; worth watching on colder planets. Lake water given to the air equals the lakes' evaporation (as on main), and
   the snow budget is unchanged code.
 - Carbon: the closure residual stays ~1e8 mol (≈ 5e-14 of the reservoirs), as on main.
 
@@ -81,6 +88,9 @@ Reading: no detectable effect on the planet's climate state.
 
 ## Caveats and interactions
 
+- Thick ice (h ≥ 0.5 m) now evaporates nothing, with no lead floor. Irrelevant on this warm
+  planet (seasonal ice only), but in a cold state with perennial pack the polar ocean would get
+  no evaporation at all, where Earth's gets a few cm/yr from sublimation and leads.
 - The cover is the temperature model's (coarse ~440 km mesh, interpolated to the fine cells),
   and the ice model's "open share" of thin ice (h < 0.5 m) stands in for leads.
 - Latent heat is still not in the surface energy balance, so less evaporation does not warm the
