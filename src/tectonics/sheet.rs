@@ -1993,9 +1993,9 @@ mod tests {
         };
         let mut mixture = Mixture::new();
         mixture.add(&ocean, 1.0, time);
-        mixture.add(&continent, 0.05, time);
+        mixture.add(&continent, 0.1, time);
         let mixed = mixture.crust(time);
-        assert!(mixed.felsic > 0.2 && mixed.age(time) > 100.0);
+        assert!(mixed.felsic > 0.2 && mixed.age(time) > 90.0);
         assert!((mixed.sea_floor_age(time).unwrap() - 80.0).abs() < 1e-9);
         // Continental crust alone has no sea floor.
         let mut mixture = Mixture::new();

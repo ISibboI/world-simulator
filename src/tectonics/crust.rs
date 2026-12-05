@@ -308,7 +308,7 @@ impl Crust {
     pub fn sea_floor_age(&self, time: f64) -> Option<f64> {
         self.floor_birth
             .is_finite()
-            .then(|| time - self.floor_birth)
+            .then_some(time - self.floor_birth)
     }
 
     /// Thermal age in Myr that sets the strength of the lithosphere at the simulated time
