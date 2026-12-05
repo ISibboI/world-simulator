@@ -564,7 +564,7 @@ impl CarbonState {
              {:.2}, seafloor {:.2}) | φ {:.3}, weathering intensity {:.2}, bottom water {:.1} °C, \
              predicted ΔT {:+.3} K | exogenic carbon {:.3e} mol ({:.0}% in the air) | arcs: wedge \
              {:.2}, sediment {:.2}, altered crust {:.2} | seafloor cap: alteration depth {:.0} m, \
-             {:.0} mol/m² ({:.3} mol/kg), uptake {:.1} mol/m², unplaced {:.3} Tmol/yr",
+             {:.3e} mol/m² ({:.3} mol/kg), uptake {:.3e} mol/m², unplaced {:.3} Tmol/yr",
             self.pressure,
             self.ratio,
             self.forcing,

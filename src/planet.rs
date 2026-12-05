@@ -1538,7 +1538,9 @@ impl Planet {
         stats.spilled += alteration.spilled;
         stats.unplaced += alteration.unplaced;
         stats.spill_steps += usize::from(alteration.spilled > 0.0);
-        stats.unplaced_steps += usize::from(alteration.unplaced > 0.0);
+        // (Not the rounding of the placement, ~10⁻¹⁵ of the carbon.)
+        let given = alteration.placed + alteration.unplaced;
+        stats.unplaced_steps += usize::from(alteration.unplaced > 1e-9 * given);
         stats.thin_steps += usize::from(alteration.thin_samples > 0);
         // What found no room stays in the exogenic reservoir: the sink shrinks by it.
         self.carbon.return_unplaced(alteration.unplaced, years);

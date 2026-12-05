@@ -2224,14 +2224,14 @@ fn log_altered_crust(planet: &Planet, previous: &CarbonateSnapshot, years: f64) 
     }
     let (s, t) = (&now.alteration, &previous.alteration);
     info!(
-        "    altered sea floor per m² (#240): oceanic crust mol/m²: < 20 Myr {:.1}, 20–60 {:.1}, ≥ \
-         60 {:.1}, max sample {:.1}; fullest sample {:.3} of its capacity (alteration depth {:.0} \
+        "    altered sea floor per m² (#240): oceanic crust 10⁶ mol/m²: < 20 Myr {:.4}, 20–60 \
+         {:.4}, ≥ 60 {:.4}, max sample {:.4}; fullest sample {:.3} of its capacity (alteration depth {:.0} \
          m) | since the last snapshot: spilled {:.3e} mol in {} of {} steps, left in the \
          reservoir {:.3e} mol in {} steps, samples thinner than the alteration depth in {} steps",
-        mean(per_area[0]),
-        mean(per_area[1]),
-        mean(per_area[2]),
-        max_area,
+        mean(per_area[0]) / 1e6,
+        mean(per_area[1]) / 1e6,
+        mean(per_area[2]) / 1e6,
+        max_area / 1e6,
         fullest,
         depth,
         s.spilled - t.spilled,
