@@ -1090,6 +1090,7 @@ impl Simulation {
 
     /// Returns the change of mass.
     fn apply_additions_inner(&mut self, additions: &[CrustAddition]) -> f64 {
+        let proportional_orogeny = self.params.sheet.orogenic_proportional > 0.0;
         let rotations = self.rotations();
         let mut change = 0.0;
         let mut visited_in_event = vec![usize::MAX; self.mesh.len()];
@@ -1260,7 +1261,15 @@ impl Simulation {
                         && crust.thickness > OROGENIC_THICKNESS
                         && (!use_band || fitting >= MIN_OROGENIC_STRAIN * crust.thickness)
                     {
-                        crust.mark_orogeny(time);
+                        if proportional_orogeny {
+                            // Experiment (#230): weakening in proportion to the thickening
+                            // strain, as the sheet's shortening marks it.
+                            crust.orogeny = time;
+                            crust.orogenic =
+                                (crust.orogenic + fitting / crust.thickness.max(1.0)).min(1.0);
+                        } else {
+                            crust.mark_orogeny(time);
+                        }
                     }
                 }
                 remaining = leftover;

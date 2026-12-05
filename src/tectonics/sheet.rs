@@ -115,6 +115,9 @@ pub struct SheetParams {
     /// Experiment (#230): shortening rate (1/s) from which the sheet's shortening marks
     /// continental crust orogenic (0: any shortening, the default).
     pub orogenic_min_rate: f64,
+    /// Experiment (#230): 1 marks crust thickened in a collision orogenic in proportion to the
+    /// thickening strain instead of fully (0, the default).
+    pub orogenic_proportional: f64,
 }
 
 impl Default for SheetParams {
@@ -138,6 +141,7 @@ impl Default for SheetParams {
             tolerance: 1e-3,
             max_iterations: 200,
             orogenic_min_rate: 0.0,
+            orogenic_proportional: 0.0,
         }
     }
 }
@@ -173,6 +177,7 @@ impl SheetParams {
             "split_time" => &mut self.split_time,
             "tolerance" => &mut self.tolerance,
             "orogenic_min_rate" => &mut self.orogenic_min_rate,
+            "orogenic_proportional" => &mut self.orogenic_proportional,
             _ => anyhow::bail!("unknown sheet parameter {name}"),
         };
         *field = value;
