@@ -38,6 +38,9 @@ TECT = re.compile(r"t = +" + NUM + r" Myr \| continental +" + NUM + r"% \| land 
 FREEBOARD = re.compile(r"sea level +" + NUM + r" m .*crust of continental origin +" + NUM
                        + r"% of the surface, " + NUM + r"% flooded, freeboard +" + NUM + " m")
 FELSIC = re.compile(r"crust mass \(Gt\): .*felsic " + NUM)
+STOCK = re.compile(r"sediment stock \(Gt\) continental " + NUM + r", transitional " + NUM
+                   + r", oceanic " + NUM)
+SEDPART = re.compile(r"  sea level +" + NUM + r" m \(dry offset.*sediment part +" + NUM + " m")
 
 
 def f(text):
@@ -68,6 +71,11 @@ def parse(log):
             current.update(sealevel=v[0], origin=v[1], flooded=v[2], freeboard=v[3])
         elif current is not None and (m := FELSIC.search(line)):
             current.update(felsic=f(m.group(1)) / 1e9)
+        if current is not None and (m := STOCK.search(line)):
+            v = [f(x) for x in m.groups()]
+            current.update(sedcont=v[0] / 1e8, sedocean=(v[1] + v[2]) / 1e8)
+        if current is not None and (m := SEDPART.search(line)):
+            current.update(sedpart=f(m.group(2)))
         elif current is not None and (m := TEMP.search(line)):
             current.update(t=f(m.group(1)), equator=f(m.group(2)), frozen=f(m.group(3)))
         elif current is not None and (m := RES.search(line)):
@@ -136,9 +144,10 @@ def main():
     E = int(end)
 
     print("\n## Tectonic state per snapshot (mean (min–max)): continental %, land %, flooded % of "
-          "continental crust, freeboard m, felsic 10⁹ Gt, plates, plumes, speed cm/yr")
+          "continental crust, freeboard m, felsic 10⁹ Gt, plates, plumes, speed cm/yr, sea level (dry "
+          "offset) m, sediment part of it m, sediment stock on continental / other crust 10⁸ Gt")
     keys = ["continental", "landshare", "flooded", "freeboard", "landmean", "felsic", "plates",
-            "plumes", "speed"]
+            "plumes", "speed", "sealevel", "sedpart", "sedcont", "sedocean"]
     print("| Myr | run | " + " | ".join(keys) + " |")
     print("|---|---|" + "---|" * len(keys))
     for time in [0, 20, 50, 100, 200, 300, 400, 500, 600, 800, 1000]:

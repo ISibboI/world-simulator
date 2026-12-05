@@ -1,8 +1,9 @@
 # #208 phase 1 results: Korenaga's crust (40% at every epoch) under a larger young ocean
 
-> **Update 2026-12-05: the starting felsic offset was an artefact, now fixed** (§ "Starting
-> felsic mass" at the end). The tables below are of the runs before the fix (`1d31367`); the
-> fixed runs (`c52bd60`) are summarised in that section.
+> **Updates 2026-12-05.** (1) The starting felsic offset was an artefact, now fixed (§ "Starting
+> felsic mass"). (2) **Epoch 0 now starts without sediment** (Sebastian's decision; § "Epoch 0
+> without sediment", the current state of the PR). The tables right below are of the runs
+> before both (`1d31367`).
 
 Decision (Sebastian on #239): the continental crust starts at ~40% at every epoch (see
 [plan.md](plan.md), top). The first version (8% at epoch 0, Dhuime) is archived in
@@ -151,3 +152,74 @@ The continents now stay about half flooded for the whole 1000 Myr (land ~18–22
 0.6 K warmer than before the fix at the same CO₂, and the felsic crust grows by 3% from the same
 start as #238 (#238: −11%), so the near-steady crust under a larger ocean is now a result, not
 an offset.
+
+## Epoch 0 without sediment (Sebastian, 2026-12-05)
+
+Decision: epoch 0 is "right after the oceans rained out"; the planet has had no erosion history,
+so it starts without sediment (approximated as zero). `Epoch::is_rain_out` (epoch exactly 0)
+turns the initial sediment off: no platform cover, margin prisms, pelagic sediment or their
+carbonate. Later epochs keep the generated cover for now (#245 is to remove later-epoch starts,
+and `initial_sediment.rs` with them if unused). `--no-initial-sediment` now only turns the cover
+off. `--present-day-start` and epoch 4 (modern 4 × 1000 Myr) stay bit-identical to main.
+Code `c34f3dd`; runs `~/tasks/issue-208/runs4/{barren,modern}` (GitHub runners).
+
+### Carbon left out with the cover
+
+The initial cover's carbonate (3% of the barren cover, #227) is **3.3 × 10²⁰ mol** (seed 0,
+measured at 1 Myr with and without the cover: 329.9 vs 1.1 × 10¹⁸ mol of sediment carbonate).
+That is **1.7× the exogenic carbon** at the start (1.9 × 10²⁰ mol, 0.54 bar) and **0.9× the altered
+sea floor** at the start (3.6 × 10²⁰ mol). By default it is dropped: the planet starts with
+~37% less surface carbon (8.8 → 5.5 × 10²⁰ mol in exogenic + altered + sediment). It matters for
+the inventory but not for the climate within the run: the CO₂ is set by the start's forcing and
+the fluxes, and the model rebuilds sediment carbonate by precipitation (22 × 10¹⁸ mol at 20 Myr,
+1.25 × 10²¹ mol at 1000 Myr vs 1.48 × 10²¹ in #238). **Decision for Sebastian:** drop it (now),
+or add it to another start reservoir (atmosphere and ocean CO₂, or the altered crust).
+
+### Barren default, 8 seeds × 1000 Myr
+
+Mean (min–max). Sediment stock in 10⁸ Gt (continental crust / other crust); "sediment part" is
+the sea-level rise caused by sediment (m).
+
+| Myr | land % (#238 / cover start / **bare**) | flooded % of continental crust | felsic (10⁹ Gt) | continental sediment | other sediment | sediment part of sea level |
+|---|---|---|---|---|---|---|
+| 0 | 30.9 / 10.5 / **0.0** | 100 | 18.2 | 0 | 0 | 0 |
+| 1 (seed 0) | – / – / **4.9** | | | | | |
+| 20 | 31.4 / 18.1 / **9.5** (5–16) | 77 | 17.9 | 0.36 | 0.06 | 7 |
+| 100 | 28.4 / 17.8 / **15.1** | 63 | 17.3 | 1.5 | 0.6 | 39 |
+| 200 | 29.8 / – / **17.4** | 55 | 17.2 | 2.8 | 1.4 | 80 |
+| 500 | 29.7 / 21.9 / **19.5** | 47 | 17.3 | 4.3 | 2.0 | 118 |
+| 1000 | 30.1 / 18.7 / **24.7** (19–31) | 32 | 17.8 | 5.8 | 2.7 | 171 |
+
+(#238 at t = 0: continental sediment 6.2, sediment part +60 m; at 1000 Myr continental ~5.9.)
+
+- **Land and flooding.** The bare start is a water world at t = 0 (highest point −146 m, seed
+  0): without the platform cover's lower density and the shelf fill, the bare continents stand
+  ~0.6 km lower against the 1.5× ocean. Land appears in the first step (4.9%, seed 0), 9.5% at
+  20 Myr, ~15–20% over 100–800 Myr with half to three quarters of the continental crust flooded,
+  and 25% at 1000 Myr.
+- **Sea level** (dry offset) stays ~740–850 m above #238's start datum throughout; the sediment
+  part grows from 0 to +171 m in 1000 Myr (#238: +60 m at the start, ~+200 m later).
+- **Own sediment.** The model builds its continental cover from erosion at ~0.6 × 10⁸ Gt per 100
+  Myr: 1.5 at 100 Myr, 2.8 at 200, 4.3 at 500, **5.8 × 10⁸ Gt at 1000 Myr**, about the generated
+  cover of #238 (6.2) after ~1 Gyr. The sea floor's sediment grows to 2.7 × 10⁸ Gt.
+- **Felsic mass** starts at 18.2 × 10⁹ Gt, the generator's full basement (the platform cover
+  no longer replaces 3 km of it; #238: 17.4 with the cover), dips to 17.2 by 200–300 Myr and
+  recovers to 17.8 (−2% over 1000 Myr; #238 −11%). The platform split (fix above) does not
+  apply at epoch 0.
+
+### Climate and carbon
+
+| | #238 | cover start (`c52bd60`) | **bare start** |
+|---|---|---|---|
+| T 0–100 / 200–1000 Myr (°C) | 14.0 / 17.1 ± 0.7 | 17.5 / 19.0 ± 0.6 | **18.2 / 18.3 ± 0.8** |
+| coldest step per seed (°C) | 8.8–12.3 | 14.7–17.0 | 15.5–16.6 |
+| permanently frozen 200–1000 Myr (%) | 0.9 | 0.4 | 0.9 (max 8.8%, seed 6 at 961 Myr) |
+| pCO₂ 0–100 / 200–1000 Myr (bar) | 0.538 / 0.529 | 0.588 / 0.529 | **0.584 / 0.524** |
+| sinks land / sea floor 200–1000 (Tmol/yr) | 2.69 / 8.23 | 1.78 / 8.58 | **1.91 / 8.84** |
+| sources 200–1000 (Tmol/yr) | 10.9 | 10.3 | 10.7 |
+| exogenic / altered / sediment carbonate at 1000 Myr (10¹⁸ mol) | 130 / 611 / 1480 | 148 / 602 / 1560 | 156 / 664 / 1250 |
+| closure (max, relative) | ~1e-14 | 2.3e-14 | **2.7e-14** |
+
+No glaciation and no snowball in 8 of 8 seeds; the climate is within the seed spread of the
+cover start. The carbon books close with the smaller initial inventory (the ledger starts from
+the generated state).
