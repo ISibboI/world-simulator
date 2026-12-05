@@ -34,7 +34,11 @@ and oceans; the default), `0.5` the Archean (3.5 Ga), `4` today and up to `5.90`
 when the sun is 1.2 times as bright as today: beyond, an ocean planet enters a runaway greenhouse,
 which the model does not simulate, so later epochs are refused and a run that would pass it is
 shortened to end there (#212). It sets the brightness of the sun and the default
-greenhouse forcing. Until #150 it counted backwards (Gyr before present); old values `x` are now
+greenhouse forcing, and the initial ocean volume (#208): a young planet starts with a larger
+ocean (1.5 times today's at epoch 0, falling to today's at epoch 4), its continents (~40% of the
+surface at every epoch) largely under water; epoch 0, right after the oceans rained out, starts
+without sediment. `--present-day-start` (URL `present-day-start`) starts every epoch with today's
+ocean and the generated sediment cover instead. Until #150 it counted backwards (Gyr before present); old values `x` are now
 `4 − x`. `--biosphere` (URL `biosphere=`) is `abiotic` (the default) or `modern`.
 
 ## Supported browsers

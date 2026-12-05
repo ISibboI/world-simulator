@@ -466,6 +466,10 @@ impl TectonicParams {
                 sediment.carbonate = value != 0.0;
                 return Ok(());
             }
+            "initial_sediment.dissolved" => {
+                sediment.dissolved = value != 0.0;
+                return Ok(());
+            }
             "initial_sediment.platform_carbonate" => &mut sediment.platform_carbonate,
             "initial_sediment.platform_emplacement" => {
                 sediment.platform_emplacement = match value {
@@ -487,6 +491,7 @@ impl TectonicParams {
             "initial_sediment.lowland_weight" => &mut sediment.lowland_weight,
             "initial_sediment.shelf_depth" => &mut sediment.shelf_depth,
             "initial_sediment.slope_depth" => &mut sediment.slope_depth,
+            "initial_sediment.platform_ocean_volume" => &mut sediment.platform_ocean_volume,
             "basal_drag" => &mut self.basal_drag,
             "continental_drag_factor" => &mut self.continental_drag_factor,
             "collision_resistance" => &mut self.collision_resistance,
@@ -893,6 +898,9 @@ pub struct Simulation {
     section_records: Vec<SectionRecord>,
     /// When the sections were last analysed (NaN: never).
     last_section_analysis: f64,
+    /// Carbon (mol) of the carbonate the initial cover would have held, when the cover is off
+    /// and its carbon is to start as CO₂ (see [`InitialSedimentParams::dissolved`]).
+    dissolved_cover_carbon: f64,
 }
 
 /// A tectonic step in progress (see [`Simulation::begin_step`]).
@@ -1096,6 +1104,7 @@ impl Simulation {
             breakup_statistics: BreakupStatistics::default(),
             section_records: Vec::new(),
             last_section_analysis: f64::NAN,
+            dissolved_cover_carbon: 0.0,
         };
         simulation.sheet_geometry = sheet::SheetGeometry::new(&simulation.mesh);
         // The sediment cover is part of the initial planet (a stock, not a source); it is
@@ -1103,6 +1112,25 @@ impl Simulation {
         // nothing else.
         if simulation.params.initial_sediment.enabled {
             simulation.add_initial_sediment(seed, &is_continental, &plate_of_cell);
+        } else if simulation.params.initial_sediment.dissolved
+            && simulation.params.initial_sediment.carbonate
+        {
+            // Measure the carbonate of the cover as it would have been generated, then take the
+            // cover off again: only the crust samples and the sea level change.
+            let crust: Vec<Vec<Option<Crust>>> = simulation
+                .plates
+                .iter()
+                .map(|plate| plate.crust.clone())
+                .collect();
+            let sea_level = simulation.sea_level;
+            simulation.add_initial_sediment(seed, &is_continental, &plate_of_cell);
+            simulation.dissolved_cover_carbon = ledger::plates_carbonate(&simulation.plates)
+                * simulation.cell_area()
+                / crate::carbonate::CARBONATE_MOLAR_MASS;
+            for (plate, crust) in simulation.plates.iter_mut().zip(crust) {
+                plate.crust = crust;
+            }
+            simulation.sea_level = sea_level;
         }
         simulation.ledger = MassLedger::new(simulation.total_mass());
         simulation.carbonate.initial = ledger::plates_carbonate(&simulation.plates);
@@ -1542,6 +1570,12 @@ impl Simulation {
         }
     }
 
+    /// Carbon (mol) of the carbonate the initial cover would have held, which starts as CO₂
+    /// instead (#208; see [`InitialSedimentParams::dissolved`]); zero otherwise.
+    pub fn dissolved_cover_carbon(&self) -> f64 {
+        self.dissolved_cover_carbon
+    }
+
     /// The marble formed and lost so far by process (#233), in mol (see [`MarbleFlows`]).
     pub fn marble_flows(&self) -> MarbleFlows {
         let area = self.cell_area();
@@ -1563,6 +1597,16 @@ impl Simulation {
     /// mol per kg of crystalline crust (`uptake` in mol/kg, `tau` in Myr): what crust of its age
     /// took up at that rate with [`Self::alter_sea_floor`]'s weights. Returns the carbon (mol).
     pub fn initialize_altered_carbon(&mut self, uptake: f64, tau: f64) -> f64 {
+        self.place_altered_carbon(uptake, tau, true)
+    }
+
+    /// The carbon (mol) that [`Self::initialize_altered_carbon`] would put into the sea floor,
+    /// without putting it there (#208: an unaltered start, whose carbon starts as CO₂).
+    pub fn altered_carbon_for(&mut self, uptake: f64, tau: f64) -> f64 {
+        self.place_altered_carbon(uptake, tau, false)
+    }
+
+    fn place_altered_carbon(&mut self, uptake: f64, tau: f64, place: bool) -> f64 {
         let time = self.time;
         let mut total = 0.0;
         if uptake > 0.0 {
@@ -1580,11 +1624,15 @@ impl Simulation {
                 } else {
                     1.0
                 };
-                crust.carbon.altered += uptake * fraction;
+                if place {
+                    crust.carbon.altered += uptake * fraction;
+                }
                 total += uptake * fraction * crust.thickness * crust.density;
             }
         }
-        self.altered.initial += total;
+        if place {
+            self.altered.initial += total;
+        }
         total * self.cell_area()
     }
 
@@ -1878,6 +1926,12 @@ impl Simulation {
     }
 
     fn solve_sea_level_with_deficit(&self) -> crate::isostasy::SeaLevel {
+        self.solve_sea_level_for(self.ocean_volume())
+    }
+
+    /// The sea level (and its deficit) at which the ocean would hold `volume` m³ on the
+    /// current crust (see [`Self::solve_sea_level`]).
+    fn solve_sea_level_for(&self, volume: f64) -> crate::isostasy::SeaLevel {
         let (dry, sediment): (Vec<f64>, Vec<f64>) = (0..self.mesh.len() as u32)
             .map(|cell| {
                 let crust = self.surface_crust(cell);
@@ -1895,7 +1949,7 @@ impl Simulation {
             &dry,
             &pores,
             cell_area,
-            self.ocean_volume(),
+            volume,
             (self.sea_level, self.params.min_sea_fraction),
         )
     }
@@ -2398,7 +2452,11 @@ mod tests {
     #[test]
     fn altered_carbon_is_placed_exactly() {
         let mut simulation = simulation(4);
+        // Measuring the start's alteration (#208) changes nothing and gives what it places.
+        let measured = simulation.altered_carbon_for(0.05, 10.0);
+        assert_eq!(simulation.altered_carbon_inventory(), 0.0);
         let initial = simulation.initialize_altered_carbon(0.05, 10.0);
+        assert_eq!(measured, initial);
         assert!(initial > 0.0);
         let inventory = simulation.altered_carbon_inventory();
         assert!(
@@ -2969,6 +3027,30 @@ mod tests {
         );
         assert!(statistics.plate_areas.iter().all(|&area| area > 0));
         assert!((statistics.continental_fraction - 0.4).abs() < 0.01);
+    }
+
+    /// A young planet's start (#208): today's continental crust under a 1.5× ocean is largely
+    /// flooded, but the plates still cover the whole sphere and keep it covered over a few
+    /// steps.
+    #[test]
+    fn a_young_planet_starts_with_flooded_continents() {
+        let params = TectonicParams {
+            ocean_volume: 1.5 * TectonicParams::default().ocean_volume,
+            ..TectonicParams::default()
+        };
+        let mut simulation = Simulation::new(SphereMesh::icosphere(4), 21, params, 0);
+        let statistics = simulation.statistics();
+        assert!((statistics.continental_fraction - 0.4).abs() < 0.01);
+        assert!(statistics.plate_areas.iter().all(|&area| area > 0));
+        let land = statistics.land_fraction;
+        assert!(land < 0.5 * statistics.continental_fraction, "{land}");
+        for _ in 0..5 {
+            simulation.step(1.0);
+        }
+        for cell in 0..simulation.mesh().len() as u32 {
+            simulation.surface_crust(cell);
+        }
+        assert!(simulation.statistics().continental_fraction > 0.3);
     }
 
     #[test]

@@ -58,6 +58,7 @@ const MAIN: &[&str] = &[
     "dt",
     "biosphere",
     "epoch",
+    "present-day-start",
     "no-erosion",
     "no-carbon-cycle",
     "no-escape",
