@@ -65,8 +65,10 @@ pub struct Crust {
     /// stretching and heat-weighted where samples mix), it is the formation age of the crust
     /// itself: where samples are mixed, it is the mean of the contributors' times weighted by
     /// the mafic mass they give (felsic crust formed at no ridge, so a mixture with continental
-    /// crust keeps the age of its oceanic part); crust added on top (arcs, plateaus, stacked
-    /// and metamorphosed crust) leaves it unchanged. Nothing in the dynamics reads it.
+    /// crust keeps the age of its oceanic part; equal to the thermal age only for crust that
+    /// was never mixed). Crust of a lower plate stacked onto a sample mixes in the same way;
+    /// other crust added on top (arcs, plateaus, metasediment, lateral crustal flow) leaves
+    /// it unchanged. Nothing in the dynamics reads it.
     pub floor_birth: f64,
     /// Sediment on top of the bedrock as a rock-equivalent thickness in metres (mass /
     /// [`SEDIMENT_ROCK_DENSITY`]); its actual thickness depends on compaction (see
@@ -278,11 +280,28 @@ pub(super) struct FloorMix {
 impl FloorMix {
     /// Adds `thickness` m of the crystalline crust of `crust`.
     pub(super) fn add(&mut self, crust: &Crust, thickness: f64) {
-        if crust.floor_birth.is_finite() {
-            let mafic = thickness * crust.density * (1.0 - crust.felsic).max(0.0);
+        self.add_parts(thickness, crust.density, crust.felsic, crust.floor_birth);
+    }
+
+    /// Adds `thickness` m of crystalline crust of the density `density`, the felsic fraction
+    /// `felsic` and the formation time `floor_birth` of its oceanic crust.
+    pub(super) fn add_parts(
+        &mut self,
+        thickness: f64,
+        density: f64,
+        felsic: f64,
+        floor_birth: f64,
+    ) {
+        if floor_birth.is_finite() {
+            let mafic = thickness.max(0.0) * density * (1.0 - felsic).clamp(0.0, 1.0);
             self.weight += mafic;
-            self.sum += mafic * crust.floor_birth;
+            self.sum += mafic * floor_birth;
         }
+    }
+
+    /// Whether nothing with oceanic crust was added.
+    pub(super) fn is_empty(&self) -> bool {
+        self.weight <= 0.0
     }
 
     /// The formation time of the mixture's oceanic crust, or [`NO_SEA_FLOOR`] if no
@@ -822,7 +841,7 @@ mod tests {
             thickness: 35_000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
-            floor_birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -888,7 +907,7 @@ mod tests {
             thickness: 9000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
-            floor_birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -919,7 +938,7 @@ mod tests {
             thickness: 35_000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
-            floor_birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -950,7 +969,7 @@ mod tests {
             thickness: 11_000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
-            floor_birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,

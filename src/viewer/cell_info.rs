@@ -833,7 +833,16 @@ pub fn format_rows(
         )),
         // Oceanic crust: the age of the sea floor (#248); else the lithosphere's thermal age.
         if info.is_oceanic() && info.sea_floor_age.is_finite() {
-            Some(format!("{:.0} Myr (ocean floor)", info.sea_floor_age))
+            // The lithosphere's thermal age too where mixing made them differ clearly.
+            if (info.age - info.sea_floor_age).abs() > 10.0 && info.age.is_finite() {
+                Some(format!(
+                    "{:.0} Myr (ocean floor; lithosphere {:.0})",
+                    info.sea_floor_age,
+                    info.age.min(OLD_LITHOSPHERE)
+                ))
+            } else {
+                Some(format!("{:.0} Myr (ocean floor)", info.sea_floor_age))
+            }
         } else {
             known(info.age, |age| {
                 if age >= OLD_LITHOSPHERE {
@@ -1609,6 +1618,15 @@ mod tests {
         assert_eq!(row(&rows, "Surface").unwrap(), "ocean, sea ice");
         assert_eq!(row(&rows, "Crust").unwrap(), "oceanic, 7.0 km");
         assert_eq!(row(&rows, "Age").unwrap(), "42 Myr (ocean floor)");
+        let hybrid = CellInfo {
+            age: 310.0,
+            sea_floor_age: 80.0,
+            ..ocean()
+        };
+        assert_eq!(
+            row(&format_rows(&hybrid, None, 0.0, 0.0), "Age").unwrap(),
+            "80 Myr (ocean floor; lithosphere 310)"
+        );
         let transitional = CellInfo {
             flags: 0,
             crust_thickness: 14_000.0,
