@@ -45,8 +45,10 @@ above the old diagnostic once the polar winter reaches the freezing point: the p
 of the warm low-latitude water down (Munk), so it does not saturate at the floor. In the warm
 early phase both agree within 0.2 K by coincidence (winter instead of annual-mean water, poleward
 of 60° instead of 55°, is colder by ~3 K; the mixing adds ~3 K). The overturning (21–27 Sv) is in
-Earth's range and weakens slightly as the planet cools (the thermal expansion falls with the
-temperature, so a colder ocean has less density contrast per kelvin).
+Earth's range, largely by construction (calibrated to 20 Sv; the ocean, 4.0–4.9 × 10¹⁴ m², is
+larger than Earth's, ×~1.2). It weakens from 26.6 to 21 Sv as the planet cools: ~40% of that from
+the shrinking ocean area (4.69 → 4.04 × 10¹⁴ m², ψ ∝ A^(2/3)), the rest from the smaller density
+contrast (the thermal expansion falls with the temperature).
 
 ### Climate and carbon (branch vs main, day history)
 
@@ -59,10 +61,18 @@ temperature, so a colder ocean has less density contrast per kelvin).
 
 pCO₂ paired differences: −0.14 [−0.25, −0.01], −0.17 [−0.33, −0.06], −0.18 [−0.54, +0.02] bar
 after 100 Myr (10–25% lower), global −0.4 to −1.3 K, ±1–3 K per seed. Ice +0.7 to +1.8% of the
-surface (more winter sea ice under the colder poles; no snowball tendency, max 6% in a seed).
+surface (more winter sea ice under the colder poles; no snowball tendency: window means at most
+6% in a seed, the single highest snapshot 10.1% in seed 0 at 720 Myr, global 15 °C).
 With a fixed 24 h day the branch is instead **warmer** than main (+1.3 to +2.0 K, pCO₂ +0.1 to
 +0.5 bar, ice −0.1 to −1.2%), see [fixed24.txt](fixed24.txt): there the old diagnostic was the
 warmer one (3–4 °C vs 2.2–3.4 °C).
+
+Why the sign differs: with the tidal history the box model's bottom water is *warmer* than the
+old diagnostic would be in the same climate (it does not fall to the freezing floor), so the
+seafloor sink is faster, pCO₂ lower and the planet colder; with 24 h the polar annual-mean SST is
+warmer (4.1–5.5 °C in the same runs) and the box model's bottom water (2.2–3.4 °C) is the colder
+one. The sign of the change against main is therefore not a robust property; what is robust is
+the much weaker rotation dependence (next section).
 
 ### Rotation sensitivity (how much of #255's effect remains)
 
@@ -76,15 +86,30 @@ of the per-seed ratios:
 | 300–600 | 1.80 [1.60, 2.00] | 1.18 [1.02, 1.35] |
 | 600–1000 | 1.91 [1.41, 2.74] | 1.14 [0.65, 1.44] |
 
-The CO₂ excess falls from +57…+92% to +14…+33%: **about a fifth to a half of #255's effect
-remains** (half early, a fifth after 300 Myr). The global warming from the rotation falls from
+The CO₂ excess falls from +57…+92% to +14…+33%: **about a sixth to a half of #255's effect
+remains** (0.15–0.51 of it; half early, a sixth to a fifth after 300 Myr). The global warming from the rotation falls from
 +2.7…+3.5 K to +0.1…+1.7 K; the equator–pole gradient effect itself (+10 K) is unchanged.
-Why: with faster rotation the box model's overturning weakens (−2 to −2.6 Sv, ψ ∝ f^(−1/3)), the
-thermocline deepens (+180–200 m) and the low-latitude box warms (+2–3.5 K), which together
-offset most of the colder polar formation water (−1.2 to −2.3 K): the bottom water is only
-0.5–1.5 K colder (main's diagnostic: 1.4–2.3 K). No sign flip (the review's possibility): the
-formation water is mostly above freezing in the area mean, and its cooling outweighs the deeper
-thermocline.
+Why (decomposition of the branch's bottom-water change, history − 24 h, per seed from the
+per-step lines, `ΔT_D = (1−G)ΔT_B + G ΔT_L + (T_L−T_B)ΔG`; from the independent evaluation):
+
+| window | ΔT_D | source term | low-latitude term | thermocline term |
+|---|---:|---:|---:|---:|
+| 20–100 | −1.41 K | −2.06 | +0.32 | +0.33 |
+| 100–300 | −0.47 K | −1.10 | +0.30 | +0.33 |
+| 300–600 | −0.47 K | −1.05 | +0.25 | +0.33 |
+| 600–1000 | −0.72 K | −1.13 | +0.18 | +0.24 |
+
+- The main reason is that **the formation water itself cools much less than the old diagnostic**:
+  ~1.1 K after 100 Myr, against 3.6–4.2 K for the annual-mean SST poleward of 55° in the same
+  runs. Late-winter water is pinned at the freezing point in most formation cells (~70%, judging
+  by the sensitivity of 0.33 with G ≈ 0.09; only the area mean, −0.8 °C, is above freezing), and
+  the formation region moves equatorward with the polar front (56° at 13.2 h).
+- The weaker overturning (−2 to −2.6 Sv, ψ ∝ f^(−1/3)), its deeper thermocline (+180–200 m) and the
+  warmer low-latitude box (+2–3.5 K) offset 30–60% of that source cooling.
+- In the same climate the box model's bottom water thus responds to rotation 3–8× less than the
+  old diagnostic. The remaining CO₂ effect also includes the land weathering (land sink +0.2…+0.45
+  Tmol/yr with the history). No sign flip (the review's possibility): the source cooling still
+  outweighs the mixing terms.
 
 ### Closure and runtime
 
@@ -101,7 +126,7 @@ thermocline.
   the freezing point; a real ice-covered source would be denser (stronger, colder sinking).
 - **Calibration**: one constant, ψ_ref = 20 Sv for the Earth-like reference (κ cancels in ψ). The
   deep temperature depends on κ and ψ_ref only through the thermocline `H ∝ κ/ψ_ref`, and on the ocean's
-  mean depth `D` (here ~4.1–4.3 km): a shallower ocean gives warmer bottom water (review: D =
+  mean depth `D` (here 4.3–4.8 km, range 3.9–5.6 km): a shallower ocean gives warmer bottom water (review: D =
   2.5 km → +1.4 K against 3.7 km). Not swept.
 - **Top boundary** of the profile at the surface temperature of the low-latitude box (Munk's own
   upper boundary is the base of the thermocline), so the ~10% weight of `T_L` is a modelling
@@ -109,8 +134,13 @@ thermocline.
 - **Formation temperature** is the area mean of the region's coldest months, not the single
   densest spot (convection is local); this makes the source warmer than −1.8 °C on average even
   with winter sea ice, and the sensitivity 0.3–0.5 rather than ~0.1.
+- The sensitivity `∂T_D/∂T` is for a uniform surface warming; a polar-amplified warming would
+  raise it, so it is a lower bound for the implicit step's prediction (equilibria unaffected).
+- One basin: the area scaling `A^(2/3)` and the single upwelling region ignore basin geometry;
+  each hemisphere's sinking does not depend on the size of its formation region (a region of 1%
+  of the ocean sinks as much as one of 10% at the same density contrast).
 - The bottom water is one number for the whole sea floor (as before); the seafloor depth of young
   crust is not used.
-- Grid: the formation regions are 7–9% of the ocean (a few hundred fine cells per hemisphere); the
-  polar front mapping is #255's stretched three-cell table.
+- Grid: the formation regions are 0.1–12% of the ocean per hemisphere (mean ~8%, a few hundred fine
+  cells); the polar front mapping is #255's stretched three-cell table.
 - History frames of older builds no longer decode (codec version 19, two new floats).

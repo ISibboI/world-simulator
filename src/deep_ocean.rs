@@ -5,8 +5,9 @@
 //!
 //! - **High-latitude surface `H_N`, `H_S`**: where the deep water forms, one per hemisphere,
 //!   always poleward of the Hadley edge ([`Rotation::hadley_edge`]): the ocean poleward of the
-//!   polar front (Earth's 60°, mapped with [`Rotation::actual_latitude`]; without ocean there,
-//!   the ocean within 10° of the hemisphere's most poleward ocean) and the ocean with winter sea
+//!   polar front (Earth's 60°, mapped with [`Rotation::actual_latitude`]; with little or no
+//!   ocean there, also the ocean within 10° of the hemisphere's most poleward ocean, which may
+//!   reach equatorward of the front) and the ocean with winter sea
 //!   ice. Its temperature `T_H` is that of the late-winter mixed layer (each cell's coldest
 //!   month), when the surface water is densest.
 //! - **Low-latitude surface `L`**: the rest of the ocean, the warm water above the thermocline
@@ -102,7 +103,8 @@ pub struct DeepOcean {
     /// Temperature (°C) of the deep box: the bottom water.
     pub temperature: f64,
     /// Its change per kelvin of uniform surface warming: 1 while the formation water is above
-    /// the freezing point, only the profile's share of the low latitudes (~0.1) once it is at it.
+    /// the freezing point, only about the profile's share of the low latitudes (~0.1) once all of
+    /// it is at it, in between while part of the formation region is.
     pub sensitivity: f64,
     /// Sinking (Sv) in the north and the south.
     pub overturning: [f64; 2],
@@ -456,7 +458,7 @@ mod tests {
         assert!(warm.formation[0] > cold.formation[0]);
     }
 
-    /// The deep water mixes the hemispheres by their sinking; a hemisphere without polar ocean
+    /// The densest sinking source fills the abyss; a hemisphere without polar ocean
     /// forms its water at its most poleward ocean.
     #[test]
     fn hemispheres() {
