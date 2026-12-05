@@ -829,6 +829,11 @@ impl Simulation {
                 let mut filled = super::boundaries::neighbour_share(plate, &neighbors);
                 if filled.is_continental_origin() {
                     filled.mark_orogeny(time);
+                } else if filled.is_oceanic() {
+                    // Oceanic donors (filled basins, thin margins) can give an oceanic mixture;
+                    // its lithosphere was deformed in the closure and is as old as that, not as
+                    // the youngest donor's sea floor, which would make it trapped old floor again.
+                    filled.birth = time;
                 }
                 plate.crust[local as usize] = Some(filled);
                 plate.consumed[local as usize] = false;
@@ -859,6 +864,8 @@ impl Simulation {
         let regions = self.trapped_regions();
         let mut statistics = std::mem::take(&mut self.basin_statistics);
         statistics.analyses += 1;
+        statistics.last_regions = regions.len();
+        statistics.last_cells = regions.iter().map(|r| r.cells.len()).sum();
         let fill_of = |crust: &Crust| {
             sediment_bulk_thickness(crust.sediment) + crust.metasediment_thickness()
         };
@@ -985,6 +992,19 @@ impl Simulation {
             statistics.fired_age += region.mean_age;
             statistics.fired_fill += fill;
             let action = if small {
+                if region
+                    .cells
+                    .iter()
+                    .any(|&c| statistics.closed_at.get(c as usize).is_some_and(|&k| k > 0))
+                {
+                    statistics.repeat_closures += 1;
+                }
+                if statistics.closed_at.len() != n {
+                    statistics.closed_at = vec![0; n];
+                }
+                for &c in &region.cells {
+                    statistics.closed_at[c as usize] += 1;
+                }
                 let squeeze = !params.refill;
                 let (crust, sediment, unfilled) = self.close_basin(&region.cells, squeeze);
                 statistics.squeezed += u64::from(squeeze);

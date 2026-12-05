@@ -45,6 +45,7 @@ for sd in sorted(glob.glob(os.path.join(run, 'seed-*'))):
             data = [row for row in r]
         col = lambda k, typ=float: np.array([typ(row[ix[k]]) for row in data])
         sed, bulk, cls, plate, age, ocean = col('sed'), col('bulk'), col('cls', int), col('plate', int), col('age'), col('ocean', int)
+        felsic = col('felsic')
         trench_own = set()
         with open(os.path.join(sd, f'boundaries_{t:05d}.csv')) as f:
             r = csv.reader(f); hb = next(r); ib = {k: i for i, k in enumerate(hb)}
@@ -170,7 +171,10 @@ for sd in sorted(glob.glob(os.path.join(run, 'seed-*'))):
                    young_abyssal_bulk=pct(bulk[sf & (age < 50) & (d_cont >= 5)]),
                    catx=[[list(k), v, catsed[k]] for k, v in catx.items()],
                    sf_bulk_mean=float(bulk[sf].mean()),
-                   trapped=trapped_rec, water=water_rec)
+                   trapped=trapped_rec, water=water_rec,
+                   anc500_mafic=int((sf & (age >= 500) & (felsic <= 0.2)).sum()),
+                   anc300_mafic=int((sf & (age >= 300) & (felsic <= 0.2)).sum()),
+                   anc500_hybrid=int((sf & (age >= 500) & (felsic > 0.2)).sum()))
         rows.append(rec)
         print(seed, t, f"anc {100*rec['anc']/rec['sf']:.2f}% sf, 180 {100*rec['a180']/rec['sf']:.2f}%, sedshare {100*rec['sed_share_anc_basement']:.0f}%", file=sys.stderr)
 

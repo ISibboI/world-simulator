@@ -84,6 +84,8 @@ for arg in sys.argv[1:]:
     m['>=200 % sf'] = ps(lambda r: 100 * r['anc'] / r['sf'])
     m['>=300 % sf'] = ps(lambda r: 100 * (r['age_anc'][1] + r['age_anc'][2]) / r['sf'])
     m['>=500 % sf'] = ps(lambda r: 100 * r['age_anc'][2] / r['sf'])
+    m['>=500 % sf, mafic only (felsic <= 0.2)'] = ps(lambda r: 100 * r['anc500_mafic'] / r['sf'] if 'anc500_mafic' in r else float('nan'))
+    m['>=300 % sf, mafic only'] = ps(lambda r: 100 * r['anc300_mafic'] / r['sf'] if 'anc300_mafic' in r else float('nan'))
     m['oldest sea floor Myr'] = ps(lambda r: r['max_age'])
     m['oldest trapped basin (max cell) Myr'] = ps(lambda r: r['trapped']['max_age'])
     m['oldest trapped basin (max cell, worst snapshot) Myr'] = pmax(lambda r: r['trapped']['max_age'])
