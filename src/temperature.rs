@@ -144,7 +144,7 @@ pub struct TemperatureParams {
     /// Radiative forcing of greenhouse gases relative to today's (pre-industrial) atmosphere, in
     /// W/m²: it lowers the outgoing longwave radiation to `A − F + B T`. 0 is today's
     /// atmosphere, about 3.7 W/m² a doubling of CO₂ (Myhre et al., 1998); see
-    /// [`crate::presets`] for the forcing of a young planet under a faint Sun.
+    /// [`crate::presets`] for the start's CO₂, from which a run sets it (#245).
     pub greenhouse_forcing: f64,
     /// Below this surface temperature (°C), a surface inversion forms: the air that emits to
     /// space stays warmer than the surface.

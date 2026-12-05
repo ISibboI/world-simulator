@@ -73,3 +73,12 @@ Reading:
 - **The other gases** keep their background; #247 is to set their start explicitly.
 - The start is ice-free and hot for ~100 Myr; the land and the climate after ~200 Myr are as on
   main.
+- **What "10 bar" means in the model:** `atmospheric_carbon` converts pCO₂ to moles with the
+  molar mass of air (29 g/mol). In an atmosphere of 10 bar CO₂ the mean molar mass is ~42 g/mol,
+  so the same 1.79 × 10²¹ mol in the air would weigh as ~13–14 bar. This belongs with #243 (the
+  atmosphere's own mass and composition); it changes how "10 bar" reads, not the code here.
+- `--co2` sets the forcing of all gases at the start (as before); with the reduced gases on, its
+  CO₂ is slightly higher than the ratio given (barren: ~1.2× for `--co2 1`).
+  `--set carbon.start_carbon=` gives the CO₂ exactly and wins over `--co2`.
+
+Independent check: [review-results-2.md](review-results-2.md) (nothing blocking; stale docs fixed).

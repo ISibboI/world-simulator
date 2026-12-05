@@ -49,9 +49,9 @@ pub const CO2_FORCING_CURVATURE: f64 = 0.39;
 /// it: Myhre et al. (1998), `5.35 ln r`, below today's CO₂, and with the quadratic term of Byrne
 /// & Goldblatt (2014) above it, where the logarithmic fit underestimates the forcing (by a
 /// quarter at 10 000 ppmv). Their fit reaches 10 000 ppmv (r ≈ 36); beyond, e.g. the ~0.5 bar
-/// that the default forcing of the start (+61.8 W/m²) needs, it is an extrapolation: radiative–
-/// convective models with pressure broadening reach that forcing with ~0.1–0.3 bar, so the CO₂
-/// of thick atmospheres is indicative. Smooth at `r = 1`.
+/// that a forcing of +61.8 W/m² needs, or the 10 bar of the start, it is an extrapolation:
+/// radiative–convective models with pressure broadening reach +61.8 W/m² with ~0.1–0.3 bar, so
+/// the CO₂ of thick atmospheres is indicative. Smooth at `r = 1`.
 ///
 /// Bounded below by [`ZERO_CO2_FORCING`], which `5.35 ln r` reaches at ~1 ppm: below, the
 /// forcing stays at that of an atmosphere without CO₂ (also for `r = 0`).
@@ -211,8 +211,11 @@ pub const EARLY_OCEAN_FACTOR: f64 = 1.5;
 /// oceans rained out, when the planet has cooled enough for plates and oceans.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Start {
-    /// CO₂ relative to the pre-industrial 280 ppm (`--co2`), if given; otherwise the greenhouse
-    /// forcing offsets the faint Sun (see [`Start::greenhouse_forcing`]).
+    /// CO₂ relative to the pre-industrial 280 ppm (`--co2`), if given; otherwise the start's
+    /// CO₂ follows from [`START_CARBON`]. Its forcing is taken as that of all gases at the
+    /// start: with the reduced gases (#202) on, the CO₂ makes up what they do not give, so the
+    /// start's CO₂ differs from it slightly (`--set carbon.start_carbon=` gives the CO₂
+    /// exactly and wins over it).
     pub co2: Option<f64>,
 }
 
@@ -373,7 +376,7 @@ mod tests {
     }
 
     /// The CO₂ forcing is Myhre's below today's CO₂, larger above, smooth at today's CO₂, and
-    /// its inverse undoes it; the start needs ~0.5 bar.
+    /// its inverse undoes it; offsetting the faint Sun of the start needs ~0.5 bar.
     #[test]
     fn co2_forcing_and_its_inverse() {
         assert_eq!(co2_forcing(1.0), 0.0);

@@ -1257,7 +1257,7 @@ mod tests {
     const AREA: f64 = 5.1e14;
     const OCEAN: f64 = 1.37e21;
 
-    /// Carbon added to the start (#208) is all in the exogenic inventory: the new CO₂ holds it,
+    /// The start's carbon (#245) is all in the exogenic inventory: the new CO₂ holds it,
     /// the budget starts from it, and the forcing is the new CO₂'s.
     #[test]
     fn start_carbon_raises_the_co2_and_the_inventory() {
