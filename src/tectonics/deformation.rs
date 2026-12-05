@@ -150,6 +150,7 @@ mod tests {
             thickness,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,

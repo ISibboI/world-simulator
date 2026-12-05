@@ -11,7 +11,7 @@ use crate::tectonics::{self, BoundaryClass, SeismicSource, VolcanicSource};
 /// Per-cell attributes of a surface state, sent with every update next to the vertices.
 ///
 /// Everything is stored as 32-bit values, so that an array of them can be sent as one byte
-/// buffer (to the page on the web) and read back without parsing: 168 bytes per cell, 6.9 MB
+/// buffer (to the page on the web) and read back without parsing: 172 bytes per cell, 6.9 MB
 /// per update at the default 6 subdivisions (41k cells).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -118,6 +118,10 @@ pub struct CellInfo {
     /// [`SeismicSource`], 0 for none), of [`CellInfo::magma_supply`] (bits 4 to 7, a
     /// [`VolcanicSource`]) and of [`CellInfo::eruptions`] (bits 8 to 11).
     pub activity: u32,
+    /// Age in Myr of the cell's oceanic crust (see [`crate::tectonics::Crust::sea_floor_age`],
+    /// #248), or NaN if its crust has none. Unlike [`CellInfo::age`], the thermal age of the
+    /// lithosphere, mixtures with continental crust keep the age of their oceanic part.
+    pub sea_floor_age: f32,
 }
 
 /// What water a cell holds (see [`CellInfo::water_body`]).
@@ -685,6 +689,7 @@ pub fn cell_infos(planet: &Planet) -> Vec<CellInfo> {
                     activity.volcanic_source[index],
                     activity.eruption_source[index],
                 ),
+                sea_floor_age: crust.sea_floor_age(time).map_or(f32::NAN, |age| age as f32),
             }
         })
         .collect()
@@ -745,7 +750,7 @@ pub const ROW_LABELS: [&str; 25] = [
     "Plate",
     "Boundary",
     "Crust",
-    "Lithosphere age",
+    "Age",
     "Sediment",
     "Orogeny",
     "Strength",
@@ -826,15 +831,27 @@ pub fn format_rows(
             info.crust_type().label(),
             info.crust_thickness / 1000.0
         )),
-        known(info.age, |age| {
-            if age >= OLD_LITHOSPHERE {
-                format!("old (≥ {OLD_LITHOSPHERE:.0} Myr)")
-            } else if info.is_oceanic() {
-                format!("{age:.0} Myr (ocean floor)")
+        // Oceanic crust: the age of the sea floor (#248); else the lithosphere's thermal age.
+        if info.is_oceanic() && info.sea_floor_age.is_finite() {
+            // The lithosphere's thermal age too where mixing made them differ clearly.
+            if (info.age - info.sea_floor_age).abs() > 10.0 && info.age.is_finite() {
+                Some(format!(
+                    "{:.0} Myr (ocean floor; lithosphere {:.0})",
+                    info.sea_floor_age,
+                    info.age.min(OLD_LITHOSPHERE)
+                ))
             } else {
-                format!("{age:.0} Myr")
+                Some(format!("{:.0} Myr (ocean floor)", info.sea_floor_age))
             }
-        }),
+        } else {
+            known(info.age, |age| {
+                if age >= OLD_LITHOSPHERE {
+                    format!("old (≥ {OLD_LITHOSPHERE:.0} Myr)")
+                } else {
+                    format!("{age:.0} Myr")
+                }
+            })
+        },
         known(info.sediment, |rock| {
             format!(
                 "{} ({} as rock)",
@@ -1344,6 +1361,7 @@ mod tests {
                 Some(VolcanicSource::Arc),
                 Some(VolcanicSource::Arc),
             ),
+            sea_floor_age: f32::NAN,
         }
     }
 
@@ -1403,7 +1421,7 @@ mod tests {
             "trench, overriding plate; deforming band"
         );
         assert_eq!(row(&rows, "Crust").unwrap(), "continental, 35.2 km");
-        assert_eq!(row(&rows, "Lithosphere age").unwrap(), "old (≥ 1000 Myr)");
+        assert_eq!(row(&rows, "Age").unwrap(), "old (≥ 1000 Myr)");
         assert_eq!(row(&rows, "Sediment").unwrap(), "774 m (512 m as rock)");
         // The activity of the test cell (#110): 2·10¹⁴ N·m yr⁻¹ km⁻² releases 2·10²⁰ N·m per
         // century in 10⁴ km², one Mw 7.5 earthquake.
@@ -1466,6 +1484,7 @@ mod tests {
             elevation: -4321.0,
             crust_thickness: 7000.0,
             age: 42.4,
+            sea_floor_age: 42.4,
             orogenic: 0.0,
             since_orogeny: f32::NAN,
             strength_thermal: 0.6,
@@ -1598,9 +1617,15 @@ mod tests {
         assert_eq!(row(&rows, "Elevation").unwrap(), "-4321 m");
         assert_eq!(row(&rows, "Surface").unwrap(), "ocean, sea ice");
         assert_eq!(row(&rows, "Crust").unwrap(), "oceanic, 7.0 km");
+        assert_eq!(row(&rows, "Age").unwrap(), "42 Myr (ocean floor)");
+        let hybrid = CellInfo {
+            age: 310.0,
+            sea_floor_age: 80.0,
+            ..ocean()
+        };
         assert_eq!(
-            row(&rows, "Lithosphere age").unwrap(),
-            "42 Myr (ocean floor)"
+            row(&format_rows(&hybrid, None, 0.0, 0.0), "Age").unwrap(),
+            "80 Myr (ocean floor; lithosphere 310)"
         );
         let transitional = CellInfo {
             flags: 0,
@@ -1612,7 +1637,7 @@ mod tests {
             row(&transitional, "Crust").unwrap(),
             "arc or plateau, 14.0 km"
         );
-        assert_eq!(row(&transitional, "Lithosphere age").unwrap(), "42 Myr");
+        assert_eq!(row(&transitional, "Age").unwrap(), "42 Myr");
         assert_eq!(row(&rows, "Orogeny"), None);
         assert_eq!(row(&rows, "Temperature"), None);
         assert_eq!(row(&rows, "Climate"), None);
@@ -1710,7 +1735,7 @@ mod tests {
     #[test]
     fn cell_info_is_whole_words() {
         // The web version sends it as u32 words.
-        assert_eq!(std::mem::size_of::<CellInfo>(), 168);
+        assert_eq!(std::mem::size_of::<CellInfo>(), 172);
         assert_eq!(std::mem::align_of::<CellInfo>(), 4);
     }
 
@@ -1721,7 +1746,7 @@ mod tests {
             ..info()
         };
         let rows = format_rows(&info, None, 0.0, 0.0);
-        assert_eq!(row(&rows, "Lithosphere age").unwrap(), "old (≥ 1000 Myr)");
+        assert_eq!(row(&rows, "Age").unwrap(), "old (≥ 1000 Myr)");
     }
 
     #[test]

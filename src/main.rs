@@ -1044,8 +1044,8 @@ fn snapshot(
         .collect();
     info!(
         "    ocean area by age (% per 20 Myr): {} | ≥ 200 Myr {:.1}% ({:.0}% at continents) | \
-         sea floor: mean age {:.1} Myr, ≥ 200 Myr {:.2}%, filled ≥ 200 Myr {:.2}% of the surface | \
-         plates > 1%: {}, \
+         sea floor: mean age {:.1} Myr, ≥ 200 Myr {:.2}%, filled ≥ 200 Myr {:.2}% of the surface, \
+         oceanic without ridge crust {:.2}% | plates > 1%: {}, \
          boundary ratio {:.2} | old passive margins {:.0} km, {:.3} initiations/Myr, \
          induced {:.3}/Myr",
         histogram.join(" "),
@@ -1054,6 +1054,7 @@ fn snapshot(
         statistics.sea_floor_mean_age,
         100.0 * statistics.ancient_sea_floor_fraction,
         100.0 * statistics.ancient_filled_fraction,
+        100.0 * statistics.oceanic_without_floor,
         statistics.plates_above_one_percent,
         statistics.boundary_ratio,
         statistics.old_margin_length,
@@ -2387,7 +2388,7 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
         file,
         "cell,lat,elev,sed,bulk,thick,dens,felsic,meta,cls,plate,age,dup,coast,precip,discharge,\
              lon,t_annual,t_jan,t_jul,evap,p_jan,p_jul,orogeny,dyn,orogenic,rifted,strength_age,strength,ocean,strain,dil,u_east,u_north,lake,lake_evap,lake_air,sample,drain,ice,\
-             regolith,bare,production,bed_erosion,carbonate,carb_dep"
+             regolith,bare,production,bed_erosion,carbonate,carb_dep,floor_age"
     )?;
     for cell in 0..cell_count {
         let crust = simulation.surface_crust(cell);
@@ -2414,7 +2415,7 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
             file,
             "{cell},{:.3},{e:.1},{:.1},{:.1},{:.1},{:.1},{:.3},{:.1},{class},{},{:.1},{},{},{:.4},{:.4e},\
              {:.3},{:.2},{:.2},{:.2},{:.4},{:.4},{:.4},{},{:.1},{:.3},{:.3},{:.1},{:.3},{},{:.3e},{:.3e},\
-             {:.3},{:.3},{:.1},{:.4},{:.4},{},{:.1},{:.3},{:.3},{:.3},{:.3e},{:.3e},{:.4},{:.3}",
+             {:.3},{:.3},{:.1},{:.4},{:.4},{},{:.1},{:.3},{:.3},{:.3},{:.3e},{:.3e},{:.4},{:.3},{}",
             math::asin(mesh.vertex(cell).z).to_degrees(),
             crust.sediment,
             isostasy::sediment_bulk_thickness(crust.sediment),
@@ -2477,6 +2478,9 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
             regolith.bedrock_erosion[cell as usize],
             crust.cohort.carbonate,
             planet.carbonate().deposit[cell as usize],
+            crust
+                .sea_floor_age(simulation.time())
+                .map_or(String::new(), |age| format!("{age:.1}")),
         )?;
     }
     file.flush()?;

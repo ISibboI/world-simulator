@@ -388,6 +388,7 @@ mod tests {
             thickness: OCEANIC_THICKNESS,
             density: crate::isostasy::OCEANIC_DENSITY,
             birth: -age,
+            floor_birth: -age,
             sediment: 0.0,
             felsic: 0.0,
             metasediment: 0.0,
