@@ -1,6 +1,8 @@
 # #208 phase 2: results
 
-Plan: [plan.md](plan.md), review: [review-plan.md](review-plan.md). Code: `src/rotation.rs`
+Plan: [plan.md](plan.md), review: [review-plan.md](review-plan.md); independent evaluation
+of these results: [review-results.md](review-results.md) (ready for PR; its text fixes are
+applied below). Code: `src/rotation.rs`
 (day length, scalings), `temperature.rs`, `climate.rs`, `ocean.rs`, `presets.rs` (the start
 follows the history), viewer "Day" row.
 
@@ -85,7 +87,7 @@ seafloor weathering (activation energy 92 kJ/mol): a carbon-cycle feedback of th
 - **Precipitation** (zonal profiles, 100–300 Myr): the ITCZ band is wetter (1.8 → 2.8 m/yr at
   5°S–5°N, partly the warmer, higher-CO₂ climate); the subtropical dry belt (P − E minimum)
   moves from 20–25° to 15–20°; the storm-track maximum from 45–50° to 40–45°; the polar caps
-  are drier (poleward of 70°: 0.45 → 0.31 m/yr) under colder air. The share of dry land
+  are drier (70–75°: 0.45 → 0.31 m/yr; mean poleward of 70° ~0.30 → 0.19) under colder air. The share of dry land
   (< 0.25 m/yr) moves equatorward with the dry belt: at 25–35° it falls from ~40% to 5–25%,
   poleward of 75° it rises. Land precipitation +0.1…+0.25 m/yr; arid land share and Köppen B
   share are within the seed noise. The ITCZ's seasonal swing narrows by 4–8°.
@@ -108,5 +110,19 @@ widens the cells and strengthens the eddies, ×1.18), gyres 13–20 Sv.
 - The diffusivity's dependence on surface pressure (Vladilo et al. 2015: D ∝ p, relevant for
   the 7–10 bar start) is not included; it is a separate question (suggested follow-up).
 - The sea salt of the cloud correction (#204) keeps Earth's wind latitudes.
+- The EBM's band diffusion is the whole meridional transport, the tropical Hadley transport
+  included, so the Ω^(−4/5) of the eddies also weakens the Hadley part. GCMs show a weaker,
+  narrower Hadley transport at faster rotation too, but its scaling is not separately derived.
+- The collapse of the ocean transport at 20° (1.0 → 0.15 PW) overstates the change: with the
+  subduction latitude at 22°, the subduction band becomes the band next to the 19.5°
+  interface, so the temperature difference across it is near zero by construction; the
+  ocean transport's peak moves to ~13° (independent evaluation).
+- pCO₂ ×1.6–1.9 and the +2–4 K global warming come through the carbon cycle's bottom water,
+  defined as the annual-mean SST poleward of a fixed 55° (with fixed CO₂: 17.3 → 12.1 °C, the
+  seafloor sink ×0.69). In the branch the bottom water nears its −1.8 °C floor after 300 Myr
+  (1.2 °C mean), so this feedback saturates on a colder planet; it depends on that diagnostic.
+- Not scaled: `thermal_wind_equator` (thermally driven winds are off by default), the sea-salt
+  and cloud-albedo latitude patterns.
+- The hash check is 1 seed × 10 Myr; the unit tests cover the identity of the factors.
 - Grid: the 18 band interfaces (6–7° apart) resolve the narrower Hadley cell only coarsely;
   the near-zero ocean transport at 20° is partly that.
