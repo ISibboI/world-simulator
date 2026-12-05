@@ -171,3 +171,45 @@ Independent check (2026-12-05) of "The cover's carbon as start CO₂" in `result
 
 Verdict: the numbers, the conservation claim and the code hold; the side-effect claim holds in
 substance (seeding at the start's CO₂ adds ~6 × 10²⁰ mol to the crust). Fix items 1–4 in the text.
+
+## Check of the unaltered start
+
+Independent check (2026-12-05) of results.md § "Unaltered start sea floor (option 3)": code `1bff392`,
+runs `~/tasks/issue-208/runs6/barren` (8 seeds), runs5 and #238 (`~/tasks/issue-232/runs/barren`),
+`analysis6-barren.txt`, `analysis6-vs5.txt`, and the start lines of every log.
+
+**Code: consistent.**
+- `reference_seafloor_uptake()` is called in `Planet::new` before `add_start_carbon`, so it uses
+  the forcing's CO₂ ratio (0.54 bar), not the raised one; the reference deep temperature (2 °C)
+  makes the Arrhenius factor 1. Logged uptake 0.0727 mol/kg in all 8 seeds.
+- No seeding when unaltered: `altered_initialized` starts `true`, so `alter_sea_floor` skips
+  `initialize_altered_carbon`; none of the 8 new logs has the "holds the carbon of its
+  alteration" line. `altered_carbon_for` shares the loop with the placing path and touches neither
+  the samples nor `altered.initial` (unit test asserts equality and a zero inventory).
+- Ledger: `altered.initial` stays 0; the carbon goes through `add_start_carbon` into the exogenic
+  initial with the cover's. Epoch 0 only (`apply_start`, is_rain_out); `--present-day-start` and
+  epoch ≥ 0.5 keep `false` (tested). Bit-identity at epoch 4 not re-checked (no runs allowed).
+
+**Numbers: confirmed** against the logs and analyses: pCO₂ 3.138–3.250 bar, forcing +83.79 to
++84.24 W/m²; cover 3.16–3.47 × 10²⁰ (mean 3.30), sea floor 4.045 × 10²⁰ (identical in all seeds),
+total ≈ 9.25 × 10²⁰; drawdown 3.17/3.0/2.68/2.10/1.22/0.77/0.66 bar; e-folding of the excess over
+0.6 bar ≈ 35–37 Myr (from 0, 20 and 50 Myr); sinks 23.1 vs sources 9.6 at 20 Myr; the long-term
+table (pCO₂ 1.47/0.551, T 22.3/18.6, coldest step 15.8–18.1, sinks 1.94/9.05, reservoirs
+151/691/1180, runs5 column) matches. Closure max 3.7e-14 (seed 3), 1.2–3.7e-14 over seeds:
+the books close.
+
+**14% total-carbon claim: the number holds, its explanation does not.** 9.25/8.1 = 1.14. But
+#238's first-step uptake was **0.051 mol/kg** (8-seed mean of 0.0599, 0.0701, 0.0442, 0.0441,
+0.0441, 0.0442, 0.0511, 0.0532; altered carbon mean 2.88 × 10²⁰), not 0.065. The sea-floor
+carbon per unit uptake is the same in both (~56 × 10²⁰ mol per mol/kg; 55.6 new), so the whole
++1.1 × 10²⁰ comes from the uptake: 0.073 vs 0.051 (+42%), i.e. #238's first-step bottom water was
+warmer than the 2 °C reference (in four seeds by enough to give 0.044). Fix the sentence to "0.073
+vs 0.051 mol/kg"; the remark that the reference bottom water overestimates relative to the
+model's actual first step is then the honest caveat (the estimate exceeds every #238 seed, the
+largest by 3%).
+
+**Minor.**
+- Start global mean: snapshot 29.3 °C (29.2–29.4); the text's 29.2 is fine if from the step log,
+  otherwise 29.3.
+- "altered min 253–364 × 10¹⁸" in the analysis's closure block is the minimum after the start
+  (the altered reservoir is 0 at t = 0); does not contradict "altered crust 0".

@@ -315,14 +315,15 @@ state hashes identical to main (checked locally, 2 Myr, modern and barren).
 **Total carbon.** Start exogenic carbon 9.2 × 10²⁰ mol (8 seeds: 1.9 from the forcing + 3.2–3.5
 cover + 4.0 sea floor), all of it CO₂; altered crust 0; sediment 0. #238's surface carbon was 8.1 ×
 10²⁰ (1.9 + 2.9 altered + 3.3 cover), so this start holds ~14% more: the altered-crust carbon is
-estimated with the reference bottom water (0.073 vs the 0.065 mol/kg that #238's first step
-had, 8-seed means) on the bare planet's sea floor. The exact #238 value is not available inside
+estimated with the reference bottom water (2 °C): 0.073 mol/kg against the 0.051 mol/kg that
+#238's first step had (8-seed mean; carbon per unit uptake is the same in both), so the
+reference bottom water gives more than the model's own first step. The exact #238 value is not available inside
 a run; the estimate is documented and deterministic.
 
 ### Start and drawdown (barren, 8 seeds × 1000 Myr, `~/tasks/issue-208/runs6/barren`)
 
-- **Start: pCO₂ 3.14–3.25 bar, forcing +83.8 to +84.2 W/m²**, global mean **29.2 °C** (equator 38,
-  poles 8 °C), no ice. Warmest step of any seed 29.4 °C.
+- **Start: pCO₂ 3.14–3.25 bar, forcing +83.8 to +84.2 W/m²**, global mean **29.3 °C** (equator 38,
+  poles 8 °C; 29.2–29.4 °C over the seeds), no ice.
 - **Forcing validity: extrapolated, not clamped.** `co2_forcing` is Myhre's `5.35 ln r` plus Byrne
   & Goldblatt's (2014) `0.39 ln² r`, fitted up to 10 000 ppmv (r ≈ 36); the start has r ≈ 11 300,
   ~300× beyond the fit, so the +84 W/m² is indicative only; how full radiative transfer with
