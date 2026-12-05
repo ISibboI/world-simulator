@@ -171,9 +171,8 @@ def analyse(rundir):
         if m.sum() == 0:
             continue
         v = s[m]
-        hist = [np.mean(v == 0)] + [np.mean((v > lo) & (v <= hi)) if lo > 0 else
-                                     np.mean((v > 0) & (v <= hi))
-                                     for lo, hi in zip(BINS[1:-1], BINS[2:])]
+        hist = [np.mean(v == 0)] + [np.mean((v > lo) & (v <= hi))
+                                     for lo, hi in zip(BINS[:-1], BINS[1:])]
         nz = v[v > 0]
         med = np.median(nz) if nz.size else 0
         p90 = np.percentile(nz, 90) if nz.size else 0
