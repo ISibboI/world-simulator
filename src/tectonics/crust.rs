@@ -58,6 +58,16 @@ pub struct Crust {
     /// lithosphere older than the simulation). Its age is the time since then (see
     /// [`Crust::age`]); continental lithosphere is old and fully cooled.
     pub birth: f64,
+    /// Simulated time in Myr at which the sample's oceanic crust formed at a ridge, or
+    /// [`NO_SEA_FLOOR`] for crust without any (continental crust): the age that sea-floor age
+    /// maps show (see [`Crust::sea_floor_age`], #248). Unlike [`Crust::birth`], which is the
+    /// thermal state of the lithosphere (old and fully cooled for continents, reset by
+    /// stretching and heat-weighted where samples mix), it is the formation age of the crust
+    /// itself: where samples are mixed, it is the mean of the contributors' times weighted by
+    /// the mafic mass they give (felsic crust formed at no ridge, so a mixture with continental
+    /// crust keeps the age of its oceanic part); crust added on top (arcs, plateaus, stacked
+    /// and metamorphosed crust) leaves it unchanged. Nothing in the dynamics reads it.
+    pub floor_birth: f64,
     /// Sediment on top of the bedrock as a rock-equivalent thickness in metres (mass /
     /// [`SEDIMENT_ROCK_DENSITY`]); its actual thickness depends on compaction (see
     /// [`isostasy::sediment_bulk_thickness`]).
@@ -252,10 +262,53 @@ pub const NO_OROGENY: f64 = f64::NEG_INFINITY;
 /// [`Crust::reheated`] of lithosphere that no plume has heated in the simulation.
 pub const NO_REHEATING: f64 = f64::NEG_INFINITY;
 
+/// [`Crust::floor_birth`] of crust without oceanic crust formed at a ridge.
+pub const NO_SEA_FLOOR: f64 = f64::NEG_INFINITY;
+
+/// Accumulates the formation times of the oceanic crust of samples mixed together (see
+/// [`Crust::floor_birth`]): their mean weighted by the mafic mass each gives.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct FloorMix {
+    /// Mafic mass (kg/m²) of the contributions with oceanic crust.
+    weight: f64,
+    /// Their formation times times their mafic mass.
+    sum: f64,
+}
+
+impl FloorMix {
+    /// Adds `thickness` m of the crystalline crust of `crust`.
+    pub(super) fn add(&mut self, crust: &Crust, thickness: f64) {
+        if crust.floor_birth.is_finite() {
+            let mafic = thickness * crust.density * (1.0 - crust.felsic).max(0.0);
+            self.weight += mafic;
+            self.sum += mafic * crust.floor_birth;
+        }
+    }
+
+    /// The formation time of the mixture's oceanic crust, or [`NO_SEA_FLOOR`] if no
+    /// contribution had any.
+    pub(super) fn birth(&self) -> f64 {
+        if self.weight > 0.0 {
+            self.sum / self.weight
+        } else {
+            NO_SEA_FLOOR
+        }
+    }
+}
+
 impl Crust {
     /// Age of the lithosphere in Myr at the simulated time `time` (Myr).
     pub fn age(&self, time: f64) -> f64 {
         time - self.birth
+    }
+
+    /// Age in Myr of the sample's oceanic crust at the simulated time `time` (see
+    /// [`Crust::floor_birth`]), or `None` if it has none. This is the age of a sea floor, for
+    /// statistics and maps; the lithosphere's thermal state follows [`Crust::age`].
+    pub fn sea_floor_age(&self, time: f64) -> Option<f64> {
+        self.floor_birth
+            .is_finite()
+            .then(|| time - self.floor_birth)
     }
 
     /// Thermal age in Myr that sets the strength of the lithosphere at the simulated time
@@ -707,6 +760,7 @@ pub(super) fn new_oceanic_crust(time: f64) -> Crust {
         thickness: OCEANIC_THICKNESS,
         density: OCEANIC_DENSITY,
         birth: time,
+        floor_birth: time,
         sediment: 0.0,
         felsic: 0.0,
         metasediment: 0.0,
@@ -768,6 +822,7 @@ mod tests {
             thickness: 35_000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: -1000.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -833,6 +888,7 @@ mod tests {
             thickness: 9000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: -1000.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -863,6 +919,7 @@ mod tests {
             thickness: 35_000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: -1000.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -893,6 +950,7 @@ mod tests {
             thickness: 11_000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: -1000.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,

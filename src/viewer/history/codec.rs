@@ -2,8 +2,8 @@
 //! encoding of a frame as a keyframe or as the difference to the previous one, compressed with
 //! lz4 ([`encode`], [`decode`]).
 //!
-//! Each attribute of [`CellInfo`] becomes a channel of 1 or 2 bytes per cell (63 bytes per cell
-//! instead of 168, see [`CHANNELS`]). A 2-byte channel is stored as two planes, the low bytes of
+//! Each attribute of [`CellInfo`] becomes a channel of 1 or 2 bytes per cell (65 bytes per cell
+//! instead of 172, see [`CHANNELS`]). A 2-byte channel is stored as two planes, the low bytes of
 //! all cells and then the high bytes, so that the high bytes, which rarely change, form long runs.
 //! A delta frame is the byte-wise difference (wrapping) of its planes to those of the previous
 //! frame: zero where nothing changed. lz4 then compresses the runs.
@@ -52,7 +52,7 @@ impl Code {
 }
 
 /// The channels in the order of the planes: the attributes of [`CellInfo`] in its order.
-const CHANNELS: [Code; 42] = [
+const CHANNELS: [Code; 43] = [
     // Elevation: 1 m, ±32 km.
     Code::Signed(1.0),
     // Crust thickness: 10 m, up to 655 km.
@@ -140,6 +140,8 @@ const CHANNELS: [Code; 42] = [
     },
     // The dominant sources of the three (12 bits).
     Code::Integer16,
+    // Sea-floor age: 0.25 Myr, as the lithosphere age.
+    Code::Unsigned(0.25),
 ];
 
 /// The channels of the integer attributes: plate, flags, drainage and climate class.
@@ -217,6 +219,7 @@ fn attributes(cell: &CellInfo) -> [f32; CHANNELS.len()] {
         cell.magma_supply,
         cell.eruptions,
         0.0,
+        cell.sea_floor_age,
     ]
 }
 
@@ -438,6 +441,7 @@ impl Planes {
                     magma_supply: value(39),
                     eruptions: value(40),
                     activity: u32::from(values[ACTIVITY]),
+                    sea_floor_age: value(42),
                 }
             })
             .collect()
@@ -462,7 +466,7 @@ pub struct State {
 }
 
 /// Version of the format, the first byte of every frame.
-const VERSION: u8 = 16;
+const VERSION: u8 = 17;
 /// Bytes per plate: its rotation (angular velocity), id and orientation.
 pub const PLATE_BYTES: usize = 32;
 /// Bytes before the compressed part: version, kind, time, cells, plates and the global state
@@ -698,6 +702,11 @@ mod tests {
                 10f32.powf(-5.0 + (x * 0.05).sin().abs() * 5.0)
             },
             activity: (index * 11 % 4096) as u32,
+            sea_floor_age: if index.is_multiple_of(3) {
+                f32::NAN
+            } else {
+                x * 0.37 % 600.0
+            },
         }
     }
 
@@ -718,6 +727,7 @@ mod tests {
             (original.elevation, decoded.elevation, 1.0),
             (original.crust_thickness, decoded.crust_thickness, 5.0),
             (original.age, decoded.age, 0.125),
+            (original.sea_floor_age, decoded.sea_floor_age, 0.125),
             (original.sediment, decoded.sediment, 0.5),
             (original.orogenic, decoded.orogenic, 0.5 / 254.0),
             (original.rifted, decoded.rifted, 0.5 / 254.0),
@@ -858,7 +868,7 @@ mod tests {
         for (original, decoded) in original.iter().zip(&decoded) {
             assert_close(original, decoded);
         }
-        assert_eq!(BYTES_PER_CELL, 63);
+        assert_eq!(BYTES_PER_CELL, 65);
     }
 
     #[test]

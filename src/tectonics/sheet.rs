@@ -412,6 +412,7 @@ struct Mixture {
     reheated: f64,
     heat: f64,
     oldest: f64,
+    floor: FloorMix,
 }
 
 impl Mixture {
@@ -448,6 +449,7 @@ impl Mixture {
         self.reheated = self.reheated.max(crust.reheated);
         self.heat += mass.max(1e-9 * share) * thermal_fraction(crust.age(time));
         self.oldest = self.oldest.min(crust.birth);
+        self.floor.add(crust, thickness);
     }
 
     fn crust(&self, time: f64) -> Crust {
@@ -467,6 +469,7 @@ impl Mixture {
                 crate::isostasy::OCEANIC_DENSITY
             },
             birth,
+            floor_birth: self.floor.birth(),
             sediment: self.sediment,
             felsic: (self.felsic / mass).clamp(0.0, 1.0),
             metasediment: (self.metasediment / mass).clamp(0.0, 1.0),
@@ -1971,6 +1974,39 @@ impl Simulation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Crustal flow mixing continental crust into a sample of sea floor (#248): the thermal
+    /// state of the lithosphere mixes (older), but the sea floor keeps the formation age of its
+    /// oceanic crust instead of inheriting the continent's nominal one; two sea floors give
+    /// their mafic-mass-weighted mean.
+    #[test]
+    fn mixtures_keep_the_age_of_their_oceanic_crust() {
+        let time = 500.0;
+        let ocean = new_oceanic_crust(time - 80.0);
+        let continent = Crust {
+            thickness: 35_000.0,
+            density: crate::isostasy::CONTINENTAL_DENSITY,
+            felsic: 1.0,
+            birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
+            ..new_oceanic_crust(0.0)
+        };
+        let mut mixture = Mixture::new();
+        mixture.add(&ocean, 1.0, time);
+        mixture.add(&continent, 0.05, time);
+        let mixed = mixture.crust(time);
+        assert!(mixed.felsic > 0.2 && mixed.age(time) > 100.0);
+        assert!((mixed.sea_floor_age(time).unwrap() - 80.0).abs() < 1e-9);
+        // Continental crust alone has no sea floor.
+        let mut mixture = Mixture::new();
+        mixture.add(&continent, 1.0, time);
+        assert_eq!(mixture.crust(time).sea_floor_age(time), None);
+        // Two sea floors: the mean by mafic mass (here equal masses).
+        let mut mixture = Mixture::new();
+        mixture.add(&ocean, 0.5, time);
+        mixture.add(&new_oceanic_crust(time - 20.0), 0.5, time);
+        assert!((mixture.crust(time).sea_floor_age(time).unwrap() - 50.0).abs() < 1e-9);
+    }
 
     #[test]
     fn deforming_plates_stay_consistent() {

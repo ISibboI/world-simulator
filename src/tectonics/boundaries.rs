@@ -1582,6 +1582,7 @@ fn stretch_rift_marking(
     let (mut orogeny, mut orogenic, mut rifted) = (NO_OROGENY, 0.0, 0.0);
     // A plume's heating is kept as a reset of the strength age (the latest of the donors'); it
     // does not enter the heat budget of the stretching, which follows `birth`.
+    let mut floor = FloorMix::default();
     let mut reheated = NO_REHEATING;
     for (&(donor, _), &share) in donors.iter().zip(&shares) {
         let crust = plate.crust[donor as usize]
@@ -1597,6 +1598,7 @@ fn stretch_rift_marking(
             crust.birth = time - age;
         }
         let given = crust.thickness * share;
+        floor.add(crust, given);
         thickness += given;
         mass += given * crust.density;
         felsic += given * crust.density * crust.felsic;
@@ -1622,6 +1624,7 @@ fn stretch_rift_marking(
         thickness,
         density: mass / thickness.max(1e-9),
         birth,
+        floor_birth: floor.birth(),
         sediment,
         felsic: felsic / mass.max(1e-9),
         metasediment: metasediment / mass.max(1e-9),
@@ -1689,7 +1692,8 @@ fn heal_gap(
     }
     // Each of the k neighbours gives 1/(k + 1) of its crust and sediment. The lithosphere is as
     // young as the youngest neighbour's (an average with old continental lithosphere would make
-    // oceanic crust ancient).
+    // oceanic crust ancient); the oceanic crust has the mean formation age of the oceanic crust
+    // given (see `FloorMix`).
     let share = 1.0 / (neighbors.len() + 1) as f64;
     let (mut thickness, mut mass, mut sediment, mut felsic) = (0.0, 0.0, 0.0, 0.0);
     let (mut metasediment, mut cohort) = (0.0, [0.0; 2]);
@@ -1697,6 +1701,7 @@ fn heal_gap(
     let mut carbon = CrustCarbon::NONE;
     let mut birth = f64::NEG_INFINITY;
     let (mut orogeny, mut orogenic, mut rifted) = (NO_OROGENY, 0.0, 0.0);
+    let mut floor = FloorMix::default();
     let mut reheated = NO_REHEATING;
     for &neighbor in &neighbors {
         let crust = plate.crust[neighbor as usize]
@@ -1707,6 +1712,7 @@ fn heal_gap(
         orogenic += crust.thickness * share * crust.density * crust.orogenic;
         rifted += crust.thickness * share * crust.density * crust.rifted;
         let given = crust.thickness * share;
+        floor.add(crust, given);
         thickness += given;
         mass += given * crust.density;
         felsic += given * crust.density * crust.felsic;
@@ -1726,6 +1732,7 @@ fn heal_gap(
         thickness,
         density: mass / thickness.max(1e-9),
         birth,
+        floor_birth: floor.birth(),
         sediment,
         felsic: felsic / mass.max(1e-9),
         metasediment: metasediment / mass.max(1e-9),
@@ -1858,6 +1865,7 @@ mod tests {
                             thickness: 18_000.0,
                             density: crate::isostasy::ARC_DENSITY,
                             birth: -50.0,
+                            floor_birth: -50.0,
                             sediment: 0.0,
                             felsic: 1.0,
                             metasediment: 0.0,
@@ -1874,6 +1882,7 @@ mod tests {
                             thickness: 35_000.0,
                             density: crate::isostasy::CONTINENTAL_DENSITY,
                             birth: -1000.0,
+                            floor_birth: -1000.0,
                             sediment: 0.0,
                             felsic: 1.0,
                             metasediment: 0.0,
@@ -1929,6 +1938,7 @@ mod tests {
             thickness: 35_000.0,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: -1000.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -2065,6 +2075,7 @@ mod tests {
                 thickness: 11_000.0,
                 density: crate::isostasy::CONTINENTAL_DENSITY,
                 birth: -1000.0,
+                floor_birth: -1000.0,
                 sediment: 8000.0,
                 felsic: 1.0,
                 metasediment: 0.0,
@@ -2104,6 +2115,7 @@ mod tests {
             thickness: 13_000.0,
             density: crate::isostasy::ARC_DENSITY,
             birth: -50.0,
+            floor_birth: -50.0,
             sediment: 0.0,
             felsic: 0.4,
             metasediment: 0.0,
@@ -2126,6 +2138,7 @@ mod tests {
             thickness: 35_000.0,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: -1000.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -2207,6 +2220,7 @@ mod tests {
                 thickness: 35_000.0,
                 density: crate::isostasy::CONTINENTAL_DENSITY,
                 birth: -1000.0,
+                floor_birth: -1000.0,
                 sediment: 0.0,
                 felsic: 1.0,
                 metasediment: 0.0,
@@ -2678,6 +2692,7 @@ mod tests {
             thickness: 70_000.0,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: -1000.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -3136,6 +3151,7 @@ mod tests {
                 thickness: 35_000.0,
                 density: crate::isostasy::CONTINENTAL_DENSITY,
                 birth: -1000.0,
+                floor_birth: -1000.0,
                 sediment: 0.0,
                 felsic: 1.0,
                 metasediment: 0.0,
@@ -3459,6 +3475,7 @@ mod tests {
             thickness: 11_000.0,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: -1000.0,
             sediment: 8000.0,
             felsic: 1.0,
             metasediment: 0.0,
