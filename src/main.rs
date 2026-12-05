@@ -22,6 +22,7 @@ mod presets;
 mod query;
 mod reduced;
 mod render;
+mod rotation;
 mod sea;
 mod sparse;
 mod sphere;
@@ -1626,7 +1627,7 @@ fn snapshot(
         "    temperature global {:5.1} °C, equator {:5.1} °C, poles {:6.1} °C | \
          land seasonal range {:4.1} K | permanently frozen {:4.1}% | planetary albedo {:.4} | heat \
          transport {:+.1}/{:+.1} PW (ocean at 20°N {:+.1}, 20°S {:+.1}) | gyres {:.0} Sv | solar \
-         constant {:.1} W/m²",
+         constant {:.1} W/m² | day {:.2} h",
         planet_statistics.global_temperature,
         planet_statistics.equatorial_temperature,
         planet_statistics.polar_temperature,
@@ -1639,6 +1640,7 @@ fn snapshot(
         planet_statistics.heat_transport[3],
         planet_statistics.gyre_transport,
         planet_statistics.solar_constant,
+        planet_statistics.day_length,
     );
     let snow = &planet_statistics.snow;
     info!(
