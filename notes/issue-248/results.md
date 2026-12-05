@@ -76,9 +76,12 @@ See [plan.md](plan.md#design).
   - gap healing;
   - rift stretching;
   - plate merges;
-  - crust of a lower plate stacked in collisions and distributed shortening (after the review).
-- Arc, plateau, accreted and metamorphosed crust, and lateral flows of crystalline crust at
-  boundaries, leave it unchanged.
+  - crust of a lower plate stacked in collisions and distributed shortening (after the review);
+  - lateral flows of crystalline crust at boundaries (Sebastian's follow-up on #249, test
+    `crustal_flow_mixes_the_sea_floor_age`; state hashes still equal main's).
+- Arc, plateau, accreted and metamorphosed crust leave it unchanged, by design (Sebastian): they
+  pile young volcanics or sediment onto an existing basement, and the sea-floor age means the
+  basement's ridge age, as ocean-floor age maps show it.
 - Continents have none. Oceanic-class crust without any would be left out of the age
   statistics (logged as "oceanic without ridge crust"); in all 88 snapshots its share is 0.00%.
 - Why the fixed ages are slightly *older* in bulk: where two sea floors mix, the thermal
@@ -130,10 +133,10 @@ Side effects:
 
 - **Mean versus youngest.** A cell mixing two sea floors takes their mean age, so a mixing
   stencil smears isochrons over a few cells. This is a grid effect (#64).
-- **Not every source of mafic crust is mixed.** Lateral crust flows at boundaries and
-  arc/plateau additions keep the receiver's formation age, and their mafic mass then counts
-  with that age in later mixings. This is small, and it does not create ages older than real
-  ridge crust.
+- **Arc and plateau crust keep the basement's age.** The sea-floor age is the ridge age of the
+  basement, as on ocean-floor age maps, so young volcanics piled on top do not rejuvenate it. In
+  later mixings their mafic mass counts with the basement's age. This is small, and it does not
+  create ages older than real ridge crust.
 - **Ancient basins remain.** Floor of 700–980 Myr in trapped basins under ~5 km of
   metasediment is unusual for an Earth-like planet, but plausible where nothing converges.
   Whether such basins should eventually close is the #14 question.
@@ -147,7 +150,8 @@ Full text: `~/tasks/issue-248/review-plan.md` (not in the repo); summary here. A
    that was never mixed.
 2. Crust of the lower plate stacked by collision and shortening now mixes its formation age
    (`CrustAddition::floor_birth`).
-3. Lateral crust flow is documented as leaving the age unchanged.
+3. Lateral crust flow was first documented as leaving the age unchanged; it now mixes the age
+   (follow-up on #249).
 4. Test continents get `NO_SEA_FLOOR`.
 5. The cell info shows the lithosphere's age next to the sea-floor age where they differ by
    more than 10 Myr.

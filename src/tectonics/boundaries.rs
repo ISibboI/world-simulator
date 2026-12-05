@@ -179,9 +179,18 @@ impl Simulation {
         // (source sample, receiver sample, thickness, density, (felsic and metasediment
         // fractions, the source's thickness it keeps))
         #[allow(clippy::type_complexity)]
-        let mut transfers: Vec<(usize, usize, f64, f64, (f64, f64, f64), CrustCarbon)> = Vec::new();
+        let mut transfers: Vec<(
+            usize,
+            usize,
+            f64,
+            f64,
+            (f64, f64, f64),
+            (CrustCarbon, f64),
+        )> = Vec::new();
         // Per crust sample: incoming carbon times the incoming mass (#234).
         let mut carbon_in = vec![CrustCarbon::NONE; self.plates.len() * cell_count];
+        // The formation age of the incoming oceanic crust (see `Crust::floor_birth`, #248).
+        let mut floor_in = vec![FloorMix::default(); self.plates.len() * cell_count];
         let mut touched: Vec<usize> = Vec::new();
         let holes = self.one_cell_holes();
         // Per crust sample: the number of cells showing it.
@@ -261,7 +270,7 @@ impl Simulation {
                         amount,
                         source.density,
                         (source.felsic, source.metasediment, floor),
-                        source.carbon,
+                        (source.carbon, source.floor_birth),
                     ));
                 }
             }
@@ -272,7 +281,15 @@ impl Simulation {
                 self.plates[index / cell_count].crust[index % cell_count]
                     .map_or(0.0, |c| c.thickness)
             };
-            for &(from, to, amount, density, (felsic, metasediment, floor), carbon) in &transfers {
+            for &(
+                from,
+                to,
+                amount,
+                density,
+                (felsic, metasediment, floor),
+                (carbon, floor_birth),
+            ) in &transfers
+            {
                 let available = (thickness(from) - floor).max(0.0);
                 let room = (params.max_crust_thickness - thickness(to)).max(0.0);
                 let scaled =
@@ -289,6 +306,7 @@ impl Simulation {
                 flow.3 += scaled * density * felsic;
                 flow.4 += scaled * density * metasediment;
                 carbon_in[to] += carbon * (scaled * density);
+                floor_in[to].add_parts(scaled, density, felsic, floor_birth);
             }
             for &(from, to, ..) in &transfers {
                 outflow[from] = 0.0;
@@ -303,6 +321,7 @@ impl Simulation {
                     flows[index];
                 flows[index] = (0.0, 0.0, 0.0, 0.0, 0.0);
                 let incoming_carbon = std::mem::take(&mut carbon_in[index]);
+                let incoming_floor = std::mem::take(&mut floor_in[index]);
                 let crust = self.plates[plate].crust[local]
                     .as_mut()
                     .expect("flows only between existing samples");
@@ -310,6 +329,12 @@ impl Simulation {
                 // Outgoing crust leaves density and felsic fraction unchanged.
                 crust.thickness -= outgoing;
                 if incoming > 0.0 {
+                    // Incoming oceanic crust mixes its formation age by mafic mass (#248).
+                    if !incoming_floor.is_empty() {
+                        let mut floor = incoming_floor;
+                        floor.add(crust, crust.thickness);
+                        crust.floor_birth = floor.birth();
+                    }
                     crust.add_crust_with_carbon(
                         incoming,
                         incoming_mass / incoming,
@@ -2678,6 +2703,43 @@ mod tests {
                 .iter()
                 .flatten()
                 .all(|c| c.thickness > 0.0)
+        );
+    }
+
+    /// Lateral crustal flow carries the formation age of oceanic crust (#248): receivers mix it
+    /// by mafic mass, so continental receivers of partly mafic crust get its age, and samples
+    /// that receive nothing keep theirs.
+    #[test]
+    fn crustal_flow_mixes_the_sea_floor_age() {
+        let mut simulation = single_continent();
+        for crust in simulation.plates[0].crust.iter_mut().flatten() {
+            crust.floor_birth = NO_SEA_FLOOR;
+        }
+        let cell = 100u32;
+        let local = simulation.owners[cell as usize].local as usize;
+        let source = simulation.plates[0].crust[local].as_mut().unwrap();
+        source.thickness = 70_000.0;
+        source.felsic = 0.6;
+        source.floor_birth = -300.0;
+        simulation.crustal_flow(1.0);
+        let neighbor = simulation.surface_crust(simulation.mesh.neighbors(cell)[0]);
+        assert!(neighbor.thickness > 35_000.0);
+        assert_eq!(neighbor.floor_birth, -300.0);
+        assert_eq!(simulation.surface_crust(cell).floor_birth, -300.0);
+        let far = simulation.plates[0]
+            .crust
+            .iter()
+            .flatten()
+            .filter(|c| c.thickness == 35_000.0)
+            .count();
+        assert!(far > 0);
+        assert!(
+            simulation.plates[0]
+                .crust
+                .iter()
+                .flatten()
+                .filter(|c| c.thickness == 35_000.0)
+                .all(|c| c.floor_birth == NO_SEA_FLOOR)
         );
     }
 

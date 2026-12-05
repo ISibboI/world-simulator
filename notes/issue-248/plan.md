@@ -51,9 +51,10 @@ any.
   formation times weighted by the mafic mass they give** (`FloorMix`). Felsic crust formed at
   no ridge, so it carries no weight; contributors without sea floor carry none; with no weight
   left the result has no sea floor.
-- Crust added on top (`add_crust`: arcs, plateaus, stacked crust, metasediment, lateral flows of
-  crystalline crust) leaves it unchanged: it is not crust formed at a ridge, and the basement's
-  formation age stays the sea-floor age. Copies (`..*crust`, splitting, scaling) keep it.
+- Crust added on top (`add_crust`: arcs, plateaus, accreted crust, metasediment) leaves it
+  unchanged: it is not crust formed at a ridge, and the basement's ridge age stays the sea-floor
+  age, as on ocean-floor age maps. Stacked lower-plate crust and lateral flows of crystalline
+  crust at boundaries mix it by mafic mass (after the review and Sebastian's follow-up). Copies (`..*crust`, splitting, scaling) keep it.
 - Property: a sea-floor age is never older than the oldest ridge-formed crust that contributed,
   so never older than `time + 180 Myr` (the oldest initial sea floor).
 - `Crust::sea_floor_age(time) -> Option<f64>`.
