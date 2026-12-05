@@ -371,14 +371,18 @@ impl Epoch {
         tectonics.ocean_volume *= self.ocean_volume_factor();
         if self.is_rain_out() {
             tectonics.initial_sediment.enabled = false;
+            tectonics.initial_sediment.dissolved = true;
         }
     }
 
     /// Whether the run starts right after the oceans rained out (epoch 0; Sebastian's decision on
     /// #239): the planet has had no erosion history, so it starts without sediment (no platform
     /// cover, margin prisms, pelagic sediment or their carbonate), and builds its own from the
-    /// first step. Later epochs keep the generated cover of a planet with a history (#245 is
-    /// to remove later-epoch starts).
+    /// first step. The carbon of the cover's carbonate starts as CO₂ of the atmosphere and the
+    /// ocean instead (Sebastian's decision: before carbonate forms the carbon is still CO₂;
+    /// Sleep & Zahnle, 2001; Zahnle et al., 2010), so the surface carbon is that of a covered
+    /// start and the start's CO₂ is higher than the forcing of the epoch alone. Later epochs keep
+    /// the generated cover of a planet with a history (#245 is to remove later-epoch starts).
     pub fn is_rain_out(&self) -> bool {
         self.gyr == 0.0
     }

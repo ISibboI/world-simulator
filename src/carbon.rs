@@ -634,6 +634,30 @@ impl CarbonCycle {
         &self.params
     }
 
+    /// Adds `carbon` mol to the exogenic carbon of the start (#208: the carbonate the initial
+    /// cover would have held, as CO₂) before the first step: the CO₂ ratio, its forcing and the
+    /// budget's initial carbon follow from the larger inventory by the atmosphere–ocean
+    /// partition ([`exogenic_carbon`]). Returns the new forcing (W/m²).
+    pub fn add_start_carbon(&mut self, carbon: f64, ocean_mass: f64, planet_area: f64) -> f64 {
+        let total = self.carbon + carbon;
+        let x = solve_increasing(
+            |x| exogenic_carbon(&self.params, math::exp(x), ocean_mass, planet_area) - total,
+            math::ln(self.ratio),
+        );
+        let ratio = math::exp(x);
+        let forcing = co2_forcing(ratio);
+        self.carbon = total;
+        self.ratio = ratio;
+        self.forcing = forcing;
+        self.budget.initial = total;
+        self.state.ratio = ratio;
+        self.state.pressure = ratio * REFERENCE_PRESSURE;
+        self.state.forcing = forcing;
+        self.state.carbon = total;
+        self.state.atmosphere = atmospheric_carbon(ratio, planet_area);
+        forcing
+    }
+
     pub fn state(&self) -> &CarbonState {
         &self.state
     }
@@ -1068,6 +1092,23 @@ mod tests {
 
     const AREA: f64 = 5.1e14;
     const OCEAN: f64 = 1.37e21;
+
+    /// Carbon added to the start (#208) is all in the exogenic inventory: the new CO₂ holds it,
+    /// the budget starts from it, and the forcing is the new CO₂'s.
+    #[test]
+    fn start_carbon_raises_the_co2_and_the_inventory() {
+        let mut cycle = CarbonCycle::new(CarbonParams::default(), 60.0, OCEAN, AREA);
+        let before = cycle.state().carbon;
+        let forcing = cycle.add_start_carbon(3.3e20, OCEAN, AREA);
+        let state = *cycle.state();
+        assert_eq!(state.carbon, before + 3.3e20);
+        assert_eq!(cycle.budget().initial, state.carbon);
+        let held = exogenic_carbon(cycle.params(), state.ratio, OCEAN, AREA);
+        assert!((held - state.carbon).abs() < 1e-9 * state.carbon, "{held}");
+        assert!(forcing > 60.0);
+        assert_eq!(state.forcing, forcing);
+        assert_eq!(co2_forcing(state.ratio), forcing);
+    }
 
     #[test]
     fn todays_reservoirs() {

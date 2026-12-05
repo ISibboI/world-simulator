@@ -118,6 +118,12 @@ pub struct InitialSedimentParams {
     /// only a shelf prism on unthinned basement, and start with ~5% more felsic crust and none
     /// of its platform cover.
     pub platform_ocean_volume: f64,
+    /// Whether, with the cover off (`enabled` false), the carbon of the carbonate it would have
+    /// held is still at the surface, as CO₂ of the atmosphere and the ocean (#208, epoch 0 right
+    /// after the oceans rained out: the carbonate has not formed yet). The generator measures
+    /// it ([`crate::tectonics::Simulation::dissolved_cover_carbon`]) and the carbon cycle adds it
+    /// to the start's exogenic carbon, so the surface carbon equals that of a covered start.
+    pub dissolved: bool,
 }
 
 impl Default for InitialSedimentParams {
@@ -140,6 +146,7 @@ impl Default for InitialSedimentParams {
             shelf_depth: -120.0,
             slope_depth: -2000.0,
             platform_ocean_volume: 1.335e18,
+            dissolved: false,
         }
     }
 }
@@ -632,6 +639,38 @@ mod tests {
         assert!(covered > 0);
         // The young ocean floods the continents deeper than today's.
         assert!(young.sea_level > today.sea_level);
+    }
+
+    /// A bare start whose cover's carbon starts as CO₂ (#208) measures exactly the carbonate a
+    /// covered start holds, and leaves the planet as bare as a start without the cover.
+    #[test]
+    fn the_dissolved_cover_carbon_is_the_covered_starts_carbonate() {
+        let generate = |enabled: bool, dissolved: bool| {
+            let mut params = TectonicParams::default();
+            params.initial_sediment.enabled = enabled;
+            params.initial_sediment.dissolved = dissolved;
+            params.initial_sediment.platform_carbonate = 0.03;
+            Simulation::new(SphereMesh::icosphere(4), 8, params, 2)
+        };
+        let covered = generate(true, false);
+        let (bare, dissolved) = (generate(false, false), generate(false, true));
+        let carbonate =
+            covered.carbonate_flows().0.initial / crate::carbonate::CARBONATE_MOLAR_MASS;
+        assert!(carbonate > 0.0);
+        let measured = dissolved.dissolved_cover_carbon();
+        assert!(
+            (measured - carbonate).abs() <= 1e-12 * carbonate,
+            "{measured} {carbonate}"
+        );
+        assert_eq!(bare.dissolved_cover_carbon(), 0.0);
+        assert_eq!(dissolved.carbonate_flows().0.initial, 0.0);
+        assert_eq!(bare.sea_level.to_bits(), dissolved.sea_level.to_bits());
+        for cell in 0..bare.mesh.len() as u32 {
+            let (a, b) = (bare.surface_crust(cell), dissolved.surface_crust(cell));
+            assert_eq!(a.thickness.to_bits(), b.thickness.to_bits());
+            assert_eq!(a.sediment, 0.0);
+            assert_eq!(b.sediment, 0.0);
+        }
     }
 
     #[test]

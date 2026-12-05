@@ -579,7 +579,7 @@ impl Planet {
     pub fn new(
         mut tectonics: Simulation,
         climate: ClimateParams,
-        temperature: TemperatureParams,
+        mut temperature: TemperatureParams,
         carbon: CarbonParams,
         escape: EscapeParams,
         erosion: Option<ErosionParams>,
@@ -607,6 +607,8 @@ impl Planet {
         // (#202) do not give.
         let start_forcing = temperature.greenhouse_forcing;
         let start_gas_forcing = escape.gases().map_or(0.0, |gases| gases.initial_forcing());
+        let ocean_mass = crate::carbon::ocean_mass(tectonics.ocean_volume());
+        let planet_area = 4.0 * std::f64::consts::PI * planet_radius * planet_radius;
         let mut carbon = CarbonCycle::new(
             carbon,
             if escape.gases().is_some() {
@@ -614,9 +616,27 @@ impl Planet {
             } else {
                 start_forcing
             },
-            crate::carbon::ocean_mass(tectonics.ocean_volume()),
-            4.0 * std::f64::consts::PI * planet_radius * planet_radius,
+            ocean_mass,
+            planet_area,
         );
+        // The initial cover's carbonate, still CO₂ right after the oceans rained out (#208).
+        let mut fixed_co2_forcing = start_forcing - start_gas_forcing;
+        let dissolved = tectonics.dissolved_cover_carbon();
+        if dissolved > 0.0 {
+            let co2_forcing = carbon.add_start_carbon(dissolved, ocean_mass, planet_area);
+            temperature.greenhouse_forcing = if escape.gases().is_some() {
+                co2_forcing + start_gas_forcing
+            } else {
+                co2_forcing
+            };
+            fixed_co2_forcing = co2_forcing;
+            info!(
+                carbon = %format_args!("{dissolved:.3e} mol"),
+                pco2 = %format_args!("{:.3} bar", carbon.state().pressure),
+                forcing = %format_args!("{co2_forcing:+.2} W/m²"),
+                "The carbon of the cover that has not formed yet starts as CO₂"
+            );
+        }
         carbon.start(tectonics.carbon_drivers());
         let mut temperature = TemperatureModel::new(tectonics.mesh(), temperature);
         let elevation = tectonics.surface_elevations();
@@ -644,7 +664,7 @@ impl Planet {
             deep_water_cells,
             escape,
             tropical_cells,
-            fixed_co2_forcing: start_forcing - start_gas_forcing,
+            fixed_co2_forcing,
             erosion,
             planet_radius,
             precipitation: vec![0.0; cell_count],
