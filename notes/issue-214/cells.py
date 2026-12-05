@@ -14,7 +14,8 @@ def pct(v, qs=(10, 50, 90)):
     return "/".join(f"{v[min(n - 1, int(q / 100 * n))]:.2f}" for q in qs) if v else "-"
 
 # #214 model (weak_zones.rs); MODEL = "main" recomputes the #144 terms instead.
-MODEL = "214"
+import os
+MODEL = os.environ.get("MODEL", "214")
 PLATE, L0, LC, TA = 110e3, 60e3, 250e3, 1330.0
 def te(L, h):
     hc = min(L * 400 / TA, h); hm = max(L * 700 / TA - h, 0)

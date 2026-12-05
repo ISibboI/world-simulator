@@ -5,7 +5,8 @@
 //! lithosphere (mobile belts, sutures and young belts of the start re-thickening towards
 //! cratons, #214), the weakening by thick crust, and the extension fabric of rifted margins
 //! and failed rifts (#54). The breakup of plates by their stress
-//! ([`super::breakup`]) and the deforming plates ([`super::sheet`]) use it; so does the split
+//! ([`super::breakup`]) and the collision bands use it (the deforming plates, [`super::sheet`],
+//! keep their own recipe on the same state, see `Simulation::sheet_strength`); so does the split
 //! of a plate where old lithosphere starts to subduct: the plate breaks into two parts that the
 //! driving forces pull apart. Far from the break they move as rigid blocks; the break forms
 //! where separating them takes the least force: the line of least integrated lithospheric
@@ -160,9 +161,10 @@ pub(super) const UNBREAKABLE: f64 = 1e12;
 /// young sea floor are weak.
 ///
 /// This is the one place where the strength history of the lithosphere is combined; code that
-/// needs the strength of a sample (the breakup, splits, collision bands and the deforming
-/// plates, see `Simulation::sheet_strength`) should call it. Further weakening (e.g. by melt)
-/// is one more factor in [`combine_strength`].
+/// needs the strength of a sample (the breakup, splits, collision bands) should call it; the
+/// deforming plates keep the recipe on which their viscosities are calibrated
+/// (`Simulation::sheet_strength`). Further weakening (e.g. by melt) is one more factor in
+/// [`combine_strength`].
 pub(super) fn lithosphere_strength(crust: &Crust, time: f64) -> f64 {
     let terms = StrengthTerms::of(crust, time);
     combine_strength(terms.thermal, terms.continental, crust.rifted)
@@ -237,7 +239,7 @@ fn elastic_thickness(lithosphere: f64, crust: f64) -> f64 {
 /// Thickened crust is weaker still: its radiogenic lower crust heats up within tens of Myr
 /// after thickening (England & Thompson 1984) and replaces the strong mantle lid; the steady
 /// geotherm of [`elastic_thickness`] does not capture this, so the term `(h₀/h)²` stands for it
-/// (as the deforming plates had before #214). Thin crust gets no extra term: over a cooled
+/// (as the deforming plates use). Thin crust gets no extra term: over a cooled
 /// mantle lid it is, if anything, stronger (capped at 1).
 pub fn continental_strength(orogenic: f64, craton: f64, thickness: f64) -> f64 {
     let steady = PLATE_THICKNESS

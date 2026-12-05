@@ -300,12 +300,21 @@ mod tests {
             fastest = fastest.max(velocity.length());
         }
         assert!(fastest > 0.1, "plates move: {fastest} cm/yr");
-        // Rebuilt for a frame of the history from the cells and plates, the same.
+        // Rebuilt for a frame of the history from the cells and plates, the same apart from the
+        // deformation inside the plates, which frames leave out (the start's weak belts may
+        // deform in the first step, #214).
         let cells = crate::viewer::cell_infos(&planet);
         let rebuilt = Fields::from_frame(mesh, &cells, &plate_infos(&planet));
         let rebuilt = rebuilt.get(Layer::PlateVelocity).unwrap();
-        for (a, b) in values.iter().zip(rebuilt) {
-            assert!((a - b).abs() <= 1e-4 * a.abs().max(1.0), "{a} vs {b}");
+        for cell in 0..mesh.len() as u32 {
+            let deformation = (simulation.deformation_velocity(cell) * CM_PER_YEAR)
+                .as_vec3()
+                .to_array();
+            for (k, &deformed) in deformation.iter().enumerate() {
+                let i = 3 * cell as usize + k;
+                let (a, b) = (values[i] - deformed, rebuilt[i]);
+                assert!((a - b).abs() <= 1e-4 * a.abs().max(1.0), "{a} vs {b}");
+            }
         }
         // No layers requested, none extracted.
         assert_eq!(Fields::extract(&planet, Layers::NONE).bytes(), 0);

@@ -137,3 +137,8 @@ ocean clearly below 61 % and on continental belts above 19 %; continental full-s
 100 Myr well below 40 %; full-strength lower-plate collision fronts at 100–200 Myr well below
 12–14 %; largest plate not larger (mean ~30 %, max 52 %); no regressions beyond noise in land,
 sea level, temperature, pCO₂, carbon closure; runtime within ~10 %.
+
+**Final decision on R3 (after the runs):** the unified sheet produced a plateau runaway in one of 8
+seeds (thick crust on healed keels rigid in the sheet); the deforming plates keep main's recipe
+(on the new state: deficit, fabric, thermal age) until the sheet is recalibrated on the new scale.
+See [results.md](results.md).

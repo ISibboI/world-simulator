@@ -69,6 +69,10 @@ pub struct SheetParams {
     /// The viscosity grows with the relative strength to this power: the integrated strength is
     /// dominated by the coldest part of the lithosphere.
     pub strength_exponent: f64,
+    /// Strength of continental lithosphere relative to oceanic lithosphere of the same thermal
+    /// state: quartz-rich crust creeps at lower stress than olivine (Kohlstedt, Evans &
+    /// Mackwell 1995; Burov & Watts 2006).
+    pub continental_strength: f64,
     /// Stress exponent n of power-law creep: above the reference strain rate the effective
     /// viscosity falls as `ε̇^(1/n − 1)` (deforming zones soften and localise).
     pub stress_exponent: f64,
@@ -116,6 +120,7 @@ impl Default for SheetParams {
             enabled: true,
             strong_viscosity: 2e31,
             strength_exponent: 6.0,
+            continental_strength: 0.5,
             stress_exponent: 3.0,
             reference_strain_rate: 1e-15,
             rigid_viscosity: 1e28,
@@ -151,6 +156,7 @@ impl SheetParams {
             }
             "strong_viscosity" => &mut self.strong_viscosity,
             "strength_exponent" => &mut self.strength_exponent,
+            "continental_strength" => &mut self.continental_strength,
             "stress_exponent" => &mut self.stress_exponent,
             "reference_strain_rate" => &mut self.reference_strain_rate,
             "rigid_viscosity" => &mut self.rigid_viscosity,
@@ -555,20 +561,41 @@ enum Node {
     Rigid(usize),
 }
 
+/// Strength of freshly reworked continental lithosphere relative to undeformed lithosphere of
+/// the same thermal state in the sheet (see [`Simulation::sheet_strength`]): hot mobile belts
+/// and former back-arcs, 50–60 km thick against 150–300 km (Hyndman, Currie & Mazzotti 2005).
+const SHEET_OROGENIC_STRENGTH: f64 = 0.25;
+
 impl Simulation {
-    /// The relative strength (0–1) of the lithosphere under `crust` for the sheet: the strength
-    /// of the lithosphere where plates break ([`super::weak_zones::lithosphere_strength`]: its
-    /// thermal age, the thermotectonic state of continental lithosphere, which also makes it
-    /// weaker than oceanic lithosphere of the same thermal state, thick crust and rift fabric;
-    /// #214), with a floor for lithosphere not of continental origin (see
-    /// [`SheetParams::oceanic_min_strength`]).
+    /// The relative strength (0–1) of the lithosphere under `crust` for the sheet: the
+    /// thermal state (thermal age since formation, stretching or plume reheating; see
+    /// [`Crust::strength_age`]) and the thermotectonic deficit ([`Crust::orogenic`], linear,
+    /// [`SHEET_OROGENIC_STRENGTH`] when fresh) and rift fabric, times the weaker creep of
+    /// continental lithosphere and the weakening by thickened crust, whose hot lower crust
+    /// replaces the strong mantle lid (`(h₀/h)²` above the reference thickness). Unlike the
+    /// proxy for where plates break, thin (stretched) continental crust is not weaker in itself.
+    ///
+    /// The sheet keeps this recipe, on which its viscosities are calibrated, rather than the
+    /// elastic-thickness strength of [`super::weak_zones::lithosphere_strength`] (#214): with
+    /// that strength (cratonic keels at 1 instead of 0.5) thick crust on healed keels became
+    /// rigid (s⁶ ≥ the rigid viscosity) and a plateau with half of the continental crust above
+    /// 50 km persisted for 400 Myr in one of 8 seeds (`notes/issue-214/results.md`).
     pub(super) fn sheet_strength(&self, crust: &Crust) -> f64 {
-        let strength = super::weak_zones::lithosphere_strength(crust, self.time);
+        let mut strength = (super::weak_zones::thermal_strength(crust.strength_age(self.time))
+            * (1.0 - (1.0 - SHEET_OROGENIC_STRENGTH) * crust.orogenic)
+            * super::weak_zones::fabric_strength(crust.rifted))
+        .max(super::weak_zones::MIN_STRENGTH);
         if crust.is_continental_origin() {
-            strength
+            strength *= self.params.sheet.continental_strength;
+            let thickness = crust.thickness.max(1.0);
+            let reference = deformation::REFERENCE_THICKNESS;
+            if thickness > reference {
+                strength *= (reference / thickness).powi(2);
+            }
         } else {
-            strength.max(self.params.sheet.oceanic_min_strength)
+            strength = strength.max(self.params.sheet.oceanic_min_strength);
         }
+        strength
     }
 
     /// Effective depth-integrated viscosity (Pa·s·m) of the lithosphere under `crust` straining

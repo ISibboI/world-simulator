@@ -65,7 +65,7 @@ const CHANNELS: [Code; 43] = [
     Code::Share,
     // Time since the last orogeny: 0.25 Myr.
     Code::Unsigned(0.25),
-    // Thermal and thick-crust terms of the lithosphere strength (shares; the combined strength
+    // Thermal and continental terms of the lithosphere strength (shares; the combined strength
     // is good to ~0.005, against a range of 0.05 to 1).
     Code::Share,
     Code::Share,
