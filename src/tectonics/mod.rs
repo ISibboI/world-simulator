@@ -43,6 +43,7 @@ mod crust;
 mod deformation;
 mod display;
 mod dynamics;
+mod eclogite;
 mod events;
 mod generation;
 mod kernels;
@@ -63,6 +64,7 @@ pub use cover::{CohortMasses, CoverBudget, CoverMasses, CoverTerm};
 pub use crust::*;
 pub use deformation::MIN_BAND_STRENGTH;
 pub use display::{BoundaryClass, BoundaryMap};
+pub use eclogite::EclogiteParams;
 pub use events::{
     EventCounts, PLUME_SPLIT_DISTANCES, PlateEventParams, SplitCause, WEAK_BELT_THRESHOLD,
 };
@@ -319,6 +321,8 @@ pub struct TectonicParams {
     pub mantle: MantleParams,
     /// Volcanism of the mantle plumes (see [`volcanism`]).
     pub volcanism: VolcanismParams,
+    /// Eclogitisation and foundering of thick mafic crust (see [`eclogite`], #228).
+    pub eclogite: EclogiteParams,
     /// How plates are matched to cells.
     pub matching: MatchingParams,
     /// Rifting, subduction initiation and suturing.
@@ -405,6 +409,7 @@ impl Default for TectonicParams {
             min_sea_fraction: crate::sea::NO_SIZE_RULE,
             mantle: MantleParams::default(),
             volcanism: VolcanismParams::default(),
+            eclogite: EclogiteParams::default(),
             matching: MatchingParams::default(),
             events: PlateEventParams::default(),
             polarity_memory: 20.0,
@@ -430,6 +435,9 @@ impl TectonicParams {
         }
         if let Some(name) = name.strip_prefix("volcanism.") {
             return self.volcanism.set(name, value);
+        }
+        if let Some(name) = name.strip_prefix("eclogite.") {
+            return self.eclogite.set(name, value);
         }
         let field = match name {
             "matching.distinct" => {
@@ -1316,6 +1324,8 @@ impl Simulation {
         }
         // The plumes' crust: LIPs of the heads that arrived, tails of the older plumes.
         self.volcanism_step(dt);
+        // Thick mafic lower crust turns to eclogite and founders (#228).
+        self.founder_eclogite(dt);
 
         let sea_level = self.solve_sea_level();
         self.sea_level_budget.tectonics += sea_level - self.sea_level;
@@ -1436,7 +1446,8 @@ impl Simulation {
                     * cell_area
             },
             subducted_altered: (self.trench_sediment.altered_subducted
-                + self.trench_sediment.altered_eroded)
+                + self.trench_sediment.altered_eroded
+                + self.trench_sediment.altered_foundered)
                 * cell_area,
         }
     }
@@ -1467,7 +1478,7 @@ impl Simulation {
                 deposited: flows.deposited * area,
                 eroded: flows.eroded * area,
             },
-            (trench.altered_subducted + trench.altered_eroded) * area,
+            (trench.altered_subducted + trench.altered_eroded + trench.altered_foundered) * area,
             trench.altered_stacked * area,
         )
     }

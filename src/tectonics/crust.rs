@@ -390,7 +390,7 @@ impl Crust {
     /// (arcs and back-arcs are hot), fading out between the continental threshold and normal
     /// continental crust, whose lithosphere has its own, cold geotherm. The lithosphere is that
     /// of the basement: a filled oceanic basin subsides like the sea floor of its age.
-    fn thermal_weight(&self) -> f64 {
+    pub(super) fn thermal_weight(&self) -> f64 {
         ((NORMAL_CONTINENTAL_BUOYANCY - self.basement().crustal_buoyancy())
             / (NORMAL_CONTINENTAL_BUOYANCY - CONTINENTAL_BUOYANCY))
             .clamp(0.0, 1.0)
@@ -593,6 +593,31 @@ impl Crust {
         }
     }
 
+    /// Removes `thickness` m (at most the mafic thickness, `thickness · (1 − felsic)`) of mafic
+    /// crust from the base of the column at the column's density (#228, eclogite foundering):
+    /// the felsic mass, the metasediment and the marble stay; the altered crust's carbon leaves
+    /// with the mass as a concentration.
+    pub(super) fn remove_mafic_from_below(&mut self, thickness: f64) {
+        let mafic = self.thickness * (1.0 - self.felsic.clamp(0.0, 1.0));
+        let thickness = thickness.clamp(0.0, mafic);
+        if thickness <= 0.0 {
+            return;
+        }
+        let felsic = self.felsic_mass();
+        let meta = self.metasediment_mass();
+        let marble = self.marble_carbon();
+        self.thickness -= thickness;
+        let mass = self.thickness * self.density;
+        if mass > 0.0 {
+            self.felsic = (felsic / mass).clamp(0.0, 1.0);
+            self.carbon.marble = (marble / mass).min(1.0 / crate::carbonate::CARBONATE_MOLAR_MASS);
+        } else {
+            self.felsic = 0.0;
+            self.carbon.marble = 0.0;
+        }
+        self.set_metasediment_mass(meta);
+    }
+
     fn set_metasediment_mass(&mut self, meta: f64) {
         let mass = self.thickness * self.density;
         self.metasediment = if mass > 0.0 {
@@ -770,6 +795,19 @@ pub fn oceanic_depth(age: f64) -> f64 {
     } else {
         -(OLD_OCEAN_DEPTH - 2473.0 * math::exp(-0.0278 * age))
     }
+}
+
+/// Surface heat flow (W/m²) of oceanic lithosphere of the age `age` (Myr) after GDH1 (Stein &
+/// Stein 1992), the model of [`oceanic_depth`]: 510 t^(−1/2) mW/m² up to 55 Myr, then
+/// 48 + 96 e^(−0.0278 t); ages below 1 Myr count as 1 Myr.
+pub(super) fn oceanic_heat_flow(age: f64) -> f64 {
+    let age = age.max(1.0);
+    let milliwatts = if age <= 55.0 {
+        510.0 / age.sqrt()
+    } else {
+        48.0 + 96.0 * math::exp(-0.0278 * age)
+    };
+    milliwatts * 1e-3
 }
 
 /// New oceanic crust formed at the simulated time `time` (Myr).

@@ -1353,6 +1353,9 @@ pub struct TrenchSediment {
     pub altered_subducted: f64,
     pub altered_eroded: f64,
     pub altered_stacked: f64,
+    /// Carbon of the altered crust that foundered with eclogite into the mantle (#228); it
+    /// joins the subducted carbon.
+    pub altered_foundered: f64,
     /// Marble (#233, mol/m² summed over cells, see [`CrustCarbon::marble`]): formed from the
     /// carbonate stacked in collisions and scraped off into accretionary wedges; held by the
     /// lower plate's crust stacked in collisions, of which `marble_decarbonated` decarbonated;
