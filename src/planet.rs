@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-use tracing::{debug, debug_span, info};
+use tracing::{debug, debug_span, info, warn};
 
 use crate::carbon::{CarbonCycle, CarbonParams, CarbonState, LandCell, StepInput};
 use crate::climate::{Climate, ClimateParams, WaterCycle};
@@ -18,6 +18,45 @@ use crate::tectonics::{
     TectonicStep,
 };
 use crate::temperature::{TemperatureFields, TemperatureModel, TemperatureParams};
+
+/// The one warning of a step (#240) when samples of sea floor thinner than the alteration
+/// depth took part in the step's alteration (their capacity is set by their thickness, not by
+/// `depth`): how many, their area, the carbon spilled and the carbon left in the reservoir.
+/// Nothing when there were none. New oceanic crust (7 km) is always thicker than the
+/// alteration (≤ 2 km by default); this guards the assumption.
+fn warn_thin_alteration(time: f64, depth: f64, alteration: &crate::tectonics::Alteration) {
+    if alteration.thin_samples == 0 {
+        return;
+    }
+    warn!(
+        time = %format_args!("{time:.1}"),
+        "seafloor alteration: {} sample(s) of sea floor ({:.3e} km²) are thinner than the \
+         alteration depth {:.0} m, which limits their capacity; spilled {:.3e} mol, left in the \
+         reservoir {:.3e} mol",
+        alteration.thin_samples,
+        alteration.thin_area / 1e6,
+        depth,
+        alteration.spilled,
+        alteration.unplaced,
+    );
+}
+
+/// How the seafloor sink's carbon found room in the crust samples (#240, see
+/// [`crate::tectonics::Simulation::alter_sea_floor`]), summed over the steps so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AlterationStats {
+    /// Steps with seafloor burial put into the samples.
+    pub steps: usize,
+    /// Carbon (mol) that full samples passed on to others or left unplaced, and the carbon that
+    /// found no room and stayed in the exogenic reservoir.
+    pub spilled: f64,
+    pub unplaced: f64,
+    /// Steps in which carbon spilled, stayed unplaced, or samples thinner than the alteration
+    /// depth took carbon.
+    pub spill_steps: usize,
+    pub unplaced_steps: usize,
+    pub thin_steps: usize,
+}
 
 pub struct Planet {
     tectonics: Simulation,
@@ -73,6 +112,8 @@ pub struct Planet {
     /// the carbon (mol) the seafloor sink put into the crust so far.
     altered_initialized: bool,
     altered_placed: f64,
+    /// How the seafloor sink's carbon found room in the samples so far (#240).
+    alteration_stats: AlterationStats,
     /// Changes of the area of closed depressions below sea level between steps, summed (cells).
     inland_change: f64,
     /// Cells that the last erosion step saw as ocean on the sample surface but not on the
@@ -626,10 +667,13 @@ impl Planet {
         let unaltered = carbon.params().unaltered_start && carbon.params().altered_crust_samples;
         let altered = if unaltered {
             let uptake = carbon.reference_seafloor_uptake();
-            let tau = carbon.params().alteration_time;
-            let altered = tectonics.altered_carbon_for(uptake, tau);
+            let params = carbon.params();
+            // The capacity at the alteration depth of the same CO₂ (#240).
+            let (tau, cations) = (params.alteration_time, params.seafloor_alterable_cations);
+            let depth = params.alteration_depth(carbon.state().pressure);
+            let altered = tectonics.altered_carbon_for(uptake, tau, depth, cations);
             info!(
-                uptake = %format_args!("{uptake:.4} mol/kg"),
+                uptake = %format_args!("{uptake:.4e} mol/m²"),
                 carbon = %format_args!("{altered:.3e} mol"),
                 "The sea floor of the start is unaltered; the carbon of its alteration starts as CO₂"
             );
@@ -700,6 +744,7 @@ impl Planet {
             cover_cohort: None,
             altered_initialized: unaltered,
             altered_placed: 0.0,
+            alteration_stats: AlterationStats::default(),
             inland_change: 0.0,
             ocean_mismatch: 0,
             regolith: RegolithFields::new(cell_count),
@@ -771,6 +816,11 @@ impl Planet {
     /// The carbon the seafloor sink put into the crust samples so far (mol, #234).
     pub fn altered_placed(&self) -> f64 {
         self.altered_placed
+    }
+
+    /// How the seafloor sink's carbon found room in the crust samples so far (#240).
+    pub fn alteration_stats(&self) -> AlterationStats {
+        self.alteration_stats
     }
 
     /// The carbon reservoirs and their closure (#200, see `notes/issue-200/plan.md` §4).
@@ -1504,20 +1554,37 @@ impl Planet {
         if !params.altered_crust_samples {
             return;
         }
-        let tau = params.alteration_time;
+        let (tau, cations) = (params.alteration_time, params.seafloor_alterable_cations);
         let state = *self.carbon.state();
+        let depth = state.alteration_depth;
         if !self.altered_initialized {
             self.altered_initialized = true;
             let uptake = state.seafloor_uptake;
-            let carbon = self.tectonics.initialize_altered_carbon(uptake, tau);
+            let carbon = self
+                .tectonics
+                .initialize_altered_carbon(uptake, tau, depth, cations);
             info!(
-                uptake = %format_args!("{uptake:.4} mol/kg"),
+                uptake = %format_args!("{uptake:.1} mol/m²"),
                 carbon = %format_args!("{carbon:.3e} mol"),
                 "The sea floor of the start holds the carbon of its alteration"
             );
         }
-        let carbon = state.seafloor_burial.max(0.0) * dt * 1e6;
-        self.altered_placed += self.tectonics.alter_sea_floor(carbon, tau);
+        let years = dt * 1e6;
+        let carbon = state.seafloor_burial.max(0.0) * years;
+        let alteration = self.tectonics.alter_sea_floor(carbon, tau, depth, cations);
+        self.altered_placed += alteration.placed;
+        let stats = &mut self.alteration_stats;
+        stats.steps += 1;
+        stats.spilled += alteration.spilled;
+        stats.unplaced += alteration.unplaced;
+        stats.spill_steps += usize::from(alteration.spilled > 0.0);
+        // (Not the rounding of the placement, ~10⁻¹⁵ of the carbon.)
+        let given = alteration.placed + alteration.unplaced;
+        stats.unplaced_steps += usize::from(alteration.unplaced > 1e-9 * given);
+        stats.thin_steps += usize::from(alteration.thin_samples > 0);
+        // What found no room stays in the exogenic reservoir: the sink shrinks by it.
+        self.carbon.return_unplaced(alteration.unplaced, years);
+        warn_thin_alteration(self.tectonics.time(), depth, &alteration);
     }
 
     /// Precipitates the carbonate of the step (#200): the carbon cycle's land burial and the
@@ -2277,6 +2344,63 @@ mod tests {
     use super::*;
     use crate::sphere::SphereMesh;
     use crate::tectonics::{CoverTerm, TectonicParams};
+
+    /// A writer that keeps what the log wrote, for [`thin_alteration_warns_once`].
+    #[derive(Clone, Default)]
+    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The thin-crust warning (#240) is one line per step, only when thin samples took part,
+    /// with their number and area, the spilled and the unplaced carbon.
+    #[test]
+    fn thin_alteration_warns_once() {
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            warn_thin_alteration(10.0, 800.0, &crate::tectonics::Alteration::default());
+            warn_thin_alteration(
+                12.0,
+                800.0,
+                &crate::tectonics::Alteration {
+                    placed: 1e15,
+                    unplaced: 2e14,
+                    spilled: 5e14,
+                    thin_samples: 3,
+                    thin_area: 3.6e10,
+                },
+            );
+        });
+        let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        let line = lines[0];
+        assert!(
+            line.contains("WARN") && line.contains("time=12.0"),
+            "{line}"
+        );
+        for part in [
+            "3 sample(s)",
+            "3.600e4 km²",
+            "800 m",
+            "spilled 5.000e14",
+            "reservoir 2.000e14",
+        ] {
+            assert!(line.contains(part), "{part}: {line}");
+        }
+    }
 
     const RADIUS: f64 = 6.371e6;
 

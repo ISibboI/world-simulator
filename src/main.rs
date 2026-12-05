@@ -2060,6 +2060,7 @@ struct CarbonateSnapshot {
     /// subducted, stacked; mol) and the subducted crust (kg).
     budget: crate::carbon::CarbonBudget,
     altered: [f64; 4],
+    alteration: crate::planet::AlterationStats,
     subducted_crust: f64,
     /// The marble's flows (#233, mol).
     marble: crate::tectonics::MarbleFlows,
@@ -2078,6 +2079,7 @@ fn carbonate_snapshot(planet: &Planet) -> CarbonateSnapshot {
             let (flows, subducted, stacked) = planet.tectonics().altered_carbon_flows();
             [planet.altered_placed(), flows.eroded, subducted, stacked]
         },
+        alteration: planet.alteration_stats(),
         subducted_crust: drivers.subducted_crust,
     }
 }
@@ -2199,6 +2201,52 @@ fn log_altered_crust(planet: &Planet, previous: &CarbonateSnapshot, years: f64) 
         mean(by_age[1]),
         mean(by_age[2]),
         max,
+    );
+    // Per m² (#240): the mean of the oceanic samples by age, the largest, and the fullest
+    // sample against its capacity at the current alteration depth.
+    let params = planet.carbon_params();
+    let depth = planet.carbon_state().alteration_depth;
+    let mut per_area = [[0.0; 2]; 3];
+    let (mut max_area, mut fullest) = (0.0f64, 0.0f64);
+    for crust in simulation.crust_samples() {
+        if !crust.is_oceanic() {
+            continue;
+        }
+        let carbon = crust.altered_carbon();
+        max_area = max_area.max(carbon);
+        let capacity = params.alteration_capacity(depth, crust.density, crust.thickness);
+        if capacity > 0.0 {
+            fullest = fullest.max(carbon / capacity);
+        }
+        let age = crust.age(time);
+        let bin = if age < 20.0 {
+            0
+        } else if age < 60.0 {
+            1
+        } else {
+            2
+        };
+        per_area[bin][0] += carbon;
+        per_area[bin][1] += 1.0;
+    }
+    let (s, t) = (&now.alteration, &previous.alteration);
+    info!(
+        "    altered sea floor per m² (#240): oceanic crust 10⁶ mol/m²: < 20 Myr {:.4}, 20–60 \
+         {:.4}, ≥ 60 {:.4}, max sample {:.4}; fullest sample {:.3} of its capacity (alteration depth {:.0} \
+         m) | since the last snapshot: spilled {:.3e} mol in {} of {} steps, left in the \
+         reservoir {:.3e} mol in {} steps, samples thinner than the alteration depth in {} steps",
+        mean(per_area[0]) / 1e6,
+        mean(per_area[1]) / 1e6,
+        mean(per_area[2]) / 1e6,
+        max_area / 1e6,
+        fullest,
+        depth,
+        s.spilled - t.spilled,
+        s.spill_steps - t.spill_steps,
+        s.steps - t.steps,
+        s.unplaced - t.unplaced,
+        s.unplaced_steps - t.unplaced_steps,
+        s.thin_steps - t.thin_steps,
     );
 }
 
