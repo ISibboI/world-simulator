@@ -32,11 +32,12 @@ fully softened):
 | orogenic `1 − 0.75·o` | o ≥ 0.59 |
 | thickness `(35 km / h)²` | h ≥ 47 km |
 | thermal `√(age/100 Myr)` | strength age ≤ 31 Myr |
-| rift fabric `1 − 0.5·r` | (only together with another term) |
+| rift fabric `1 − 0.5·r` | r ≥ 0.87 (≥ 0.53 when fully softened) |
+| magma weakening (×0.1 on the viscosity above a plume) | healed continent 3·10²⁹ → 3·10²⁸: any further weakening reaches the floor; the only way young ocean (s ≥ 0.35, η ≥ 3.7·10²⁸) becomes weak |
 
 Because of the sixth power, a weak sample usually drops straight to the floor. The median
 viscosity of the samples at ≥ 10⁻¹⁶ s⁻¹ is exactly 10²⁷ at all three resolutions (p90
-3–11·10²⁷). In practice the sheet has **two states: rigid, or at the floor**.
+3–11·10²⁷). In practice the *deforming* set is close to **two states: rigid, or at the floor** (28–34% of the weak samples lie between the floor and 10²⁸, and 5–7% of them strain at < 10⁻¹⁷ s⁻¹).
 
 At the floor, the strain rate is roughly the force per length divided by the floor viscosity. The
 forces are boundary forces of ~10¹² N/m, the potential energy of thick crust (`gpe_factor` 2), and
@@ -50,10 +51,13 @@ continental lithosphere on Earth (~10²² Pa·s over ~100 km, Tibet; England & M
 et al. 2001). Belts with that viscosity do deform at 10⁻¹⁶–10⁻¹⁵ s⁻¹ (Tibet, Basin and Range,
 Aegean in the GSRM). Neither the viscosity floor, nor smoothing, nor the 1 Myr step creates the
 strain:
+- Ocean rigidity is by construction (`oceanic_min_strength` 0.35 gives η ≥ 3.7·10²⁸ > rigid; 0.1% of the ocean is weak, 90% of its strain ≥ 10⁻¹⁶ is rim), not a result.
 - The velocity solve is instantaneous (a Stokes-like balance). Its strain rate does not depend on
   the time step.
 - The only lag is the under-relaxed viscosity (the geometric mean with the last step). It
   converges and does not oscillate.
+- The 1 Myr step does enter in one place: the collision band's `MIN_OROGENIC_STRAIN` (1%) is applied per step and per addition, i.e. a rate threshold of ~3·10⁻¹⁶ s⁻¹ at dt = 1 Myr (see 3a).
+- Rigid sub-blocks moving through their plate's frame get a least-squares strain estimate with a small curvature error (non-rim rigid median 5·10⁻¹⁹ at 4 subdivisions, 2·10⁻²¹ at 6): negligible. A few non-rim rigid cells reach 3·10⁻¹⁴ (0.3–0.6% of the ≥ 10⁻¹⁶ area), probably cells showing duplicate samples.
 - The floor holds the weak samples together: without it they would be far weaker still
   (s ≈ 0.05 gives 3·10²³).
 
@@ -69,7 +73,7 @@ mechanisms keep too much of it alive:
 `apply_additions_inner` (boundaries.rs) spreads crust stacked in a collision over a band of
 `collision_band_width` = 500 km, rounded to whole rings (`band_rings`: 4 rings at 6 subdivisions,
 2 at 5, 1 at 4). Every continental sample in it that thickens by ≥ 1% (`MIN_OROGENIC_STRAIN`)
-gets `mark_orogeny` → o = 1, the full weakening, whatever the strain.
+gets `mark_orogeny` → o = 1, the full weakening, whatever the strain (if it is thicker than `OROGENIC_THICKNESS` = 35 km afterwards). The 1% is per step and per addition, so it also depends on the step length.
 - The band covers the contact cell plus N rings, so its width is ~(N+1)·L: 600, 720 and 960 km
   at 6, 5 and 4 subdivisions.
 - Because the 1% threshold is easily met, the whole band ends up fully weak.
@@ -91,8 +95,12 @@ such threshold.
 
 Creep at 10⁻¹⁶ s⁻¹ is 0.3% per Myr. Over the 200 Myr healing time that is a steady-state o ≈ 0.6,
 enough to keep the sample weak (a positive feedback: weak → creeps → orogenic → stays weak). The
-measured coherence (|∫dil|/∫|dil|) is 0.6–0.7, so about a third of the gross strain reverses and
-should not count.
+measured coherence (|∫dil|/∫|dil|) is 0.6–0.7, so ~15–20% of the gross strain reverses and
+cancels as much again; the gross count overstates the net shortening. Note that a 10⁻¹⁵ s⁻¹ rate
+threshold (F1) is a rate filter, not a net filter: since only 0.1–0.8% of the surface strains
+that fast, it practically switches off sheet-driven orogenic marking, coherent slow shortening
+included (10⁻¹⁶ s⁻¹ over 100 Myr is ~30% real thickening, which then weakens only through the
+thickness term). A criterion on net (time-averaged) shortening would fit the rationale better.
 
 ### c) Thick crust and young thermal age (physical, partly grid-smeared)
 
@@ -116,7 +124,9 @@ All of it scales with the cell size L:
 1. The collision band and its full weakening are ~(N+1)·L wide (a).
 2. The rim of rigid samples with a strain estimate is one cell (§1).
 3. The thickness spread by stacking and spill rings is in cells.
-4. A weak patch must be ≥ 3 neighbours wide to count, and the drag-driven strain grows with the
+4. First-order upwind transport mixes `orogenic`, `birth` and thickness by mass (`Mixture`), so
+   the weak state diffuses numerically into neighbours at a rate ~u·L.
+5. A weak patch must be ≥ 3 neighbours wide to count, and the drag-driven strain grows with the
    patch width (§2).
 
 At 4 subdivisions (~480 km cells) a single collision belt is ~1000 km wide and fully at the

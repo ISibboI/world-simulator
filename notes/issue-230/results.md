@@ -62,7 +62,7 @@ Single snapshots reach 20% of the surface (46% of the continental crust) at 6 su
 This is the same variability as #249's "outlier seed with 10× continental strain".
 
 **Against the GSRM** (Kreemer et al. 2014):
-- **Oceans:** the plate interiors are rigid as on Earth (95–99% exactly zero).
+- **Oceans:** the plate interiors are rigid (95–99% exactly zero), but by construction (`oceanic_min_strength`), not as a result.
 - **Stable continental interiors:** most continental crust is also exactly zero (68% at 6
   subdivisions). Where it is not zero, the strain rate is not a low background but a
   Tibet/Basin-and-Range level of 10⁻¹⁶–10⁻¹⁵ s⁻¹, in large contiguous patches (maps).
@@ -71,6 +71,8 @@ This is the same variability as #249's "outlier seed with 10× continental strai
 - **Continental share:** 15% (6 subdivisions) to 32% (4 subdivisions) of the continental crust
   deforms. Earth's diffusely deforming continent is roughly 10–15% of the continental area: the
   Alpine–Himalayan belt, western North America, the Andes, East Africa.
+- **Threshold caveat:** the GSRM's deforming zones include many at 10⁻¹⁷–10⁻¹⁶ s⁻¹, while
+  the shares here are counted at ≥ 10⁻¹⁶. The comparison is approximate.
 - **Verdict:** at 6 subdivisions the mean is at the high end of Earth-like, but with too much
   variance (runaway seeds). At 5 and 4 subdivisions it is too high.
 
@@ -122,9 +124,13 @@ below):
 - **F1 + F3:**
   - The resolution ratio of the deforming area (4 vs 6 subdivisions) falls from 2.3× to 1.45×.
   - The ratio of the orogenic-weak area falls from 2.1× to 1.5×.
-- **Seed noise is large** (per-seed means 1–17%). With 4 seeds, differences of ~1 point at 6
-  subdivisions (F3, F1 + F3 vs F1) are not significant. F1's reduction appears consistently at
-  both resolutions.
+- **Seed noise is large** (per-seed means 1–17%), and the runs diverge, so the variants are
+  unpaired. Welch t on per-seed means:
+  - only F1 + F3 at 4 subdivisions is clearly significant (5.4–10.6 vs 12.0–16.8 %, t ≈ 4);
+  - F1 at 4 subdivisions t ≈ 1.7 (p ≈ 0.15), F3 at 4 t ≈ 1.8, F1 at 6 t ≈ 0.7.
+
+  So "F1 helps at both resolutions" and "F3 only at coarse grids" are suggestive, not shown. The
+  orogenic-weak area and the mechanism are the stronger evidence; a decision needs 8+ seeds.
 - **Side effects**, not evaluated in depth: flooded continental crust 28 → 29–32% at 6
   subdivisions (within noise); collision length varies with seed.
 - **Neither fix stops the late growth at 4 subdivisions** (F1 + F3 still reaches 9.5% at
@@ -147,14 +153,23 @@ with gross strain ≥ 0.02 ([net.py](net.py)):
 | 5 | continental | 64 % | 0.55 | 0.18 | 0.62 | 54 % | 65 % |
 | 4 | continental | 76 % | 0.47 | 0.16 | 0.60 | 60 % | 60 % |
 
+- The integrals are kept at a fixed local vertex in the plate frame, while material flows
+  through it (they reset only when crust is newly placed). So ∫dil is the time-integrated
+  divergence at a place, not the strain of one parcel. Persistent divergence still means a net
+  crust flux, so "it moves mass" holds; in aggregate thickening and thinning cancel (Σnet/Σgross
+  = +0.06 at 6, −0.15 at 4 subdivisions), so it redistributes crust.
+- 64% of the strained samples are rigid now (their coherence is 0.77, the weak ones' 0.57): much
+  of the integral is past deforming episodes.
 - About half the continental samples (6 subdivisions) to three quarters (4 subdivisions) are
   strained over a few hundred Myr.
 - Of those, 60% change their thickness by ≥ 10% net. Thickening and thinning are about balanced
   (51–60% thicken), so the sheet redistributes crust within the weak regions:
   - it thickens belts (pushing them to the thickness weakening);
   - it thins and heats others (pushing them to the thermal weakening).
-- The coherence of 0.6–0.7 means about a third of the gross strain reverses sign. F1 targets
-  exactly this: orogenic weakening currently counts the gross shortening, not the net.
+- Coherence 0.6–0.7 is far above noise (~0.04 for random signs over ~400 steps). About 15–20% of
+  the gross strain reverses and cancels as much again. Orogenic weakening counts the gross
+  shortening, not the net. F1 is a rate filter: it removes all slow sheet-driven marking, not only
+  the reversing part (see causes.md 3b).
 - (The `d_thick` diagnostic, the thickness change by transport, also contains advection of
   thickness gradients by moving sub-blocks. Q3 therefore uses the strain integrals.)
 
