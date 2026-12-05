@@ -79,3 +79,46 @@ narrative (both already in results.md): without phase 3's hotter mantle (shallow
 more; more buoyant lithosphere floods less) the land fraction is not a prediction, and the
 t = 0 water world is a generator artefact (its relief is built for today's ocean), not a state
 the planet passes through. The ocean stays 1.5× for the whole run (no regassing until #235).
+
+## Check of the bare epoch-0 start
+
+Independent check (2026-12-05) of "Epoch 0 without sediment" in results.md against `c34f3dd`,
+runs4/{barren,modern}, runs3/barren, #238's runs and analysis4-*.txt.
+
+**Holds.**
+- Code: `Epoch::apply_start` turns `initial_sediment.enabled` off only for `gyr == 0.0` (and
+  never for `--present-day-start`, which returns early); the CLI flag can now only turn the cover
+  off. Tests cover epoch 0 / 0.5 / 4 / present-day / epoch 4 + flag.
+- Modern bit-identity: all 306 snapshots of each of the 4 modern seeds are byte-identical to
+  #238's modern runs (issue-232/runs/modern). The logs differ only by extra diagnostic lines
+  (breakup by stress) and three more parameters printed in the presets line, not in physics.
+- Barren table: every land %, flooded %, felsic, sediment stock and sediment-part value matches
+  analysis4-barren / analysis4-vs3; t = 0 highest point −146 m (seed 0) confirmed; the ~0.6 km
+  (−936 vs −301 m freeboard) offset against the cover start holds; felsic −2% vs #238 −11% holds.
+- Climate table: T, pCO₂, sinks, sources, reservoirs at 1000 Myr, coldest step (15.5–16.6),
+  frozen 0.9% (max 8.8%, seed 6 at 961 Myr) and closure 2.7e-14 all match. No snowball in 8/8.
+- Carbon: cover carbonate ≈ 3.3e20 mol is consistent with the logs (seed 0 at 20 Myr: sediment
+  carbonate 338.8 with the cover vs 13.0 bare). Ratios 3.3/1.9 = 1.7×, 3.3/3.6 = 0.9×, 8.8 → 5.5
+  (−37%) are arithmetically right. "22e18 mol at 20 Myr" is the 8-seed mean (11.9–43.3).
+  The t = 0 values 1.9e20 / 3.6e20 are not in the run logs (first reservoir line at 20 Myr:
+  exogenic 181–208, altered 313–406e18 bare); they are plausible but rest on the separate
+  seed-0 1-Myr measurement, as is the "4.9% land at 1 Myr" (not in runs4; seed 0 has 5.0% at
+  20 Myr, which is below the 9.5% mean).
+
+**Wrong / to correct.**
+1. "half to three quarters of the continental crust flooded" over 100–800 Myr: the means are
+   42–63% (63, 55, 48, 42, 47, 44, 44). Say "about 40–60% (half on average)".
+2. The land column has "–" for the cover start at 200 Myr, but analysis4-vs3 has it: 18.2%.
+3. "the model rebuilds sediment carbonate" undersells that the dropped carbon is not made up:
+   at 1000 Myr sediment carbonate is 1250 vs 1560e18 in the cover start (−310, about the 330
+   dropped); summed exogenic + altered + sediment + crust the bare run still has ~2.1e20 mol
+   (≈ 2/3 of the dropped cover) less. Add: the deficit persists for at least 1 Gyr; it does not
+   affect pCO₂/T (0.524 vs 0.529 bar).
+4. "within the seed spread of the cover start" is true for the means (18.3 ± 0.8 vs 19.0 ± 0.6 °C),
+   but 7 of 8 seeds are cooler (ΔT 200–1000 Myr −0.05 to −1.38 K, mean −0.7 K) and frozen area
+   doubles (0.4 → 0.9%). Worth one clause; vs #238 the bare start is +1.2 K warmer.
+5. Minor: sea level range ~740–860 m (857 at 600 Myr), not –850.
+
+**Presentation.** Fair overall: the water-world start, the decision about the dropped carbon and
+the comparison with both #238 and the cover start are clearly shown. With corrections 1, 3 and 4
+it does not overstate the recovery or the climate equivalence.

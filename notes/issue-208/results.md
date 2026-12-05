@@ -170,9 +170,11 @@ measured at 1 Myr with and without the cover: 329.9 vs 1.1 × 10¹⁸ mol of sed
 That is **1.7× the exogenic carbon** at the start (1.9 × 10²⁰ mol, 0.54 bar) and **0.9× the altered
 sea floor** at the start (3.6 × 10²⁰ mol). By default it is dropped: the planet starts with
 ~37% less surface carbon (8.8 → 5.5 × 10²⁰ mol in exogenic + altered + sediment). It matters for
-the inventory but not for the climate within the run: the CO₂ is set by the start's forcing and
-the fluxes, and the model rebuilds sediment carbonate by precipitation (22 × 10¹⁸ mol at 20 Myr,
-1.25 × 10²¹ mol at 1000 Myr vs 1.48 × 10²¹ in #238). **Decision for Sebastian:** drop it (now),
+the inventory but not for the CO₂ (0.524 vs 0.529 bar over 200–1000 Myr), which the start's
+forcing and the fluxes set. The deficit lasts: the model precipitates new sediment carbonate (22
+× 10¹⁸ mol at 20 Myr, 8-seed mean), but at 1000 Myr it holds 1.25 × 10²¹ mol against 1.56 × 10²¹
+with the cover start, and all reservoirs together are still ~2.1 × 10²⁰ mol short, about two
+thirds of the dropped carbon. **Decision for Sebastian:** drop it (now),
 or add it to another start reservoir (atmosphere and ocean CO₂, or the altered crust).
 
 ### Barren default, 8 seeds × 1000 Myr
@@ -186,7 +188,7 @@ the sea-level rise caused by sediment (m).
 | 1 (seed 0) | – / – / **4.9** | | | | | |
 | 20 | 31.4 / 18.1 / **9.5** (5–16) | 77 | 17.9 | 0.36 | 0.06 | 7 |
 | 100 | 28.4 / 17.8 / **15.1** | 63 | 17.3 | 1.5 | 0.6 | 39 |
-| 200 | 29.8 / – / **17.4** | 55 | 17.2 | 2.8 | 1.4 | 80 |
+| 200 | 29.8 / 18.2 / **17.4** | 55 | 17.2 | 2.8 | 1.4 | 80 |
 | 500 | 29.7 / 21.9 / **19.5** | 47 | 17.3 | 4.3 | 2.0 | 118 |
 | 1000 | 30.1 / 18.7 / **24.7** (19–31) | 32 | 17.8 | 5.8 | 2.7 | 171 |
 
@@ -195,10 +197,10 @@ the sea-level rise caused by sediment (m).
 - **Land and flooding.** The bare start is a water world at t = 0 (highest point −146 m, seed
   0): without the platform cover's lower density and the shelf fill, the bare continents stand
   ~0.6 km lower against the 1.5× ocean. Land appears in the first step (4.9%, seed 0), 9.5% at
-  20 Myr, ~15–20% over 100–800 Myr with half to three quarters of the continental crust flooded,
+  20 Myr, ~15–21% over 100–800 Myr with about 40–60% of the continental crust flooded,
   and 25% at 1000 Myr.
-- **Sea level** (dry offset) stays ~740–850 m above #238's start datum throughout; the sediment
-  part grows from 0 to +171 m in 1000 Myr (#238: +60 m at the start, ~+200 m later).
+- **Sea level** (dry offset) stays ~740–860 m above #238's start datum throughout; the sediment
+  part grows from 0 to +171 m in 1000 Myr (#238: +60 m at the start, +180–230 m over 500–1000 Myr).
 - **Own sediment.** The model builds its continental cover from erosion at ~0.6 × 10⁸ Gt per 100
   Myr: 1.5 at 100 Myr, 2.8 at 200, 4.3 at 500, **5.8 × 10⁸ Gt at 1000 Myr**, about the generated
   cover of #238 (6.2) after ~1 Gyr. The sea floor's sediment grows to 2.7 × 10⁸ Gt.
@@ -220,6 +222,9 @@ the sea-level rise caused by sediment (m).
 | exogenic / altered / sediment carbonate at 1000 Myr (10¹⁸ mol) | 130 / 611 / 1480 | 148 / 602 / 1560 | 156 / 664 / 1250 |
 | closure (max, relative) | ~1e-14 | 2.3e-14 | **2.7e-14** |
 
-No glaciation and no snowball in 8 of 8 seeds; the climate is within the seed spread of the
-cover start. The carbon books close with the smaller initial inventory (the ledger starts from
+No glaciation and no snowball in 8 of 8 seeds. The means are within the seed spread of the cover
+start, but 7 of 8 seeds are cooler (−0.7 K over 200–1000 Myr) and the frozen share doubles
+(0.4 → 0.9%): more of the continental crust is flooded and dark early on, but the bare crust
+erodes less into the sea… the net is a little less warming; against #238 the bare start is 1.2 K
+warmer. The carbon books close with the smaller initial inventory (the ledger starts from
 the generated state).
