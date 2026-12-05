@@ -56,7 +56,7 @@ use crate::isostasy::{ARC_DENSITY, OCEANIC_DENSITY};
 use crate::planet::{
     CoverCohort, CoverExport, CoverTurnover, EXPORT_DESTINATIONS, Planet, PlanetStatistics,
 };
-use crate::presets::{Biosphere, Epoch, Parameters};
+use crate::presets::{Biosphere, Epoch, Parameters, Start};
 use crate::sphere::SphereMesh;
 use crate::tectonics::{
     CoverBudget, CoverTerm, InitialConfiguration, MassLedger, MaterialBudget, PLUME_CRUST_DENSITY,
@@ -91,7 +91,9 @@ struct Cli {
     #[arg(long)]
     plates: Option<usize>,
 
-    /// Fraction of the surface initially covered by continental crust.
+    /// Fraction of the surface initially covered by continental crust, at every epoch (#208:
+    /// the net crust volume was near today's since the early Archean; Korenaga, 2018). The
+    /// tectonics then builds and recycles it.
     #[arg(long, default_value_t = 0.4)]
     continental_fraction: f64,
 
@@ -145,7 +147,8 @@ struct Cli {
     #[arg(long)]
     no_reduced_gases: bool,
 
-    /// Start with a bare planet instead of an initial sediment cover.
+    /// Start with a bare planet instead of an initial sediment cover (at epoch 0, right after
+    /// the oceans rained out, the default start is bare anyway, #208).
     #[arg(long)]
     no_initial_sediment: bool,
 
@@ -220,10 +223,22 @@ struct Cli {
     /// simulate, and a run that would pass it is shortened to end there). Sets the solar constant of the Sun, which then brightens during the run (~1% per
     /// 100 Myr; `--set temperature.solar_brightening=0` keeps it), and, unless `--co2` is given, a
     /// greenhouse forcing that offsets the difference to today's Sun at the start (in the future
-    /// at most down to an atmosphere without CO₂, −30 W/m²). The carbon cycle then changes the
-    /// CO₂ and the forcing during the run (unless `--no-carbon-cycle`). See `presets::Epoch`.
+    /// at most down to an atmosphere without CO₂, −30 W/m²; at epoch 0 ~0.5 bar of CO₂, the
+    /// atmosphere after the early drawdown into the sea floor). The carbon cycle then changes the
+    /// CO₂ and the forcing during the run (unless `--no-carbon-cycle`). Unless
+    /// `--present-day-start` is given, it also sets the initial ocean volume (#208): 1.5 times
+    /// today's at epoch 0, today's from epoch 4 on (a hotter mantle held less water; the young
+    /// continents start largely under water), and at epoch 0 no initial sediment (no erosion
+    /// history yet). See `presets::Epoch`.
     #[arg(long, default_value_t = sun::EARLIEST_EPOCH)]
     epoch: f64,
+
+    /// Start every epoch with today's ocean volume and the generated sediment cover, as before
+    /// #208. By default the epoch sets them: a young planet starts with a larger ocean (its
+    /// hotter mantle held less water), and at epoch 0, right after the oceans rained out,
+    /// without sediment.
+    #[arg(long)]
+    present_day_start: bool,
 
     /// CO₂ relative to the pre-industrial 280 ppm at the start; the greenhouse forcing becomes
     /// 5.35 ln(ratio) W/m², plus 0.39 ln²(ratio) above 1 (at least −30 W/m², no CO₂), instead of
@@ -587,12 +602,20 @@ impl Cli {
     /// (`--set`), which are also returned in order.
     fn parameters(&self) -> anyhow::Result<(Parameters, Vec<(&str, f64)>)> {
         let epoch = Epoch::new(self.epoch, self.co2)?;
-        let mut parameters = Parameters::new(EARTH_RADIUS, self.biosphere, epoch);
+        let start = if self.present_day_start {
+            Start::PresentDay
+        } else {
+            Start::Epoch
+        };
+        let mut parameters = Parameters::with_start(EARTH_RADIUS, self.biosphere, epoch, start);
         let params = &mut parameters.tectonics;
         params.continental_fraction = self.continental_fraction;
         params.initial = self.initial;
         params.matching.verify = self.verify_matching;
-        params.initial_sediment.enabled = !self.no_initial_sediment;
+        // The epoch may already have left the cover out (epoch 0 starts bare, #208).
+        if self.no_initial_sediment {
+            params.initial_sediment.enabled = false;
+        }
         params.track_material_budget = self.material_budget;
         params.breakup.diagnose = self.plate_log.is_some();
         parameters.carbon.enabled = !self.no_carbon_cycle;
@@ -690,6 +713,9 @@ fn build_planet(cli: &Cli) -> anyhow::Result<Planet> {
         ga = sun::PRESENT_EPOCH - cli.epoch,
         solar_constant_at_start = parameters.temperature.orbit.solar_constant,
         greenhouse_forcing = parameters.temperature.greenhouse_forcing,
+        continental_fraction = parameters.tectonics.continental_fraction,
+        ocean_volume = parameters.tectonics.ocean_volume,
+        cover_carbonate = parameters.tectonics.initial_sediment.platform_carbonate,
         "Planet presets (after the overrides; `--set temperature.solar_constant` does not \
          change the greenhouse forcing)"
     );
@@ -2600,4 +2626,50 @@ fn log_sediment_reservoirs(statistics: &PlanetStatistics) {
         100.0 * r.shelf_on_oceanic,
         100.0 * r.shelf_on_filled_basins,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The epoch sets the start's ocean (#208), the continental crust is 40% at every epoch;
+    /// `--continental-fraction` and `--set ocean_volume=` override them, and
+    /// `--present-day-start` gives today's ocean.
+    #[test]
+    fn the_epoch_start_and_its_overrides() {
+        let start = |args: &[&str]| {
+            let cli = Cli::parse_from([&["world-simulator"], args].concat());
+            let (parameters, _) = cli.parameters().unwrap();
+            (
+                parameters.tectonics.continental_fraction,
+                parameters.tectonics.ocean_volume / 1.335e18,
+            )
+        };
+        let close =
+            |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() < 1e-12 && (b - d).abs() < 1e-12;
+        assert!(close(start(&[]), (0.4, 1.5)));
+        // Epoch 0 starts without sediment, later epochs and the present-day start with it.
+        let cover = |args: &[&str]| {
+            let cli = Cli::parse_from([&["world-simulator"], args].concat());
+            cli.parameters()
+                .unwrap()
+                .0
+                .tectonics
+                .initial_sediment
+                .enabled
+        };
+        assert!(!cover(&[]));
+        assert!(cover(&["--epoch", "0.5"]));
+        assert!(cover(&["--present-day-start"]));
+        assert!(cover(&["--epoch", "4"]));
+        assert!(!cover(&["--epoch", "4", "--no-initial-sediment"]));
+        assert!(close(start(&["--epoch", "2"]), (0.4, 1.25)));
+        assert!(close(start(&["--epoch", "4"]), (0.4, 1.0)));
+        assert!(close(start(&["--present-day-start"]), (0.4, 1.0)));
+        assert!(close(start(&["--continental-fraction", "0.3"]), (0.3, 1.5)));
+        assert!(close(
+            start(&["--set", "ocean_volume=1.335e18"]),
+            (0.4, 1.0)
+        ));
+    }
 }

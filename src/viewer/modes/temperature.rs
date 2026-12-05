@@ -267,7 +267,13 @@ mod tests {
         use super::super::super::plate_colors::PlateColors;
         use super::super::super::{Fields, arrows, cell_infos, surface_vertices};
         use clap::Parser;
-        let cli = crate::Cli::parse_from(["world-simulator", "--subdivisions", "3"]);
+        // Today's ocean: under the young planet's larger ocean the continents start flooded (#208).
+        let cli = crate::Cli::parse_from([
+            "world-simulator",
+            "--subdivisions",
+            "3",
+            "--present-day-start",
+        ]);
         let planet = crate::build_planet(&cli).unwrap();
         let cells = cell_infos(&planet);
         let mesh = planet.tectonics().mesh();
