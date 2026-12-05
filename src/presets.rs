@@ -13,8 +13,8 @@
 //! - [`Start`]: the planet right after its oceans condensed. The Sun is that of epoch 0 (Gough,
 //!   1981; it then brightens with the simulated time, #149); the ocean is 1.5 times today's
 //!   ([`EARLY_OCEAN_FACTOR`]), there is no sediment yet, the sea floor is unaltered, and the
-//!   exogenic carbon is a prescribed inventory ([`START_CARBON`]: 10 bar of CO₂ by its own
-//!   molar mass, ~7 bar as the model counts it), or the CO₂ of
+//!   exogenic carbon is a prescribed inventory ([`START_CARBON`]: 10 bar of CO₂ by the real
+//!   laws, ~7.3 bar as the model counts it), or the CO₂ of
 //!   `--co2`.
 //!
 //! The CO₂ of the start and its forcing are the start of the carbon cycle ([`crate::carbon`],
@@ -169,26 +169,30 @@ pub fn barren(
 
 /// The exogenic carbon (mol) of the start, in the atmosphere and the ocean (#245; Sebastian's
 /// decision on #250: one explicit number of moles; [`CarbonParams::start_carbon`],
-/// `--set carbon.start_carbon=`): 1.97 × 10²¹ mol, the carbon of 10 bar of CO₂ at sea level at
-/// 20 °C, counted with CO₂'s own molar mass:
+/// `--set carbon.start_carbon=`): 2.02 × 10²¹ mol, the CO₂ of 10 bar of CO₂ partial pressure
+/// in the air (20 °C) in equilibrium with the ocean (10 °C), by the real laws (derivation:
+/// `notes/issue-245/start_carbon.py`):
 ///
-/// - atmosphere: `n = p A / (g M_CO₂)` with p = 10⁶ Pa, A = 4π (6371 km)² = 5.1006 × 10¹⁴ m²,
-///   g = 9.81 m/s² and M_CO₂ = 44.01 g/mol: 1.181 × 10²¹ mol;
-/// - ocean (the start's 1.5× ocean, 2.053 × 10²¹ kg), by the model's partition
-///   ([`crate::carbon::exogenic_carbon`]): the carbonate buffer's DIC, `2 × 10⁻³ mol/kg ·
-///   (p/280 ppm)^(1/3)` = 0.0659 mol/kg, plus the dissolved CO₂ at the solubility of 20 °C
-///   instead of the model's fixed 0.04 mol/(kg bar): K₀ = 0.0324 mol/(kg atm) = 0.0320 mol/(kg
-///   bar) for sea water of salinity 35 (Weiss, 1974), 0.320 mol/kg at 10 bar: 0.386 mol/kg,
-///   7.92 × 10²⁰ mol;
-/// - together 1.973 × 10²¹ mol.
+/// - atmosphere: `p = n M_CO₂ g / A` with p = 10⁶ Pa, M_CO₂ = 44.01 g/mol, g = 9.81 m/s² and
+///   A = 4π (6371 km)² = 5.1006 × 10¹⁴ m² (the temperature does not enter): 1.181 × 10²¹ mol;
+/// - ocean, the start's 1.5× ocean (2.053 × 10²¹ kg), salinity 35, 10 °C: dissolved CO₂ by
+///   Henry's law with the fugacity, K₀ = 0.0439 mol/(kg atm) (Weiss, 1974) and the fugacity
+///   coefficient 0.943 (Weiss's virial coefficient): 0.408 mol/kg; with today's alkalinity of
+///   2.3 mmol/kg (the start has no carbonate to dissolve) and K₁, K₂ of Lueker et al. (2000)
+///   the ocean is at pH 3.8 and holds 2.5 mmol/kg of HCO₃⁻ and ~10⁻⁸ of CO₃²⁻: DIC
+///   0.411 mol/kg, 8.43 × 10²⁰ mol (an ocean saturated with calcite instead would hold
+///   0.577 mol/kg, 2.37 × 10²¹ mol in all);
+/// - together 2.025 × 10²¹ mol.
 ///
-/// The model itself converts the atmosphere's moles to pCO₂ with the molar mass of air
-/// (29 g/mol) and partitions with its fixed K₀, so it reads this inventory as **7.08 bar** of CO₂
-/// (1.27 × 10²¹ mol in the air), with a forcing of +94.3 W/m², far beyond the fit of
-/// [`co2_forcing`] (valid to 36 times today's CO₂; this is ~25 000 times; #243 is to derive the
-/// greenhouse effect from the atmosphere's composition and pressure). The other gases keep their
-/// background; #247 is to set their start explicitly. The climate model itself keeps a 1 atm
-/// atmosphere (#243, #247).
+/// The model's own laws are those of a trace gas: it converts the atmosphere's moles to pCO₂
+/// with the molar mass of air (29 g/mol) and partitions with a fixed solubility (0.04 mol/(kg
+/// bar)) and buffer ([`crate::carbon::exogenic_carbon`]; #247 is to fix the conversion, #252 the
+/// solubility's temperature), so it reads this inventory as **7.26 bar** of CO₂, with a forcing
+/// of +94.7 W/m², far beyond the fit of [`co2_forcing`] (valid to 36 times today's CO₂; this is
+/// ~26 000 times; #243 is to derive the greenhouse effect from the atmosphere's composition and
+/// pressure). The weathering laws are not made for bar-level CO₂ either (#251). The other gases
+/// keep their background; #247 is to set their start explicitly. The climate model itself keeps
+/// a 1 atm atmosphere (#243, #247).
 ///
 /// Right after the oceans rained out, the carbon that a planet with a history keeps in
 /// sedimentary carbonate and altered sea floor is still CO₂ of the atmosphere and the ocean
@@ -200,7 +204,7 @@ pub fn barren(
 /// unaltered sea floor, then reduces. Before #245 the start's CO₂ was derived (the forcing that
 /// offsets the faint Sun, the carbonate of a generated sediment cover and the seafloor law's
 /// alteration of the start's sea floor: ~1.7 bar, 5.2 × 10²⁰ mol plus the sea floor's share).
-pub const START_CARBON: f64 = 1.97e21;
+pub const START_CARBON: f64 = 2.02e21;
 
 /// The ocean volume at the start relative to today's (#208, #239): 1.5. A hotter mantle stores
 /// less water in its minerals (Dong et al., 2021, AGU Adv. 2: 2.3 ocean masses today, 0.7 for a
@@ -521,13 +525,18 @@ mod tests {
         assert_eq!(parameters.temperature.solar_constant(500.0), 1300.0);
     }
 
-    /// The start's inventory is that of 10 bar of CO₂ at 20 °C by CO₂'s molar mass; the model
-    /// counts it as ~7.1 bar, with a forcing far beyond the fit.
+    /// The start's inventory is that of 10 bar of CO₂ in the air by its molar mass, with the
+    /// ocean's share at 10 °C (`notes/issue-245/start_carbon.py`); the model counts it as
+    /// ~7.3 bar, with a forcing far beyond the fit.
     #[test]
     fn the_start_carbon_is_ten_bar_of_co2() {
         let parameters = Parameters::new(RADIUS, Start::default());
         let ocean = crate::carbon::ocean_mass(parameters.tectonics.ocean_volume);
         let area = 4.0 * std::f64::consts::PI * RADIUS * RADIUS;
+        // The derivation: the atmosphere by CO₂'s molar mass, the ocean's DIC of 0.411 mol/kg.
+        let derived = 1e6 * area / (9.81 * 0.04401) + 0.4108 * ocean;
+        assert!((derived / START_CARBON - 1.0).abs() < 3e-3, "{derived:e}");
+        // As the model counts it.
         let carbon = |bar: f64| {
             crate::carbon::exogenic_carbon(
                 &parameters.carbon,
@@ -536,17 +545,9 @@ mod tests {
                 area,
             )
         };
-        // The derivation of the constant: the atmosphere by CO₂'s molar mass, the ocean by the
-        // buffer and the solubility of 20 °C.
-        let atmosphere = 1e6 * area / (9.81 * 0.04401);
-        let ratio = 10.0 / crate::carbon::REFERENCE_PRESSURE;
-        let dissolved = ocean * (2e-3 * math::cbrt(ratio) + 0.0324 / 1.01325 * 10.0);
-        let derived = atmosphere + dissolved;
-        assert!((derived / START_CARBON - 1.0).abs() < 2e-3, "{derived:e}");
-        // As the model counts it.
-        assert!(carbon(7.0) < START_CARBON && START_CARBON < carbon(7.15));
-        let forcing = co2_forcing(7.08 / crate::carbon::REFERENCE_PRESSURE);
-        assert!((93.8..94.8).contains(&forcing), "{forcing}");
+        assert!(carbon(7.2) < START_CARBON && START_CARBON < carbon(7.35));
+        let forcing = co2_forcing(7.26 / crate::carbon::REFERENCE_PRESSURE);
+        assert!((94.2..95.2).contains(&forcing), "{forcing}");
     }
 
     #[test]

@@ -206,7 +206,7 @@ struct Cli {
     lake_climate_contrast: bool,
 
     /// CO₂ relative to the pre-industrial 280 ppm at the start, instead of the start's exogenic
-    /// carbon inventory (1.97e21 mol, 10 bar of CO₂ by its own molar mass, ~7 bar as the model
+    /// carbon inventory (2.02e21 mol, 10 bar of CO₂ by the real laws, ~7.3 bar as the model
     /// counts it; `--set carbon.start_carbon=` changes it); the greenhouse forcing becomes
     /// 5.35 ln(ratio) W/m²,
     /// plus 0.39 ln²(ratio) above 1 (at least −30 W/m², no CO₂). The planet is barren and starts
@@ -2677,7 +2677,7 @@ mod tests {
     }
 
     /// The start has 1.5 times today's ocean (#208), 40% continental crust and its exogenic
-    /// carbon (1.97e21 mol); `--continental-fraction` and `--set` override them, e.g. the
+    /// carbon (2.02e21 mol); `--continental-fraction` and `--set` override them, e.g. the
     /// test-only start with today's ocean ([`TODAY_LIKE_START`]).
     #[test]
     fn the_start_and_its_overrides() {
