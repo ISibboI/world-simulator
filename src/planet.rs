@@ -522,6 +522,8 @@ pub struct PlanetStatistics {
     pub gyre_transport: f64,
     /// Solar constant of the climate in W/m² (the sun brightens during the run).
     pub solar_constant: f64,
+    /// Day length of the climate in hours (tidal braking, #208).
+    pub day_length: f64,
     /// The carbon cycle after the last step (#154): CO₂, forcing, sources and sinks.
     pub carbon: CarbonState,
     /// The escape after the last step (#210); `None` when it is off.
@@ -1905,6 +1907,8 @@ impl Planet {
     /// Solves the water cycle on the climate's `elevation`, with the evaporation of the lakes of
     /// the last erosion step as a moisture source (#126).
     fn update_water_cycle(&mut self, elevation: &[f64]) {
+        // The water cycle sees the rotation of the temperature model's update (#208).
+        self.climate.set_rotation(self.temperature.rotation());
         let fields = self.temperature.fields();
         self.climate.update(
             elevation,
@@ -2154,6 +2158,7 @@ impl Planet {
             land_seasonal_range: mean(&mut land.iter().copied(), &|c| fields.seasonal_range(c)),
             gyre_transport: fields.gyre_transport,
             solar_constant: fields.solar_constant,
+            day_length: fields.day_length,
             carbon: *self.carbon.state(),
             // Once it has taken a step.
             escape: (self.escape.params().enabled && self.escape.state().xuv > 0.0)

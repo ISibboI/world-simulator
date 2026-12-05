@@ -49,6 +49,7 @@
 use crate::math;
 use std::f64::consts::{PI, TAU};
 
+use crate::rotation::Rotation;
 use crate::sphere::SphereMesh;
 
 /// Orbit and rotation axis of the planet. Defaults are Earth's.
@@ -158,6 +159,14 @@ pub struct TemperatureParams {
     pub heat_transport: f64,
     /// Coefficient of local two-dimensional heat diffusion, in W/m²/K.
     pub local_heat_transport: f64,
+    /// Length of the day in hours (#208): positive for a fixed day, 0 for the tidal history of
+    /// [`crate::rotation::day_length`], which the start of a run sets
+    /// ([`crate::presets::Start`]). The rotation rate scales the eddy heat transport
+    /// ([`Self::heat_transport`], [`Self::local_heat_transport`]), moves the wind belts (and with
+    /// them [`Self::subduction_latitude`] and [`Self::free_air_latitude`], which are Earth's) and
+    /// sets the Coriolis parameter of the ocean currents; see [`crate::rotation`]. At 24 h
+    /// (the default, Earth's) the climate is exactly that of today's rotation.
+    pub day_length: f64,
     /// Number of equal-area latitude bands for the meridional heat transport.
     pub latitude_bands: usize,
     /// Planetary albedo (including clouds) over ice-free ocean: `a + b P₂(sin φ)`, the mean `a`
@@ -323,6 +332,7 @@ impl Default for TemperatureParams {
             inversion_strength: 0.0,
             heat_transport: 0.45,
             local_heat_transport: 0.05,
+            day_length: crate::rotation::PRESENT_DAY_LENGTH,
             latitude_bands: 18,
             ocean_albedo: 0.31,
             ocean_albedo_latitude: 0.18,
@@ -410,6 +420,7 @@ impl TemperatureParams {
             "inversion_strength" => &mut self.inversion_strength,
             "heat_transport" => &mut self.heat_transport,
             "local_heat_transport" => &mut self.local_heat_transport,
+            "day_length" => &mut self.day_length,
             "ocean_albedo" => &mut self.ocean_albedo,
             "ocean_albedo_latitude" => &mut self.ocean_albedo_latitude,
             "sea_ice_albedo" => &mut self.sea_ice_albedo,
@@ -466,8 +477,6 @@ const EARTH_RADIUS: f64 = 6.371e6;
 /// Annual mean land temperature (°C, at sea level) assumed before the first year of the
 /// spin-up, which decides the ice sheets of that year: warm enough that there are none.
 const ICE_FREE_START: f64 = 40.0;
-/// Angular velocity of the rotation in rad/s.
-const EARTH_ROTATION: f64 = 7.292e-5;
 /// Specific heat capacity of sea water in J/kg/K.
 const WATER_HEAT_CAPACITY: f64 = 3990.0;
 /// Heat capacity of water per volume in J/m³/K, which turns a mixed-layer depth into a heat
@@ -528,6 +537,8 @@ pub struct TemperatureFields {
     pub gyre_transport: f64,
     /// The solar constant (W/m²) of the last update, raised by the sun's brightening.
     pub solar_constant: f64,
+    /// The day length (hours) of the last update (#208).
+    pub day_length: f64,
     /// Global mean net radiation at the top of the atmosphere (absorbed sunlight minus outgoing
     /// longwave radiation, W/m²) over the last simulated year of the update: positive while the
     /// climate still warms towards its equilibrium (the mixed layer takes a few years, an
@@ -647,6 +658,8 @@ pub struct TemperatureModel {
     spun_up: bool,
     /// The volcanic and dust sources of cloud nuclei the next update uses (#204).
     aerosol_sources: crate::aerosol::Sources,
+    /// The rotation of the last update (#208).
+    rotation: Rotation,
     fields: TemperatureFields,
 }
 
@@ -764,12 +777,18 @@ impl TemperatureModel {
             warmest_season: vec![ICE_FREE_START; fine.len()],
             spun_up: false,
             aerosol_sources: crate::aerosol::Sources::default(),
+            rotation: Rotation::PRESENT,
             fields: TemperatureFields::default(),
         }
     }
 
     pub fn fields(&self) -> &TemperatureFields {
         &self.fields
+    }
+
+    /// The rotation of the last update (#208; today's before the first).
+    pub fn rotation(&self) -> Rotation {
+        self.rotation
     }
 
     pub fn params(&self) -> &TemperatureParams {
@@ -832,6 +851,8 @@ impl TemperatureModel {
         lake_depth: Option<&[f64]>,
         time: f64,
     ) {
+        self.rotation = Rotation::of_run(self.params.day_length, time);
+        let rotation = self.rotation;
         let params = &self.params;
         let orbit = OrbitParams {
             solar_constant: params.solar_constant(time),
@@ -972,7 +993,9 @@ impl TemperatureModel {
 
         // Hexagonal-lattice discretisation of the Laplacian on the unit sphere.
         let spacing = self.coarse.mean_edge_angle();
-        let coupling = params.local_heat_transport * 2.0 / (3.0 * spacing * spacing);
+        // The eddies' transport scales with the rotation (#208; exactly 1 at today's).
+        let eddy_factor = rotation.eddy_diffusivity_factor();
+        let coupling = params.local_heat_transport * eddy_factor * 2.0 / (3.0 * spacing * spacing);
 
         let bands = params.latitude_bands;
         let mut band_cells = vec![0usize; bands];
@@ -986,7 +1009,7 @@ impl TemperatureModel {
         }
         let mut band_temperature = vec![0.0; bands];
         let mut band_flux = vec![0.0; bands];
-        let band_diffusion = vec![params.heat_transport; bands - 1];
+        let band_diffusion = vec![params.heat_transport * eddy_factor; bands - 1];
         let mut interface_flux = vec![0.0; bands - 1];
         let mut transport_sum = vec![0.0; bands - 1];
 
@@ -1076,7 +1099,10 @@ impl TemperatureModel {
 
         // Wind-driven ocean heat transport by the subtropical cells across every band interface:
         // the poleward Ekman mass transport under the trade winds, M = −τ_x f / (f² + r²) per
-        // metre (kg/m/s, northward), times the width of the ocean.
+        // metre (kg/m/s, northward), times the width of the ocean. The subtropical cells end with
+        // the trade winds, at Earth's subduction latitude in the latitude of Earth's circulation
+        // (#208).
+        let subduction_latitude = rotation.actual_latitude(params.subduction_latitude);
         let mut band_ocean = vec![0.0; bands];
         for cell in 0..coarse_count {
             band_ocean[self.band[cell]] += ocean_fraction[cell];
@@ -1088,11 +1114,12 @@ impl TemperatureModel {
             .map(|b| {
                 let x = -1.0 + (b + 1) as f64 * 2.0 / bands as f64;
                 let latitude = math::asin(x);
-                let stress = crate::climate::surface_wind_stress(latitude.to_degrees(), 4.5);
-                if stress >= 0.0 || latitude.to_degrees().abs() > params.subduction_latitude {
+                let stress =
+                    crate::climate::surface_wind_stress(latitude.to_degrees(), 4.5, &rotation);
+                if stress >= 0.0 || latitude.to_degrees().abs() > subduction_latitude {
                     return 0.0;
                 }
-                let f = 2.0 * EARTH_ROTATION * math::sin(latitude);
+                let f = 2.0 * rotation.angular_velocity() * math::sin(latitude);
                 let mass = -stress * f / (f * f + params.equatorial_friction.powi(2));
                 let width = 2.0
                     * PI
@@ -1105,7 +1132,7 @@ impl TemperatureModel {
             .collect();
         // The bands holding the subduction latitude in the south and the north.
         let subduction_band = |sign: f64| {
-            let x = math::sin(sign * params.subduction_latitude.to_radians());
+            let x = math::sin(sign * subduction_latitude.to_radians());
             (((x + 1.0) / 2.0 * bands as f64) as usize).min(bands - 1)
         };
         let subduction = [subduction_band(-1.0), subduction_band(1.0)];
@@ -1117,8 +1144,9 @@ impl TemperatureModel {
         let gyres = self.gyre_model.solve(
             &self.coarse,
             &is_ocean,
-            &|latitude| crate::climate::surface_wind_stress(latitude, 4.5),
+            &|latitude| crate::climate::surface_wind_stress(latitude, 4.5, &rotation),
             params.gyre_friction,
+            &rotation,
         );
         let cell_area = 4.0 * PI * EARTH_RADIUS * EARTH_RADIUS / coarse_count as f64;
         let mut gyre_heat = vec![0.0; coarse_count];
@@ -1738,6 +1766,7 @@ impl TemperatureModel {
             snow_radiative_effect: snow_effect
                 / ((seasons * params.substeps_per_season) as f64 * coarse_count as f64),
             solar_constant: orbit.solar_constant,
+            day_length: rotation.day_length(),
             toa_imbalance: toa_imbalance
                 / ((seasons * params.substeps_per_season) as f64 * coarse_count as f64),
             planetary_albedo: reflected / incoming.max(1e-12),
@@ -1795,7 +1824,8 @@ impl TemperatureModel {
     /// Shift (K) of the annual mean temperature of the fine land cell `fine` at `elevation` (m)
     /// towards the free troposphere (see [`TemperatureParams::free_air_height`]): never
     /// negative, growing with elevation, and fading out between
-    /// [`TemperatureParams::free_air_latitude`] and 15° beyond it.
+    /// [`TemperatureParams::free_air_latitude`] (moved with the Hadley cell, #208) and 15° beyond
+    /// it.
     fn free_air_shift(&self, fine: usize, elevation: f64) -> f64 {
         let params = &self.params;
         if params.free_air_height <= 0.0 {
@@ -1804,7 +1834,9 @@ impl TemperatureModel {
         let latitude = self.coarse_latitude[self.fine_to_coarse[fine] as usize]
             .abs()
             .to_degrees();
-        let tropical = ((params.free_air_latitude + 15.0 - latitude) / 15.0).clamp(0.0, 1.0);
+        // The tropics of the free troposphere are the Hadley circulation (#208).
+        let free_air_latitude = self.rotation.actual_latitude(params.free_air_latitude);
+        let tropical = ((free_air_latitude + 15.0 - latitude) / 15.0).clamp(0.0, 1.0);
         let base = params.free_air_base.min(params.free_air_height - 1.0);
         let high = ((elevation - base) / (params.free_air_height - base)).clamp(0.0, 1.0);
         high * tropical
@@ -2108,6 +2140,51 @@ mod tests {
             }
         }
         assert!((sum / weight - 1361.0 / 4.0).abs() < 2.0);
+    }
+
+    #[test]
+    fn faster_rotation_steepens_the_equator_to_pole_gradient() {
+        let mesh = SphereMesh::icosphere(4);
+        let elevation = vec![-4000.0; mesh.len()];
+        let run = |day_length: f64, time: f64| {
+            let params = TemperatureParams {
+                day_length,
+                // The Sun of the start at any time, to compare the rotation alone.
+                solar_brightening: 0.0,
+                spin_up_years: 10,
+                ..TemperatureParams::default()
+            };
+            let mut model = TemperatureModel::new(&mesh, params);
+            model.update(&elevation, None, &[], None, time);
+            model.fields().clone()
+        };
+        let band = |fields: &TemperatureFields, low: f64, high: f64| {
+            let cells: Vec<usize> = (0..mesh.len())
+                .filter(|&c| (low..high).contains(&math::asin(mesh.vertex(c as u32).z).abs()))
+                .collect();
+            cells.iter().map(|&c| fields.annual_mean[c]).sum::<f64>() / cells.len() as f64
+        };
+        // Today's rotation, fixed or from the tidal history at the present, is bit for bit the
+        // climate of a 24 h day.
+        let today = run(24.0, 0.0);
+        let history = run(0.0, 4000.0);
+        assert_eq!(history.day_length, 24.0);
+        for (a, b) in today.annual_mean.iter().zip(&history.annual_mean) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
+        // The start's 13.2 h day: weaker eddies and ocean currents, a steeper gradient.
+        let early = run(0.0, 0.0);
+        assert!((early.day_length - 13.2).abs() < 1e-12);
+        let gradient = |f: &TemperatureFields| {
+            band(f, 0.0, 10f64.to_radians()) - band(f, 70f64.to_radians(), 1.6)
+        };
+        assert!(
+            gradient(&early) > gradient(&today) + 3.0,
+            "{} vs {}",
+            gradient(&early),
+            gradient(&today)
+        );
+        assert!(band(&early, 0.0, 10f64.to_radians()) > band(&today, 0.0, 10f64.to_radians()));
     }
 
     #[test]
