@@ -16,8 +16,8 @@ biogenic pelagic sediment). The ocean holds 1.5 times today's water (a hotter ma
 the continents, ~40% of the surface, start largely under water), there is no sediment yet, the
 sea floor is unaltered, and the carbon of the carbonate and alteration that have not formed yet
 is CO₂ of the atmosphere and the ocean (`src/presets.rs`, `notes/issue-208/`). The greenhouse
-forcing offsets the faint sun at the start (or follows `--co2`); then a **carbon cycle** (#154) changes the CO₂ in
-every step: tectonic degassing (ridges, arcs, plumes, metamorphism) against silicate weathering on
+forcing offsets the faint sun at the start (or follows `--co2`); then a **carbon cycle** (#154)
+changes the CO₂ in every step: tectonic degassing (ridges, arcs, plumes, metamorphism) against silicate weathering on
 land and seafloor weathering, the carbonate–silicate feedback that counters the brightening sun.
 Each step logs the CO₂, the forcing and the fluxes (`carbon:` lines); `--no-carbon-cycle` keeps
 the forcing of the start for the whole run, and `--set carbon.NAME=VALUE` changes its parameters

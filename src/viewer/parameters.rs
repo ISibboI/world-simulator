@@ -748,7 +748,6 @@ mod tests {
         assert!(error(&["world-simulator", "--dt=6000"]).contains("runaway greenhouse"));
         let late = launch_from(strings(&["world-simulator", "--duration=7000"]), None).unwrap();
         assert_eq!(late.cli.run_duration(), 5904.0);
-
         let early = launch_from(strings(&["world-simulator", "--duration=1000"]), None).unwrap();
         assert_eq!(early.cli.run_duration().to_bits(), 1000.0f64.to_bits());
         assert!(error(&["world-simulator", "--set=nonexistent=1"]).contains("nonexistent"));

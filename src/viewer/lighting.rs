@@ -240,7 +240,6 @@ mod tests {
         assert!((sun.disc_color[0] - 1.0).abs() < 1e-6);
         // The young sun of the Archean (500 Myr into a run, 3.5 Ga) is smaller and redder.
         let young = SunView::new(500.0, None);
-
         assert!(young.angular_radius < sun.angular_radius);
         assert!(young.disc_color[2] < sun.disc_color[2]);
         assert!(young.describe().contains("77%"), "{}", young.describe());

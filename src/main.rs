@@ -2615,9 +2615,8 @@ pub(crate) fn today_like_cli(args: &[&str]) -> Cli {
 mod tests {
     use super::*;
 
-    /// The start has 1.5 times today's ocean (#208) and 40% continental crust, and no sediment;
-    /// `--continental-fraction` and `--set` override them, e.g. the test-only start with
-    /// today's ocean and sediment cover ([`TODAY_LIKE_START`]).
+    /// Runs end at 1.2 S₀, 5904 Myr after the start (#212): a time step past it is refused,
+    /// a longer run shortened.
     #[test]
     fn a_time_step_longer_than_a_run_is_refused() {
         let cli = Cli::parse_from(["world-simulator", "--dt=6000"]);
@@ -2627,6 +2626,9 @@ mod tests {
         assert_eq!(long.run_duration(), 5904.0);
     }
 
+    /// The start has 1.5 times today's ocean (#208) and 40% continental crust, and no sediment;
+    /// `--continental-fraction` and `--set` override them, e.g. the test-only start with
+    /// today's ocean and sediment cover ([`TODAY_LIKE_START`]).
     #[test]
     fn the_start_and_its_overrides() {
         let start = |args: &[&str]| {

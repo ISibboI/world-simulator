@@ -380,7 +380,6 @@ impl TemperatureParams {
     pub fn solar_constant(&self, time: f64) -> f64 {
         let start = crate::sun::age_of_run(0.0);
         let now = crate::sun::age_of_run(self.solar_brightening * time);
-
         self.orbit.solar_constant * crate::sun::brightening(start, now)
     }
 

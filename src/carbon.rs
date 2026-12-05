@@ -156,7 +156,7 @@ pub struct CarbonParams {
     /// Whether the sea floor of the start is unaltered (#208, epoch 0 right after the oceans
     /// rained out; needs [`Self::altered_crust_samples`]): instead of the carbon of its
     /// alteration, the carbon the seafloor law would have given it (at the start's CO₂ of the
-    /// epoch's forcing and the reference bottom water) starts as CO₂ of the atmosphere and the
+    /// start's forcing and the reference bottom water) starts as CO₂ of the atmosphere and the
     /// ocean.
     pub unaltered_start: bool,
     /// Whether the carbonate that becomes crust (burial metamorphism, collisions, accretionary

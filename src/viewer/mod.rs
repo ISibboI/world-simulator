@@ -1800,7 +1800,6 @@ impl eframe::App for Viewer {
         let planet_view = self.shown_global.as_ref().map(|global| global::PlanetView {
             global,
             time: self.shown_time,
-
             series: &series,
         });
         let status = SimulationStatus {
