@@ -32,9 +32,15 @@
 //! See `notes/issue-154/plan.md` for the values and their sources.
 
 use crate::carbonate::{CARBONATE_MOLAR_MASS, PrecipitationParams};
+use crate::isostasy::OCEANIC_DENSITY;
 use crate::math;
 use crate::presets::{co2_forcing, co2_ratio_for_forcing};
 use crate::tectonics::OCEANIC_THICKNESS;
+
+/// Areal mass (kg/m²) of new oceanic crust: the tectonics' thickness and density of the crust
+/// it makes at ridges. Converts the ridges' new crust (kg) into new sea floor (m²) for the
+/// seafloor weathering (#240).
+pub const NEW_CRUST_AREAL_MASS: f64 = OCEANIC_DENSITY * OCEANIC_THICKNESS;
 
 /// Pre-industrial partial pressure of CO₂ in bar (280 ppm of a 1 bar atmosphere), the reference
 /// of the CO₂ ratio `r`.
@@ -113,10 +119,13 @@ pub struct CarbonParams {
     /// scaled by `b + (1 − b)(1 − bare)` with the bare fraction [`LandCell::bare`] (West 2012:
     /// weathering grows with the regolith's thickness and residence time; Gabet & Mudd 2009).
     pub bare_rock_weathering: f64,
-    /// Seafloor weathering: carbon taken up per kg of new oceanic crust (mol/kg) at today's CO₂
-    /// and the reference bottom water temperature (°C), its CO₂ exponent and activation energy
-    /// (J/mol). The most the crust can take up is [`Self::seafloor_max_carbon`].
-    pub seafloor_carbon: f64,
+    /// Seafloor weathering (#240: per m² of new sea floor): carbon taken up per m² of new sea
+    /// floor (mol/m²) at today's CO₂ and the reference bottom water temperature (°C), `u₀`, its
+    /// CO₂ exponent and activation energy (J/mol). The uptake saturates at
+    /// [`Self::seafloor_max_areal_carbon`]. The default is #154's 0.015 mol per kg of new 7 km
+    /// crust (~1.0 Tmol/yr on today's ~65 Gt/yr) times [`NEW_CRUST_AREAL_MASS`], ~305 mol/m²,
+    /// so today's uptake is unchanged.
+    pub seafloor_areal_carbon: f64,
     pub seafloor_co2_exponent: f64,
     pub seafloor_activation_energy: f64,
     pub seafloor_reference_temperature: f64,
@@ -222,7 +231,7 @@ impl Default for CarbonParams {
             basalt_cations: 3.7,
             sediment_weatherable: 0.3,
             bare_rock_weathering: 0.1,
-            seafloor_carbon: 0.015,
+            seafloor_areal_carbon: 0.015 * NEW_CRUST_AREAL_MASS,
             seafloor_co2_exponent: 0.23,
             seafloor_activation_energy: 92e3,
             seafloor_reference_temperature: 2.0,
@@ -303,7 +312,7 @@ impl CarbonParams {
             "basalt_cations" => &mut self.basalt_cations,
             "sediment_weatherable" => &mut self.sediment_weatherable,
             "bare_rock_weathering" => &mut self.bare_rock_weathering,
-            "seafloor_carbon" => &mut self.seafloor_carbon,
+            "seafloor_areal_carbon" => &mut self.seafloor_areal_carbon,
             "seafloor_co2_exponent" => &mut self.seafloor_co2_exponent,
             "seafloor_activation_energy" => &mut self.seafloor_activation_energy,
             "seafloor_reference_temperature" => &mut self.seafloor_reference_temperature,
@@ -328,8 +337,9 @@ impl CarbonParams {
     /// pressure `pressure` (bar), `d_alt` (#240): linear in log10(pCO₂) between
     /// ([`Self::seafloor_alteration_pressure_min`], [`Self::seafloor_alteration_depth_min`]) and
     /// ([`Self::seafloor_alteration_pressure_max`], [`Self::seafloor_alteration_depth_max`]),
-    /// constant outside, and at most the thickness of new crust,
-    /// [`crate::tectonics::OCEANIC_THICKNESS`]. An invented law (see the parameters).
+    /// constant outside, and not negative. An invented law (see the parameters). The caps
+    /// take at most the thickness of the crust ([`Self::seafloor_max_areal_carbon`],
+    /// [`crate::tectonics::Simulation::alter_sea_floor`]).
     pub fn alteration_depth(&self, pressure: f64) -> f64 {
         let (p_min, p_max) = (
             self.seafloor_alteration_pressure_min,
@@ -353,17 +363,33 @@ impl CarbonParams {
             let share = math::ln(pressure / p_min) / math::ln(p_max / p_min);
             d_min + share * (d_max - d_min)
         };
-        depth.clamp(0.0, OCEANIC_THICKNESS)
+        depth.max(0.0)
     }
 
-    /// The most carbon (mol per kg of new crust) the seafloor weathering can put into new
-    /// oceanic crust at the CO₂ partial pressure `pressure` (bar), `c_max = X_cat d_alt / H`
-    /// (#240): the alterable cations of the altered depth [`Self::alteration_depth`], spread
-    /// over the whole new crust of thickness `H` = [`crate::tectonics::OCEANIC_THICKNESS`]. Per
-    /// m² of sea floor that is the capacity `ρ X_cat d_alt`.
+    /// The carbon (mol/m²) that the crust of a sample of `density` (kg/m³) and `thickness` (m)
+    /// can hold in its altered part when the alteration reaches `depth` (m):
+    /// `X_cat ρ min(d_alt, thickness)` (#240). Thicker crust adds no capacity; thinner crust
+    /// is altered through.
+    pub fn alteration_capacity(&self, depth: f64, density: f64, thickness: f64) -> f64 {
+        self.seafloor_alterable_cations.max(0.0) * density.max(0.0) * depth.min(thickness).max(0.0)
+    }
+
+    /// The most carbon (mol/m²) the seafloor weathering can put into new sea floor at the CO₂
+    /// partial pressure `pressure` (bar), `u_max = X_cat ρ min(d_alt, H)` (#240): the alterable
+    /// cations of the altered depth [`Self::alteration_depth`] of new crust (the tectonics'
+    /// [`crate::isostasy::OCEANIC_DENSITY`] and [`crate::tectonics::OCEANIC_THICKNESS`]).
+    pub fn seafloor_max_areal_carbon(&self, pressure: f64) -> f64 {
+        self.alteration_capacity(
+            self.alteration_depth(pressure),
+            OCEANIC_DENSITY,
+            OCEANIC_THICKNESS,
+        )
+    }
+
+    /// [`Self::seafloor_max_areal_carbon`] per kg of new crust (mol/kg), `c_max = X_cat
+    /// min(d_alt, H) / H`: a diagnostic, comparable to the crust samples' concentrations.
     pub fn seafloor_max_carbon(&self, pressure: f64) -> f64 {
-        self.seafloor_alterable_cations.max(0.0) * self.alteration_depth(pressure)
-            / OCEANIC_THICKNESS
+        self.seafloor_max_areal_carbon(pressure) / NEW_CRUST_AREAL_MASS
     }
 
     /// The land weathering's dependence on the CO₂ ratio `r` (1 at `r = 1`).
@@ -472,16 +498,22 @@ pub struct CarbonState {
     pub arc_wedge: f64,
     pub arc_carbonate: f64,
     pub arc_altered: f64,
-    /// The seafloor weathering law's uptake (mol per kg of new crust, at most
-    /// [`CarbonParams::seafloor_max_carbon`]) at the step's CO₂ and bottom water and the run's
-    /// φ: what the sea floor of the start is given over its age (#234,
+    /// The seafloor weathering law's uptake (mol per m² of new sea floor, #240; at most
+    /// [`CarbonParams::seafloor_max_areal_carbon`]) at the step's CO₂ and bottom water and the
+    /// run's φ: what the sea floor of the start is given over its age (#234,
     /// [`crate::tectonics::Simulation::initialize_altered_carbon`]).
     pub seafloor_uptake: f64,
-    /// The depth (m) of the carbonating alteration and the cap of the seafloor uptake (mol per
-    /// kg of new crust) at the step's CO₂ (#240, [`CarbonParams::alteration_depth`],
+    /// The depth (m) of the carbonating alteration at the step's CO₂, and the cap of the
+    /// seafloor uptake per m² of new sea floor and per kg of new crust (#240,
+    /// [`CarbonParams::alteration_depth`], [`CarbonParams::seafloor_max_areal_carbon`],
     /// [`CarbonParams::seafloor_max_carbon`]).
     pub alteration_depth: f64,
+    pub seafloor_max_areal_carbon: f64,
     pub seafloor_max_carbon: f64,
+    /// Carbon (mol/yr) of the step's seafloor burial that found no room in the crust samples
+    /// and stayed in the exogenic reservoir (#240, [`CarbonCycle::return_unplaced`]); already
+    /// taken off [`Self::seafloor_burial`] and the seafloor sink.
+    pub seafloor_unplaced: f64,
 }
 
 /// Carbon reservoirs and cumulative flows of the cycle (mol), for the partition and the
@@ -532,7 +564,7 @@ impl CarbonState {
              {:.2}, seafloor {:.2}) | φ {:.3}, weathering intensity {:.2}, bottom water {:.1} °C, \
              predicted ΔT {:+.3} K | exogenic carbon {:.3e} mol ({:.0}% in the air) | arcs: wedge \
              {:.2}, sediment {:.2}, altered crust {:.2} | seafloor cap: alteration depth {:.0} m, \
-             {:.3} mol/kg",
+             {:.0} mol/m² ({:.3} mol/kg), uptake {:.1} mol/m², unplaced {:.3} Tmol/yr",
             self.pressure,
             self.ratio,
             self.forcing,
@@ -554,7 +586,10 @@ impl CarbonState {
             self.arc_carbonate / 1e12,
             self.arc_altered / 1e12,
             self.alteration_depth,
+            self.seafloor_max_areal_carbon,
             self.seafloor_max_carbon,
+            self.seafloor_uptake,
+            self.seafloor_unplaced / 1e12,
         )
     }
 }
@@ -686,6 +721,7 @@ impl CarbonCycle {
             phi: params.phi,
             deep_water_temperature: f64::NAN,
             alteration_depth: params.alteration_depth(ratio * REFERENCE_PRESSURE),
+            seafloor_max_areal_carbon: params.seafloor_max_areal_carbon(ratio * REFERENCE_PRESSURE),
             seafloor_max_carbon: params.seafloor_max_carbon(ratio * REFERENCE_PRESSURE),
             ..CarbonState::default()
         };
@@ -743,6 +779,25 @@ impl CarbonCycle {
         self.carbon += carbon;
         self.budget.reduced_gases += carbon;
         self.state.carbon = self.carbon;
+    }
+
+    /// Gives `carbon` mol of the last step's seafloor burial back to the exogenic carbon (#240):
+    /// what found no room in the crust samples (see
+    /// [`crate::tectonics::Simulation::alter_sea_floor`]). The step's seafloor sink and burial
+    /// shrink by it (`years` long step), so the budget still closes. The CO₂ follows the
+    /// exogenic carbon in the next step (as with [`Self::exchange`]).
+    pub fn return_unplaced(&mut self, carbon: f64, years: f64) {
+        if carbon <= 0.0 || years <= 0.0 {
+            return;
+        }
+        self.carbon += carbon;
+        self.budget.seafloor_burial -= carbon;
+        let rate = carbon / years;
+        let state = &mut self.state;
+        state.carbon = self.carbon;
+        state.seafloor_burial -= rate;
+        state.sinks.seafloor -= rate;
+        state.seafloor_unplaced += rate;
     }
 
     /// The forcing (W/m²) of the current CO₂.
@@ -869,7 +924,8 @@ impl CarbonCycle {
         // from the first step's uptake on.
         if self.slab_carbon.is_nan() {
             self.slab_carbon =
-                seafloor_uptake(params, phi, x_now, input.deep_water_temperature, 0.0);
+                seafloor_uptake(params, phi, x_now, input.deep_water_temperature, 0.0)
+                    / NEW_CRUST_AREAL_MASS;
         }
         let slab_carbon = self.slab_carbon;
         let mut sources = degassing_of(&rates);
@@ -953,8 +1009,8 @@ impl CarbonCycle {
                 budget.altered_crust_to_mantle += subducted - years * altered_crust_return;
             }
         }
-        // The law's uptake per kg of new crust at the step's CO₂ and bottom water, for the sea
-        // floor of the start (#234).
+        // The law's uptake per m² of new sea floor at the step's CO₂ and bottom water, for the
+        // sea floor of the start (#234).
         let law_seafloor_uptake =
             seafloor_uptake(params, phi, x_new, input.deep_water_temperature, predicted);
         if params.slab_age > 0.0 && ridge_crust > 0.0 {
@@ -991,7 +1047,10 @@ impl CarbonCycle {
             arc_altered: altered_crust_return,
             seafloor_uptake: law_seafloor_uptake,
             alteration_depth: params.alteration_depth(self.ratio * REFERENCE_PRESSURE),
+            seafloor_max_areal_carbon: params
+                .seafloor_max_areal_carbon(self.ratio * REFERENCE_PRESSURE),
             seafloor_max_carbon: params.seafloor_max_carbon(self.ratio * REFERENCE_PRESSURE),
+            seafloor_unplaced: 0.0,
         };
         forcing
     }
@@ -1032,21 +1091,22 @@ impl CarbonCycle {
     }
 }
 
-/// Carbon (mol/kg) that new oceanic crust takes up at the CO₂ `e^x`, the bottom water
-/// temperature `deep` (°C) plus `warming` (K) and the scale `phi`: the kinetic uptake,
-/// saturating at the cap [`CarbonParams::seafloor_max_carbon`] of that CO₂ (#240). The cap
+/// Carbon (mol/m²) that new sea floor takes up at the CO₂ `e^x`, the bottom water temperature
+/// `deep` (°C) plus `warming` (K) and the scale `phi` (#240): the kinetic uptake
+/// `u = φ u₀ (CO₂ factor) (temperature factor)`, saturating softly at the cap
+/// [`CarbonParams::seafloor_max_areal_carbon`] of that CO₂, `u_max (1 − e^{−u/u_max})`. The cap
 /// rises with the CO₂, and so does the uptake (`c (1 − e^{−k/c})` grows with `c`), so the sinks
 /// stay increasing in `x` for the implicit step.
 fn seafloor_uptake(params: &CarbonParams, phi: f64, x: f64, deep: f64, warming: f64) -> f64 {
     let deep = (deep + warming).max(SEA_WATER_FREEZING) + ZERO_CELSIUS;
     let deep_reference = params.seafloor_reference_temperature + ZERO_CELSIUS;
     let kinetic = phi
-        * params.seafloor_carbon
+        * params.seafloor_areal_carbon
         * math::exp(params.seafloor_co2_exponent * x)
         * math::exp(
             params.seafloor_activation_energy / GAS_CONSTANT * (1.0 / deep_reference - 1.0 / deep),
         );
-    let max = params.seafloor_max_carbon(math::exp(x) * REFERENCE_PRESSURE);
+    let max = params.seafloor_max_areal_carbon(math::exp(x) * REFERENCE_PRESSURE);
     if max > 0.0 {
         -max * math::exp_m1(-kinetic / max)
     } else {
@@ -1078,7 +1138,9 @@ fn sinks(
         land -= cell.area * cell.supply * math::exp_m1(-kinetic / cell.supply);
         supply += cell.area * cell.supply;
     }
-    let seafloor = ridge_crust * seafloor_uptake(params, phi, x, deep_water_temperature, warming);
+    // New sea floor (m²/yr) times its uptake (mol/m²).
+    let seafloor = ridge_crust / NEW_CRUST_AREAL_MASS
+        * seafloor_uptake(params, phi, x, deep_water_temperature, warming);
     let intensity = if supply > 0.0 { land / supply } else { 0.0 };
     (Sinks { land, seafloor }, intensity)
 }
@@ -1525,11 +1587,23 @@ mod tests {
         assert!((params.seafloor_max_carbon(0.1) - 0.264_285_714).abs() < 1e-6);
         let barren = params.seafloor_max_carbon(0.5);
         assert!((0.42..0.46).contains(&barren), "{barren}");
-        // A depth beyond the crust is clamped to it: the whole crust's cations at most.
+        // A depth beyond the crust: the cap takes the whole new crust's cations at most.
         let mut deep = CarbonParams::default();
         deep.set("seafloor_alteration_depth_max", 20_000.0).unwrap();
-        assert_eq!(deep.alteration_depth(1e3), OCEANIC_THICKNESS);
+        assert_eq!(deep.alteration_depth(1e3), 20_000.0);
         assert!((deep.seafloor_max_carbon(1e3) - 3.7).abs() < 1e-12);
+        assert!(
+            (deep.seafloor_max_areal_carbon(1e3) / (3.7 * NEW_CRUST_AREAL_MASS) - 1.0).abs()
+                < 1e-12
+        );
+        // A sample's capacity: thicker crust adds none, thinner crust is altered through.
+        let capacity = params.alteration_capacity(800.0, 2900.0, 7000.0);
+        assert!((capacity - 3.7 * 2900.0 * 800.0).abs() < 1e-6);
+        assert_eq!(
+            params.alteration_capacity(800.0, 2900.0, 20_000.0),
+            capacity
+        );
+        assert!((params.alteration_capacity(800.0, 2900.0, 400.0) - 0.5 * capacity).abs() < 1e-6);
         // Degenerate anchors: the minimum depth.
         let mut flat = CarbonParams::default();
         flat.set("seafloor_alteration_pressure_max", 0.1).unwrap();
@@ -1560,7 +1634,7 @@ mod tests {
     fn seafloor_uptake_follows_the_cap() {
         let params = CarbonParams {
             // Strong kinetics, so that the cap binds.
-            seafloor_carbon: 2.0,
+            seafloor_areal_carbon: 2.0 * NEW_CRUST_AREAL_MASS,
             ..CarbonParams::default()
         };
         let mut previous = 0.0;
@@ -1568,13 +1642,13 @@ mod tests {
             let pressure = math::powf(10.0, -2.0 + 0.1 * f64::from(i));
             let x = math::ln(pressure / REFERENCE_PRESSURE);
             let uptake = seafloor_uptake(&params, 1.0, x, 2.0, 0.0);
-            let cap = params.seafloor_max_carbon(pressure);
+            let cap = params.seafloor_max_areal_carbon(pressure);
             assert!(uptake > 0.0 && uptake <= cap, "{pressure}: {uptake} {cap}");
             assert!(uptake >= previous, "{pressure}");
             previous = uptake;
         }
         // Near saturation at 100 bar: the cap of 2000 m.
-        assert!(previous > 0.9 * 3.7 * 2000.0 / OCEANIC_THICKNESS);
+        assert!(previous > 0.9 * 3.7 * OCEANIC_DENSITY * 2000.0);
     }
 
     /// With the CO₂-dependent cap (#240) the implicit step still conserves carbon when the
@@ -1612,13 +1686,128 @@ mod tests {
                 state.seafloor_max_carbon,
                 params.seafloor_max_carbon(state.pressure)
             );
-            assert!(state.seafloor_uptake <= state.seafloor_max_carbon);
+            assert!(state.seafloor_uptake <= state.seafloor_max_areal_carbon);
             assert!(state.alteration_depth >= previous_depth - 1e-9);
             previous_depth = state.alteration_depth;
         }
         let pressure = cycle.state().pressure;
         assert!(pressure > 2.0, "{pressure}");
         assert!(previous_depth > 1150.0, "{previous_depth}");
+    }
+
+    /// The uptake per m² (#240) is #154's per kg law on new 7 km crust: today's u₀ is 0.015
+    /// mol/kg times the areal mass, and the sink at any CO₂ and bottom water equals the old
+    /// per-kg uptake times the new crust's mass while the alteration is shallower than the
+    /// crust.
+    #[test]
+    fn areal_uptake_matches_the_per_kg_law() {
+        let params = CarbonParams::default();
+        assert_eq!(NEW_CRUST_AREAL_MASS, 2900.0 * 7000.0);
+        assert!((params.seafloor_areal_carbon / NEW_CRUST_AREAL_MASS - 0.015).abs() < 1e-15);
+        let ridge_crust = 65e12;
+        for (ratio, deep) in [(1.0f64, 2.0f64), (1000.0, 5.0), (0.1, -1.0), (3e5, 10.0)] {
+            let x = math::ln(ratio);
+            let pressure = ratio * REFERENCE_PRESSURE;
+            // #240's per-kg law.
+            let deep_k = deep.max(SEA_WATER_FREEZING) + ZERO_CELSIUS;
+            let reference = params.seafloor_reference_temperature + ZERO_CELSIUS;
+            let kinetic = 0.015
+                * math::exp(params.seafloor_co2_exponent * x)
+                * math::exp(
+                    params.seafloor_activation_energy / GAS_CONSTANT
+                        * (1.0 / reference - 1.0 / deep_k),
+                );
+            let c_max = 3.7 * params.alteration_depth(pressure).min(7000.0) / 7000.0;
+            let per_kg = -c_max * math::exp_m1(-kinetic / c_max);
+            let (sinks, _) = sinks(&params, &[], ridge_crust, deep, 1.0, x, 0.0);
+            assert!(
+                (sinks.seafloor / (ridge_crust * per_kg) - 1.0).abs() < 1e-12,
+                "{ratio}"
+            );
+        }
+        // Today: ~1 Tmol/yr on 65 Gt/yr of crust.
+        let (today, _) = sinks(&params, &[], 65e12, 2.0, 1.0, 0.0, 0.0);
+        assert!(
+            (0.9e12..1.0e12).contains(&today.seafloor),
+            "{}",
+            today.seafloor
+        );
+    }
+
+    /// Carbon that found no room in the crust samples (#240) goes back to the exogenic carbon;
+    /// the step's sink and burial shrink by it, so the balance still closes.
+    #[test]
+    fn unplaced_carbon_returns_to_the_reservoir() {
+        let land = vec![cell(10.0); 10];
+        let params = CarbonParams {
+            degassing_smoothing: 0.0,
+            ..CarbonParams::default()
+        };
+        let mut cycle = CarbonCycle::new(params, 20.0, OCEAN, AREA);
+        cycle.start(drivers(0.0, 1.0));
+        let carbon = cycle.state().carbon;
+        cycle.step(&input(&land, drivers(1.0, 1.0), 0.0));
+        let before = *cycle.state();
+        let buried = cycle.budget().seafloor_burial;
+        let unplaced = 0.25 * before.seafloor_burial * 1e6;
+        cycle.return_unplaced(unplaced, 1e6);
+        let state = *cycle.state();
+        assert_eq!(state.carbon, before.carbon + unplaced);
+        assert!((state.seafloor_burial / before.seafloor_burial - 0.75).abs() < 1e-12);
+        assert!((state.sinks.seafloor / before.sinks.seafloor - 0.75).abs() < 1e-9);
+        assert!((state.seafloor_unplaced * 1e6 / unplaced - 1.0).abs() < 1e-12);
+        assert!((buried - cycle.budget().seafloor_burial - unplaced).abs() < 1e-6 * unplaced);
+        let balance = carbon + 1e6 * (state.sources.total() - state.sinks.total());
+        assert!((state.carbon - balance).abs() <= 1e-9 * carbon);
+        // Nothing to return: no change.
+        cycle.return_unplaced(0.0, 1e6);
+        assert_eq!(cycle.state().carbon, state.carbon);
+    }
+
+    /// With a seafloor sink far stronger than the degassing (much spreading, fast kinetics)
+    /// the implicit step in ln r never takes more carbon than there is (#240): the step's sinks
+    /// stay below the exogenic carbon plus the step's degassing, and the CO₂ stays positive.
+    #[test]
+    fn seafloor_sink_never_exceeds_the_exogenic_carbon() {
+        let land = vec![cell(10.0); 10];
+        let params = CarbonParams {
+            degassing_smoothing: 0.0,
+            seafloor_areal_carbon: 1e3 * 0.015 * NEW_CRUST_AREAL_MASS,
+            ridge_carbon: 0.0,
+            wedge_carbon: 0.0,
+            plume_carbon: 0.0,
+            slab_sediment_carbon: 0.0,
+            metamorphic_carbon: 0.0,
+            ..CarbonParams::default()
+        };
+        let mut cycle = CarbonCycle::new(params, 40.0, OCEAN, AREA);
+        cycle.start(drivers(0.0, 20.0));
+        let mut previous = cycle.state().ratio;
+        // Rounding of the balance once a step takes nearly all of the carbon.
+        let rounding = 1e-15 * cycle.state().carbon;
+        for step in 1..=12 {
+            let carbon = cycle.state().carbon;
+            cycle.step(&input(&land, drivers(f64::from(step), 20.0), 0.0));
+            let state = cycle.state();
+            let degassing = 1e6 * state.sources.total();
+            assert!(
+                1e6 * state.sinks.total() <= carbon + degassing + rounding,
+                "{step}: {} of {carbon}",
+                1e6 * state.sinks.total()
+            );
+            // Never negative (with sinks ∝ r^0.23 the step can draw the CO₂ down to underflow).
+            assert!(
+                state.carbon.is_finite() && state.carbon >= -rounding,
+                "{step}: {}",
+                state.carbon
+            );
+            assert!(state.ratio.is_finite() && state.ratio >= 0.0);
+            assert!(state.forcing >= ZERO_CO2_FORCING);
+            assert!(state.ratio <= previous);
+            previous = state.ratio;
+        }
+        // Drawn down by orders of magnitude, never below zero.
+        assert!(previous < 1e-2, "{previous}");
     }
 
     #[test]

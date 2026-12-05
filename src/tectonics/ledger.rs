@@ -229,6 +229,22 @@ pub struct AlteredCarbonFlows {
     pub eroded: f64,
 }
 
+/// What [`Simulation::alter_sea_floor`] did with the carbon of a step (#240).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Alteration {
+    /// Carbon (mol) put into the samples, and what found no room (to stay in the exogenic
+    /// reservoir): together the carbon given.
+    pub placed: f64,
+    pub unplaced: f64,
+    /// Carbon (mol) that the samples' shares by weight would have put above their capacity,
+    /// which went to other samples or stayed unplaced.
+    pub spilled: f64,
+    /// Eligible samples (and their area, m²) thinner than the alteration depth: their capacity
+    /// is set by their thickness.
+    pub thin_samples: usize,
+    pub thin_area: f64,
+}
+
 /// Carbon of the altered oceanic crust (mol/m² summed over samples) in the crust of all
 /// samples of the given plates, hidden ones included.
 pub(super) fn plates_altered_carbon(plates: &[Plate]) -> f64 {

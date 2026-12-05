@@ -69,7 +69,7 @@ pub use events::{
 };
 pub use generation::InitialConfiguration;
 pub use initial_sediment::{InitialSedimentParams, PlatformEmplacement};
-pub use ledger::{AlteredCarbonFlows, CarbonateFlows, MarbleFlows, MassLedger};
+pub use ledger::{Alteration, AlteredCarbonFlows, CarbonateFlows, MarbleFlows, MassLedger};
 pub use mantle::{MantleParams, Plume};
 pub use matching::{MatchingParams, MatchingStatistics};
 pub use sheet::{SheetParams, SheetStatistics};
@@ -1560,9 +1560,17 @@ impl Simulation {
 
     /// Puts the carbon of the altered crust into the sea floor that exists when the tracking
     /// starts (#234): every oceanic sample, hidden ones included, gets `uptake (1 − e^{−age/τ})`
-    /// mol per kg of crystalline crust (`uptake` in mol/kg, `tau` in Myr): what crust of its age
-    /// took up at that rate with [`Self::alter_sea_floor`]'s weights. Returns the carbon (mol).
-    pub fn initialize_altered_carbon(&mut self, uptake: f64, tau: f64) -> f64 {
+    /// mol per m² (`uptake` in mol/m² of new sea floor, #240; `tau` in Myr): what sea floor of
+    /// its age took up at that rate with [`Self::alter_sea_floor`]'s weights, at most its
+    /// capacity `X_cat ρ min(d_alt, thickness)` (`cations` X_cat in mol/kg, `depth` d_alt in
+    /// m). Returns the carbon (mol).
+    pub fn initialize_altered_carbon(
+        &mut self,
+        uptake: f64,
+        tau: f64,
+        depth: f64,
+        cations: f64,
+    ) -> f64 {
         let time = self.time;
         let mut total = 0.0;
         if uptake > 0.0 {
@@ -1571,7 +1579,8 @@ impl Simulation {
                 .iter_mut()
                 .flat_map(|plate| plate.crust.iter_mut().flatten())
             {
-                if !crust.is_oceanic() {
+                let mass = crust.thickness * crust.density;
+                if !crust.is_oceanic() || mass <= 0.0 {
                     continue;
                 }
                 let age = crust.age(time).max(0.0);
@@ -1580,31 +1589,44 @@ impl Simulation {
                 } else {
                     1.0
                 };
-                crust.carbon.altered += uptake * fraction;
-                total += uptake * fraction * crust.thickness * crust.density;
+                let room =
+                    (alteration_capacity(crust, depth, cations) - crust.altered_carbon()).max(0.0);
+                let added = (uptake * fraction).min(room);
+                crust.carbon.altered += added / mass;
+                total += added;
             }
         }
         self.altered.initial += total;
         total * self.cell_area()
     }
 
-    /// Puts `carbon` mol taken up by seafloor weathering into the sea floor (#234): over the
-    /// samples shown at a cell (each once) whose crust is oceanic and below sea level, in
-    /// proportion to their crystalline mass times `e^{−age/τ}` (`tau` in Myr): alteration and
-    /// carbonate precipitation happen mostly in the young crust, while seawater still
-    /// circulates through it. Every sample counts as one cell of area (as in
-    /// [`Self::exchange_carbonate`]), so the total is exact. Without such samples, all shown
-    /// samples take it by mass. Returns the carbon placed (mol).
-    pub fn alter_sea_floor(&mut self, carbon: f64, tau: f64) -> f64 {
+    /// Puts `carbon` mol taken up by seafloor weathering into the sea floor (#234, #240): over
+    /// the samples shown at a cell (each once) whose crust is oceanic and below sea level, by
+    /// area (every sample counts as one cell of area, as in [`Self::exchange_carbonate`]) times
+    /// `e^{−age/τ}` (`tau` in Myr): alteration and carbonate precipitation happen mostly in the
+    /// young crust, while seawater still circulates through it. Each sample holds at most its
+    /// capacity `X_cat ρ min(d_alt, thickness)` per m² (`cations` X_cat in mol/kg, `depth`
+    /// d_alt in m); a full sample's share goes to the others with room (in proportion to their
+    /// weights), and what finds no room is returned as [`Alteration::unplaced`]. The carbon is
+    /// stored per kg of crystalline crust, so its moles stay with the crust where it thickens,
+    /// stacks or mixes; thickening adds no capacity beyond d_alt.
+    pub fn alter_sea_floor(
+        &mut self,
+        carbon: f64,
+        tau: f64,
+        depth: f64,
+        cations: f64,
+    ) -> Alteration {
+        let mut outcome = Alteration::default();
         if carbon <= 0.0 {
-            return 0.0;
+            return outcome;
         }
+        let cell_area = self.cell_area();
         let cell_count = self.mesh.len();
         let (time, sea_level) = (self.time, self.sea_level);
         let mut seen = vec![false; self.plates.len() * cell_count];
-        // (sample, weight), in the order of the cells.
-        let mut sea_floor: Vec<(Ownership, f64)> = Vec::new();
-        let mut all: Vec<(Ownership, f64)> = Vec::new();
+        // (sample, weight, room in mol/m²), in the order of the cells.
+        let mut samples: Vec<(Ownership, f64, f64)> = Vec::new();
         for &owner in &self.owners {
             let index = sample_index(owner, cell_count);
             if std::mem::replace(&mut seen[index], true) {
@@ -1613,45 +1635,71 @@ impl Simulation {
             let crust = self.plates[owner.plate as usize].crust[owner.local as usize]
                 .as_ref()
                 .expect("owners always point to existing crust");
-            let mass = crust.thickness * crust.density;
-            if mass <= 0.0 {
+            if crust.thickness * crust.density <= 0.0
+                || !crust.is_oceanic()
+                || crust.surface_elevation(time, sea_level) >= 0.0
+            {
                 continue;
             }
-            all.push((owner, mass));
-            if crust.is_oceanic() && crust.surface_elevation(time, sea_level) < 0.0 {
-                let age = crust.age(time).max(0.0);
-                let decay = if tau > 0.0 {
-                    math::exp(-age / tau)
-                } else {
-                    1.0
-                };
-                sea_floor.push((owner, mass * decay));
+            let age = crust.age(time).max(0.0);
+            let weight = if tau > 0.0 {
+                math::exp(-age / tau)
+            } else {
+                1.0
+            };
+            if weight <= 0.0 {
+                continue;
+            }
+            if crust.thickness < depth {
+                outcome.thin_samples += 1;
+            }
+            let room =
+                (alteration_capacity(crust, depth, cations) - crust.altered_carbon()).max(0.0);
+            samples.push((owner, weight, room));
+        }
+        // mol/m² summed over samples.
+        let total = carbon / cell_area;
+        let weights: f64 = samples.iter().map(|&(_, w, _)| w).sum();
+        if weights > 0.0 {
+            outcome.spilled = samples
+                .iter()
+                .map(|&(_, w, room)| (total * w / weights - room).max(0.0))
+                .sum::<f64>()
+                * cell_area;
+        }
+        // The carbon per unit weight λ (mol/m²) with Σ min(λ w, room) = total: the samples fill
+        // in the order of room / weight; unbounded if all of them fill.
+        let mut order: Vec<usize> = (0..samples.len()).collect();
+        let fill = |i: usize| samples[i].2 / samples[i].1;
+        order.sort_by(|&a, &b| fill(a).total_cmp(&fill(b)));
+        let (mut remaining, mut weight_left) = (total, weights);
+        let mut lambda = f64::INFINITY;
+        for &i in &order {
+            let (_, w, room) = samples[i];
+            let even = remaining / weight_left;
+            if room / w >= even {
+                lambda = even;
+                break;
+            }
+            remaining -= room;
+            weight_left -= w;
+        }
+        let mut placed = 0.0;
+        for &(owner, w, room) in &samples {
+            let added = (lambda * w).min(room);
+            if added > 0.0 {
+                let crust = self.plates[owner.plate as usize].crust[owner.local as usize]
+                    .as_mut()
+                    .expect("owners always point to existing crust");
+                crust.carbon.altered += added / (crust.thickness * crust.density);
+                placed += added;
             }
         }
-        let sum = |samples: &[(Ownership, f64)]| samples.iter().map(|&(_, w)| w).sum::<f64>();
-        let samples = if sum(&sea_floor) > 0.0 {
-            sea_floor
-        } else {
-            all
-        };
-        let total = sum(&samples);
-        if total <= 0.0 {
-            return 0.0;
-        }
-        // mol/m² on one sample per unit weight.
-        let per_weight = carbon / self.cell_area() / total;
-        let mut placed = 0.0;
-        for (owner, weight) in samples {
-            let crust = self.plates[owner.plate as usize].crust[owner.local as usize]
-                .as_mut()
-                .expect("owners always point to existing crust");
-            let mass = crust.thickness * crust.density;
-            let added = per_weight * weight;
-            crust.carbon.altered += added / mass;
-            placed += added;
-        }
         self.altered.deposited += placed;
-        placed * self.cell_area()
+        outcome.thin_area = outcome.thin_samples as f64 * cell_area;
+        outcome.placed = placed * cell_area;
+        outcome.unplaced = (carbon - outcome.placed).max(0.0);
+        outcome
     }
 
     /// Carbonate (kg) in the sediment of all samples, hidden ones included (#200).
@@ -2389,6 +2437,13 @@ impl Simulation {
     }
 }
 
+/// The carbon (mol/m²) the altered part of `crust` can hold when the alteration reaches
+/// `depth` (m), with `cations` (mol/kg) of alterable Ca + Mg: `X_cat ρ min(d_alt, thickness)`
+/// (#240, as [`crate::carbon::CarbonParams::alteration_capacity`]).
+fn alteration_capacity(crust: &Crust, depth: f64, cations: f64) -> f64 {
+    cations.max(0.0) * crust.density.max(0.0) * depth.min(crust.thickness).max(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2398,48 +2453,177 @@ mod tests {
         Simulation::new(SphereMesh::icosphere(4), 8, TectonicParams::default(), seed)
     }
 
+    /// Alteration depth and alterable cations of the tests (#240): ~8.6 × 10⁶ mol/m² of
+    /// capacity in 7 km crust.
+    const DEPTH: f64 = 800.0;
+    const CATIONS: f64 = 3.7;
+
     /// The seafloor sink's carbon (#234) is put into the crust exactly, only on oceanic sea
-    /// floor, more on young than on old crust of the same mass; the sea floor of the start gets
-    /// carbon by its age.
+    /// floor, by area (#240): the same mol/m² per unit of age weight on every sample, whatever
+    /// its thickness, so more on young than on old crust; the sea floor of the start gets
+    /// carbon per m² by its age.
     #[test]
     fn altered_carbon_is_placed_exactly() {
         let mut simulation = simulation(4);
-        let initial = simulation.initialize_altered_carbon(0.05, 10.0);
+        let uptake = 1.0e6;
+        let initial = simulation.initialize_altered_carbon(uptake, 10.0, DEPTH, CATIONS);
         assert!(initial > 0.0);
         let inventory = simulation.altered_carbon_inventory();
         assert!(
             (inventory / initial - 1.0).abs() < 1e-12,
             "{inventory} {initial}"
         );
+        // Thicken every third oceanic sample by half (its carbon per m² stays): it must get
+        // the same per m² as a normal one of its age.
+        for (i, crust) in simulation
+            .plates
+            .iter_mut()
+            .flat_map(|plate| plate.crust.iter_mut().flatten())
+            .enumerate()
+        {
+            if crust.is_oceanic() && i % 3 == 0 {
+                let carbon = crust.altered_carbon();
+                crust.thickness *= 1.5;
+                crust.carbon.altered = carbon / (crust.thickness * crust.density);
+            }
+        }
+        let inventory = simulation.altered_carbon_inventory();
         let before: Vec<Crust> = simulation.crust_samples().copied().collect();
-        let placed = simulation.alter_sea_floor(3e18, 10.0);
-        assert!((placed / 3e18 - 1.0).abs() < 1e-12, "{placed}");
+        let alteration = simulation.alter_sea_floor(3e18, 10.0, DEPTH, CATIONS);
+        assert!(
+            (alteration.placed / 3e18 - 1.0).abs() < 1e-12,
+            "{alteration:?}"
+        );
+        assert!(alteration.unplaced < 1e-9 * 3e18);
+        assert_eq!(alteration.spilled, 0.0);
         let after = simulation.altered_carbon_inventory();
         assert!(((after - inventory) / 3e18 - 1.0).abs() < 1e-9);
         let time = simulation.time;
         let (mut young, mut old) = ((0.0, 0.0), (0.0, 0.0));
+        let mut per_weight: Vec<f64> = Vec::new();
+        let mut thicknesses: Vec<f64> = Vec::new();
         for (old_crust, crust) in before.iter().zip(simulation.crust_samples()) {
-            let gained = crust.carbon.altered - old_crust.carbon.altered;
-            assert!(gained >= 0.0);
+            let gained = crust.altered_carbon() - old_crust.altered_carbon();
+            assert!(gained >= -1e-9);
             if !crust.is_oceanic() {
                 assert_eq!(gained, 0.0);
             } else if gained > 0.0 {
-                let age = crust.age(time);
+                let age = crust.age(time).max(0.0);
                 let bin = if age < 10.0 { &mut young } else { &mut old };
                 bin.0 += gained;
                 bin.1 += 1.0;
+                per_weight.push(gained / math::exp(-age / 10.0));
+                thicknesses.push(crust.thickness);
             }
-            // Initial: uptake (1 − e^{−age/τ}) on oceanic crust, none elsewhere.
+            // Initial: uptake (1 − e^{−age/τ}) per m² on oceanic crust, none elsewhere.
             if old_crust.is_oceanic() {
                 let age = old_crust.age(time).max(0.0);
-                let expected = 0.05 * -math::exp_m1(-age / 10.0);
-                assert!((old_crust.carbon.altered - expected).abs() < 1e-12);
+                let expected = uptake * -math::exp_m1(-age / 10.0);
+                assert!(
+                    (old_crust.altered_carbon() / expected.max(1e-30) - 1.0).abs() < 1e-9
+                        || expected == 0.0
+                );
             } else {
                 assert_eq!(old_crust.carbon.altered, 0.0);
             }
         }
         assert!(young.1 > 0.0 && old.1 > 0.0);
         assert!(young.0 / young.1 > old.0 / old.1);
+        // By area: the same per unit weight on every sample, thick or thin.
+        let first = per_weight[0];
+        // (Up to rounding: the gain is the difference of larger amounts.)
+        assert!(per_weight.iter().all(|w| (w / first - 1.0).abs() < 1e-6));
+        let (thin, thick) = thicknesses
+            .iter()
+            .fold((f64::INFINITY, 0.0f64), |(a, b), &t| (a.min(t), b.max(t)));
+        assert!(thick > thin, "samples of several thicknesses");
+    }
+
+    /// A sample holds at most `X_cat ρ min(d_alt, thickness)` per m² (#240): full samples pass
+    /// their share on to the others, and what finds no room is returned, exactly; nothing is
+    /// placed once all are full; thin samples are counted.
+    #[test]
+    fn altered_carbon_respects_the_capacity_and_spills() {
+        let mut simulation = simulation(4);
+        // A shallow alteration: ~1.1 × 10⁴ mol/m² per sample.
+        let depth: f64 = 1.0;
+        let capacity = |crust: &Crust| CATIONS * crust.density * depth.min(crust.thickness);
+        // Room for this much (mol): fill half of it, which some samples (young ones) overflow.
+        let room: f64 = {
+            let time = simulation.time;
+            let sea_level = simulation.sea_level;
+            let cell_count = simulation.mesh.len();
+            let mut seen = vec![false; simulation.plates.len() * cell_count];
+            let mut total = 0.0;
+            for &owner in &simulation.owners {
+                if std::mem::replace(&mut seen[sample_index(owner, cell_count)], true) {
+                    continue;
+                }
+                let crust = simulation.plates[owner.plate as usize].crust[owner.local as usize]
+                    .as_ref()
+                    .unwrap();
+                if crust.is_oceanic() && crust.surface_elevation(time, sea_level) < 0.0 {
+                    total += capacity(crust) - crust.altered_carbon();
+                }
+            }
+            total * simulation.cell_area()
+        };
+        let before = simulation.altered_carbon_inventory();
+        let half = 0.5 * room;
+        let alteration = simulation.alter_sea_floor(half, 10.0, depth, CATIONS);
+        assert!(alteration.spilled > 0.0, "{alteration:?}");
+        assert!(
+            (alteration.placed / half - 1.0).abs() < 1e-9,
+            "{alteration:?}"
+        );
+        assert!(alteration.unplaced <= 1e-9 * half);
+        let tolerance = |crust: &Crust| 1e-9 * capacity(crust);
+        for crust in simulation.crust_samples() {
+            if crust.is_oceanic() {
+                assert!(crust.altered_carbon() <= capacity(crust) + tolerance(crust));
+            }
+        }
+        // Twice the rest of the room: all fill, the rest is returned exactly.
+        let middle = simulation.altered_carbon_inventory();
+        assert!(((middle - before) / half - 1.0).abs() < 1e-9);
+        let asked = 2.0 * (room - half);
+        let alteration = simulation.alter_sea_floor(asked, 10.0, depth, CATIONS);
+        assert!(((alteration.placed + alteration.unplaced) / asked - 1.0).abs() < 1e-12);
+        assert!(
+            (alteration.unplaced / (0.5 * asked) - 1.0).abs() < 1e-6,
+            "{alteration:?}"
+        );
+        let full = simulation.altered_carbon_inventory();
+        assert!(((full - middle) / alteration.placed - 1.0).abs() < 1e-9);
+        // Full: nothing more is placed, all of it is returned.
+        let alteration = simulation.alter_sea_floor(1e15, 10.0, depth, CATIONS);
+        assert!(alteration.placed <= 1e-6 * 1e15, "{alteration:?}");
+        assert!((alteration.unplaced / 1e15 - 1.0).abs() < 1e-6);
+        assert_eq!(simulation.altered_carbon_inventory(), full);
+        assert!(simulation.crust_samples().all(|c| c.carbon.is_valid()));
+        // A depth beyond the crust: every eligible sample is thinner than it.
+        let alteration = simulation.alter_sea_floor(1e15, 10.0, 50_000.0, CATIONS);
+        assert!(alteration.thin_samples > 0);
+        assert_eq!(
+            alteration.thin_area,
+            alteration.thin_samples as f64 * simulation.cell_area()
+        );
+        let alteration = simulation.alter_sea_floor(1e15, 10.0, DEPTH, CATIONS);
+        assert_eq!(alteration.thin_samples, 0);
+    }
+
+    /// The sea floor of the start gets no more than its capacity (#240).
+    #[test]
+    fn initial_altered_carbon_is_capped() {
+        let mut simulation = simulation(4);
+        let depth: f64 = 1.0;
+        simulation.initialize_altered_carbon(1e12, 10.0, depth, CATIONS);
+        for crust in simulation.crust_samples() {
+            if crust.is_oceanic() {
+                let capacity = CATIONS * crust.density * depth.min(crust.thickness);
+                assert!(crust.altered_carbon() <= capacity * (1.0 + 1e-12));
+            }
+        }
     }
 
     /// The tracer of the altered crust (#234) is conserved by the tectonics: over some steps
@@ -2449,11 +2633,11 @@ mod tests {
     #[test]
     fn altered_carbon_is_carried_by_the_tectonics() {
         let mut simulation = simulation(6);
-        simulation.initialize_altered_carbon(0.05, 10.0);
+        simulation.initialize_altered_carbon(1.0e6, 10.0, DEPTH, CATIONS);
         let start = simulation.altered_carbon_inventory();
         for _ in 0..6 {
             simulation.step(1.0);
-            simulation.alter_sea_floor(1e18, 10.0);
+            simulation.alter_sea_floor(1e18, 10.0, DEPTH, CATIONS);
         }
         let (flows, subducted, _) = simulation.altered_carbon_flows();
         let inventory = simulation.altered_carbon_inventory();
