@@ -792,6 +792,10 @@ impl CarbonCycle {
         self.state.forcing = forcing;
         self.state.carbon = total;
         self.state.atmosphere = atmospheric_carbon(ratio, planet_area);
+        let pressure = self.state.pressure;
+        self.state.alteration_depth = self.params.alteration_depth(pressure);
+        self.state.seafloor_max_areal_carbon = self.params.seafloor_max_areal_carbon(pressure);
+        self.state.seafloor_max_carbon = self.params.seafloor_max_carbon(pressure);
         forcing
     }
 

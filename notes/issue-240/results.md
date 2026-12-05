@@ -42,8 +42,9 @@ What changed and why:
   pCO₂ > 0.1 bar. With φ = 1 fixed (#238), nothing re-balances that.
 - **pCO₂ settles ~12 % lower** (0.55 → 0.48 bar, −0.3 K). The seafloor law is a few percent
   stronger at equal CO₂, and the CO₂ exponents of the sinks are weak (0.23 at the sea floor),
-  so a small change in strength shifts the balance CO₂ by more. The sinks match the sources as
-  before.
+  so a small change in strength shifts the balance CO₂ by more. The cooler climate
+  (−0.3 K, colder bottom water) slows the kinetics by a few percent, a feedback that limits
+  the shift. The sinks match the sources as before.
 - **The early drawdown is faster.** At the start's ~3.2 bar d_alt is ~1260 m, so the cap is
   0.67 mol/kg instead of 0.26. The law's uptake (~7 × 10⁶ mol/m²) is then more than half the
   cap, and the saturation trims it far less. The seafloor sink at 10 Myr is 33 instead of
@@ -63,8 +64,10 @@ What changed and why:
 ## Where the thin samples come from
 
 The warning (samples of sea floor thinner than d_alt take part) fires in 117 ± 75 steps per
-seed, for 1–17 of ~41 000 samples. A cell dump of seed 2 (40–55 Myr) shows them:
-- They form one patch of ~10–17 oceanic samples at ~75°S inside one plate, 0.8–1.5 km thick.
+seed, for 1–26 of ~41 000 samples per step (up to 26 in seed 6). A cell dump of seed 2 (40–55 Myr) shows them:
+- They form one patch at ~75°S inside one plate: 10–17 oceanic samples thinner than 2 km
+  (3–4 of them thinner than d_alt and below sea level, as the warnings count), 0.8–1.5 km
+  at the thinnest.
 - Their ages are mixtures (14–28 Myr, changing between snapshots).
 - They have small felsic fractions (1–2 %).
 - After ~25 Myr they are replaced by 7 km crust again.
@@ -72,8 +75,8 @@ seed, for 1–17 of ~41 000 samples. A cell dump of seed 2 (40–55 Myr) shows t
 That is the signature of the tectonics' **mass-conserving healing of resampling gaps**
 (`heal_gap`). A hole inside a plate is filled with shares of its neighbours' crust, so
 repeated holes in one place spread the crust thin. This is a grid/resampling artefact of rigid
-plates on a fixed mesh, not real thin crust, and it is accepted as a grid effect. Its effect
-here is small: these samples hold `X_cat ρ thickness` and spill the rest. Not changed here;
+plates on a fixed mesh, not real thin crust, and it is accepted as a grid effect. This rests on one seed's dump.
+Its effect here is small: these samples hold `X_cat ρ thickness` and spill the rest. Not changed here;
 the warning makes it visible.
 
 ## Modern preset
@@ -95,3 +98,15 @@ with the preset.
   ρ follow the tectonics' constants automatically.
 - **Unplaced carbon returns to the reservoir.** The CO₂ catches up in the next step, as with
   the reduced gases. It did not happen in these runs.
+
+## After the independent evaluation
+
+[review-results.md](review-results.md) accepted the round-2 results and code. Changes after it:
+- the thin-sample counts are corrected (up to 26 per step);
+- the placement keeps λ at least at the last full sample's fill level, so rounding near
+  saturation cannot return the step's carbon;
+- the start's cap diagnostics follow the start CO₂ (display only);
+- the temperature feedback is mentioned.
+
+None of these changes the run results; the guard only acts at near-total saturation, which
+was never reached.

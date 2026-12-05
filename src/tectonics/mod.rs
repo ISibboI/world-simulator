@@ -1728,13 +1728,17 @@ impl Simulation {
         order.sort_by(|&a, &b| fill(a).total_cmp(&fill(b)));
         let (mut remaining, mut weight_left) = (total, weights);
         let mut lambda = f64::INFINITY;
+        // The fill level of the last full sample: λ is at least that (rounding of `remaining`
+        // near saturation must not take their carbon back).
+        let mut filled = 0.0f64;
         for &i in &order {
             let (_, w, room) = samples[i];
             let even = remaining / weight_left;
             if room / w >= even {
-                lambda = even;
+                lambda = even.max(filled);
                 break;
             }
+            filled = room / w;
             remaining -= room;
             weight_left -= w;
         }
