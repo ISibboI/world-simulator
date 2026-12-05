@@ -13,19 +13,29 @@
 //! lies deeper than the eclogite transition, at the rate `1 / (τ_reaction + τ_drip)`
 //! ([`foundering_rate`]). The mafic crust is taken to form the lower part of the column (the
 //! felsic mass fraction is the upper part), and its thickness is the column's thickness times
-//! its mafic mass fraction. The temperature is that of the Moho from a conductive geotherm
-//! ([`moho_temperature`]): the basal heat flow from the thermal age of the lithosphere (with
-//! plume reheating) and the radiogenic heat of the crust. The removed mass leaves the crust
+//! its mafic mass fraction. The temperature is that of the Moho ([`moho_temperature`]): the
+//! hotter of a steady continental geotherm and the half-space cooling of the lithosphere's
+//! thermal age (with plume reheating), plus the radiogenic heat of the crust. The removed mass
+//! (at a mafic density) leaves the crust
 //! ledger as recycled crust ([`super::ledger::Term::EclogiteFoundering`]); the carbon of the
 //! altered oceanic crust leaves with it like subducted crust, marble stays (it lies in the
 //! upper crust), and isostasy follows (the column without its dense root).
 //!
-//! The mantle temperature is a parameter ([`EclogiteParams::mantle_temperature`]): #208 phase
-//! 3 will make it simulated state and pass it to [`foundering_rate`] and [`moho_temperature`].
+//! The mantle temperature is a parameter ([`EclogiteParams::mantle_temperature`], read in one
+//! place, [`Simulation::eclogite_mantle_temperature`]): #208 phase 3 will make it simulated
+//! state and pass it through the same arguments.
+//!
+//! Simplifications: reaction and foundering are one stage, so eclogite that has not foundered
+//! yet still counts at crust density in the isostasy (on Earth eclogitisation first lowers the
+//! surface and the removal then lifts it; here only the end state is right). Crust that
+//! started as continental crust is all felsic in the tracer, so its own mafic lower crust
+//! never founders; only mafic material added during the run (oceanic, plateau and arc crust)
+//! does. The transient warming of freshly thickened crust (~h²/κ, tens of Myr) is left out.
 //! See `notes/issue-228/`.
 
-use super::crust::{Crust, oceanic_heat_flow};
+use super::crust::Crust;
 use super::ledger::Term;
+use super::volcanism::PLUME_CRUST_DENSITY;
 use super::*;
 use crate::isostasy::{MANTLE_DENSITY, SEDIMENT_ROCK_DENSITY};
 
@@ -95,6 +105,14 @@ const CRUST_CONDUCTIVITY: f64 = 2.5;
 /// Mean surface temperature (°C) for the geotherm.
 const SURFACE_TEMPERATURE: f64 = 10.0;
 
+/// Thermal diffusivity of the lithosphere (m²/s), for the half-space geotherm.
+const THERMAL_DIFFUSIVITY: f64 = 1e-6;
+
+/// Highest temperature (°C) at which the Clapeyron slope of the transition is extrapolated:
+/// near the solidus of mafic rock at 1.5–2 GPa (~1100–1200 °C) it would start to melt instead,
+/// which the model does not follow.
+const MAX_TRANSITION_TEMPERATURE: f64 = 1100.0;
+
 /// Thermal expansivity of the mantle (1/K).
 const MANTLE_EXPANSIVITY: f64 = 3e-5;
 
@@ -145,8 +163,10 @@ impl EclogiteParams {
         Ok(())
     }
 
-    /// Pressure (Pa) of the eclogite transition at the temperature `temperature` (°C).
+    /// Pressure (Pa) of the eclogite transition at the temperature `temperature` (°C), at most
+    /// that at [`MAX_TRANSITION_TEMPERATURE`].
     pub fn transition_pressure_at(&self, temperature: f64) -> f64 {
+        let temperature = temperature.min(MAX_TRANSITION_TEMPERATURE);
         (self.transition_pressure
             + self.clapeyron_slope * (temperature - self.reference_temperature))
             .max(0.0)
@@ -172,7 +192,8 @@ impl EclogiteParams {
 /// temperature `moho_temperature` (°C), founders into a mantle of potential temperature
 /// `mantle_temperature` (°C): `1 / (τ_reaction + τ_drip)`, the reaction time (Arrhenius) and
 /// the Rayleigh–Taylor growth time `C η(T) / (Δρ g h)` (Jull & Kelemen 2001; Δρ against the
-/// mantle at its temperature). Zero for no eclogite or no density contrast.
+/// mantle at its temperature). Zero for no eclogite or no density contrast; infinite (all of
+/// it founders in a step) where both times vanish.
 pub fn foundering_rate(
     params: &EclogiteParams,
     moho_temperature: f64,
@@ -189,21 +210,28 @@ pub fn foundering_rate(
         params.drip_viscosity * params.arrhenius(params.creep_activation, moho_temperature);
     let drip = DRIP_CONSTANT * viscosity / (contrast * GRAVITY * thickness) / SECONDS_PER_MYR;
     let time = reaction + drip;
-    if time.is_finite() && time > 0.0 {
+    if time.is_nan() || time == f64::INFINITY {
+        0.0
+    } else if time > 0.0 {
         1.0 / time
     } else {
-        0.0
+        f64::INFINITY
     }
 }
 
 /// Temperature (°C) at the base of the crystalline crust of `crust` at the simulated time
-/// `time` (Myr), below a mantle of potential temperature `mantle_temperature` (°C): a
-/// steady conductive geotherm `T_s + q_b h / k + A h² / (2k)` with the basal heat flow `q_b`
-/// and the radiogenic heat production `A` of the crust (felsic and mafic by mass), at most the
-/// mantle temperature. `q_b` is the oceanic heat flow of the lithosphere's thermal age (GDH1,
-/// with plume reheating, [`Crust::strength_age`]) where the lithosphere is oceanic, the
-/// continental basal heat flow where it is continental, blended like the thermal subsidence;
-/// both scale with the mantle's excess over the surface temperature. The transient warming of
+/// `time` (Myr), below a mantle of potential temperature `mantle_temperature` (°C): the hotter
+/// of
+/// - a steady conductive geotherm below thick, cold lithosphere, `T_s + q_b h / k`, with the
+///   continental basal heat flow `q_b` (scaled with the mantle's excess over the surface
+///   temperature), and
+/// - half-space cooling of the lithosphere's thermal age `t` ([`Crust::strength_age`], with
+///   plume reheating), `T_s + (T_m − T_s) erf(h / 2√(κt))`, for young oceanic and reheated
+///   lithosphere,
+///
+/// plus the radiogenic heat of the crust, felsic crust on top of the mafic crust:
+/// `(A_f h_f² + A_m (h² − h_f²)) / 2k`; at most the mantle temperature. It rises with the
+/// thickness and the mantle temperature and falls with the age. The transient warming of
 /// freshly thickened crust (~h²/κ, tens of Myr) is left out.
 pub fn moho_temperature(
     params: &EclogiteParams,
@@ -211,20 +239,17 @@ pub fn moho_temperature(
     time: f64,
     mantle_temperature: f64,
 ) -> f64 {
-    let scale = ((mantle_temperature - SURFACE_TEMPERATURE)
-        / (REFERENCE_MANTLE_TEMPERATURE - SURFACE_TEMPERATURE))
-        .max(0.0);
-    let weight = crust.thermal_weight();
-    let oceanic = oceanic_heat_flow(crust.strength_age(time));
-    let basal = scale * (weight * oceanic + (1.0 - weight) * params.continental_basal_heat_flow);
-    let felsic = crust.felsic.clamp(0.0, 1.0);
-    let production =
-        felsic * params.felsic_heat_production + (1.0 - felsic) * params.mafic_heat_production;
+    let excess = (mantle_temperature - SURFACE_TEMPERATURE).max(0.0);
+    let scale = excess / (REFERENCE_MANTLE_TEMPERATURE - SURFACE_TEMPERATURE);
     let h = crust.thickness.max(0.0);
-    let temperature = SURFACE_TEMPERATURE
-        + basal * h / CRUST_CONDUCTIVITY
-        + production * h * h / (2.0 * CRUST_CONDUCTIVITY);
-    temperature.min(mantle_temperature)
+    let steady = scale * params.continental_basal_heat_flow * h / CRUST_CONDUCTIVITY;
+    let age = crust.strength_age(time).max(1.0) * SECONDS_PER_MYR;
+    let cooling = excess * (1.0 - math::erfc(h / (2.0 * (THERMAL_DIFFUSIVITY * age).sqrt())));
+    let felsic = h * crust.felsic.clamp(0.0, 1.0);
+    let radiogenic = (params.felsic_heat_production * felsic * felsic
+        + params.mafic_heat_production * (h * h - felsic * felsic))
+        / (2.0 * CRUST_CONDUCTIVITY);
+    (SURFACE_TEMPERATURE + steady.max(cooling) + radiogenic).min(mantle_temperature)
 }
 
 /// Depth (m below the top of the crystalline crust) of the eclogite transition in `crust` at
@@ -252,15 +277,22 @@ pub(super) struct Foundered {
 }
 
 /// Removes the mafic crust of `crust` below the eclogite transition at the foundering rate
-/// for `dt` Myr at the simulated time `time` (Myr), from the base of the column: the mass
-/// leaves at the column's density, all of it mafic (the felsic mass, metasediment and marble
-/// stay); the altered crust's carbon leaves with the mass as a concentration, and the
-/// sea-floor age (mafic-mass weighted) is unchanged.
-pub(super) fn founder(params: &EclogiteParams, crust: &mut Crust, time: f64, dt: f64) -> Foundered {
+/// for `dt` Myr at the simulated time `time` (Myr), below a mantle of potential temperature
+/// `mantle` (°C), from the base of the column: the mass leaves at a mafic density (at least
+/// [`PLUME_CRUST_DENSITY`], the densest of the model's mafic crust, and at least the
+/// column's), all of it mafic (the felsic mass, metasediment and marble stay; the column's
+/// density follows); the altered crust's carbon leaves with the mass as a concentration, and
+/// the sea-floor age (mafic-mass weighted) is unchanged.
+pub(super) fn founder(
+    params: &EclogiteParams,
+    crust: &mut Crust,
+    time: f64,
+    dt: f64,
+    mantle: f64,
+) -> Foundered {
     if !params.enabled || dt <= 0.0 || crust.felsic >= 1.0 || crust.thickness <= 0.0 {
         return Foundered::default();
     }
-    let mantle = params.mantle_temperature;
     let temperature = moho_temperature(params, crust, time, mantle);
     let depth = transition_depth(params, crust, temperature);
     let eclogite = mafic_below(crust, depth);
@@ -273,7 +305,7 @@ pub(super) fn founder(params: &EclogiteParams, crust: &mut Crust, time: f64, dt:
         return Foundered::default();
     }
     let before = *crust;
-    crust.remove_mafic_from_below(removed);
+    crust.remove_mafic_from_below(removed, PLUME_CRUST_DENSITY.max(crust.density));
     Foundered {
         mass: before.thickness * before.density - crust.thickness * crust.density,
         altered: before.altered_carbon() - crust.altered_carbon(),
@@ -281,19 +313,26 @@ pub(super) fn founder(params: &EclogiteParams, crust: &mut Crust, time: f64, dt:
 }
 
 impl Simulation {
+    /// The mantle potential temperature (°C) that the foundering sees: the parameter until
+    /// #208 phase 3 simulates it.
+    pub(super) fn eclogite_mantle_temperature(&self) -> f64 {
+        self.params.eclogite.mantle_temperature
+    }
+
     /// Lets thick mafic crust founder for `dt` Myr (see the module documentation): every
     /// sample, hidden ones included. Records the mass in the ledger and the carbon of the
     /// altered crust with the subducted carbon.
     pub(super) fn founder_eclogite(&mut self, dt: f64) {
-        let params = &self.params.eclogite;
-        if !params.enabled || dt <= 0.0 {
+        if !self.params.eclogite.enabled || dt <= 0.0 {
             return;
         }
         let time = self.time;
+        let mantle = self.eclogite_mantle_temperature();
+        let params = &self.params.eclogite;
         let mut total = Foundered::default();
         for plate in &mut self.plates {
             for crust in plate.crust.iter_mut().flatten() {
-                let foundered = founder(params, crust, time, dt);
+                let foundered = founder(params, crust, time, dt, mantle);
                 total.mass += foundered.mass;
                 total.altered += foundered.altered;
             }
@@ -309,6 +348,8 @@ impl Simulation {
 mod tests {
     use super::*;
     use crate::tectonics::crust::new_oceanic_crust;
+
+    use crate::tectonics::crust::NO_REHEATING;
 
     fn mafic_column(thickness: f64, time: f64) -> Crust {
         Crust {
@@ -361,6 +402,37 @@ mod tests {
         assert!(moho_temperature(&params, &mafic_column(200e3, time), time, mantle) <= mantle);
     }
 
+    /// The Moho temperature rises with the thickness at every age and with the mantle
+    /// temperature, and falls with the age (#228 review).
+    #[test]
+    fn moho_temperature_is_monotonic() {
+        let params = EclogiteParams::default();
+        let time = 1000.0;
+        let mantle = params.mantle_temperature;
+        for age in [1.0, 5.0, 20.0, 60.0, 200.0, 1000.0] {
+            let mut previous = f64::NEG_INFINITY;
+            for thickness in (20..=75).map(|km| f64::from(km) * 1e3) {
+                let crust = Crust {
+                    reheated: NO_REHEATING,
+                    ..mafic_column(thickness, time)
+                };
+                let crust = Crust {
+                    birth: time - age,
+                    ..crust
+                };
+                let t = moho_temperature(&params, &crust, time, mantle);
+                assert!(t >= previous, "age {age}, {thickness}: {t} < {previous}");
+                previous = t;
+                let older = Crust {
+                    birth: time - 2.0 * age,
+                    ..crust
+                };
+                assert!(moho_temperature(&params, &older, time, mantle) <= t);
+                assert!(moho_temperature(&params, &crust, time, mantle + 200.0) >= t);
+            }
+        }
+    }
+
     /// Foundering removes only mafic mass below the transition, keeps the felsic mass,
     /// metasediment and marble, and takes the altered carbon by concentration.
     #[test]
@@ -369,6 +441,7 @@ mod tests {
         let time = 1000.0;
         let mut crust = Crust {
             felsic: 0.2,
+            density: 2900.0,
             metasediment: 0.05,
             carbon: CrustCarbon {
                 altered: 0.1,
@@ -377,7 +450,7 @@ mod tests {
             ..mafic_column(70e3, time)
         };
         let before = crust;
-        let foundered = founder(&params, &mut crust, time, 1000.0);
+        let foundered = founder(&params, &mut crust, time, 1000.0, params.mantle_temperature);
         assert!(foundered.mass > 0.0);
         let depth = transition_depth(
             &params,
@@ -403,13 +476,15 @@ mod tests {
                 < 1e-9 * foundered.altered
         );
         assert_eq!(crust.floor_birth, before.floor_birth);
+        // Removed at a mafic density: the column becomes lighter.
+        assert!(crust.density < before.density);
         // Felsic crust does not founder.
         let mut felsic = Crust {
             felsic: 1.0,
             ..mafic_column(70e3, time)
         };
         assert_eq!(
-            founder(&params, &mut felsic, time, 10.0),
+            founder(&params, &mut felsic, time, 10.0, params.mantle_temperature),
             Foundered::default()
         );
     }
