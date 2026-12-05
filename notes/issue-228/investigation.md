@@ -78,24 +78,30 @@ its plume reheating) and the "thermal weight" that already decides between ocean
 continental geotherms for the thermal subsidence. No mantle temperature yet.
 
 **Now:**
-1. **Moho temperature**: steady conductive geotherm `T = T_s + q_b h / k + A h² / (2k)`,
-   k = 2.5 W/m/K, T_s = 10 °C; heat production A = 0.9 µW/m³ felsic, 0.2 µW/m³ mafic (by mass);
-   basal heat flow q_b = GDH1 heat flow of the strength age (oceanic lithosphere, with plume
-   reheating) blended with 30 mW/m² (thick continental lithosphere) by the same thermal weight
-   as the subsidence; capped at the mantle temperature. Gives ~550 °C for 40 km of mafic crust on
-   old lithosphere, ~700 °C at 50 km, ~870 °C at 60 km (table: `tools/table.py`).
+1. **Moho temperature** (revised after the review, A1): the hotter of a steady conductive
+   geotherm below thick, cold lithosphere (`T_s + q_b h / k`, q_b = 30 mW/m², k = 2.5 W/m/K,
+   T_s = 10 °C) and half-space cooling of the lithosphere's thermal age with plume reheating
+   (`T_s + (T_m − T_s) erf(h / 2√(κt))`, κ = 10⁻⁶ m²/s), plus layered radiogenic heat (felsic,
+   0.9 µW/m³, on top of mafic, 0.2 µW/m³: `(A_f h_f² + A_m (h² − h_f²)) / 2k`); at most the mantle
+   temperature. It rises with thickness and mantle temperature and falls with age. The draft
+   blended the basal heat flow by the subsidence's thermal weight; that made the Moho colder in
+   thicker young crust. Old lithosphere gives ~550 °C under 40 km of mafic crust, ~710 °C at
+   50 km and ~870 °C at 60 km; young (20 Myr) lithosphere gives 950–1350 °C (`tools/table.py`).
 2. **Transition depth**: where the overburden of sediment and crust reaches
-   `P_ecl(T) = 1.2 GPa + 1 MPa/K × (T − 800 °C)`.
+   `P_ecl(T) = 1.2 GPa + 1 MPa/K × (min(T, 1100 °C) − 800 °C)`. The cap sits near the mafic
+   solidus, above which the base would melt (not modelled).
 3. **Eclogite**: the mafic part of the column below that depth, with mafic crust as the lower
    part of the column (felsic upper crust).
 4. **Foundering rate** `1 / (τ_reaction + τ_drip)`, one function of the Moho temperature, the
    mantle temperature and the eclogite thickness:
-   - τ_reaction = 1 Myr at 800 °C, Arrhenius E = 250 kJ/mol (~13 Myr at 700, ~200 Myr at 600 °C);
+   - τ_reaction = 1 Myr at 800 °C, Arrhenius E = 250 kJ/mol (~18 Myr at 700 °C, ~600 Myr at 600 °C);
    - τ_drip = C η(T) / (Δρ g h), η = 10²⁰ Pa s at 800 °C, E = 300 kJ/mol (wet olivine-like),
      Δρ = 3450 − ρ_mantle(T_m) = 150 kg/m³ at the reference mantle temperature.
-   Per step, `h (1 − e^(−rate dt))` is removed. 60 km mafic: τ ≈ 0.3 Myr (fast); 50 km: ~40 Myr;
-   45 km on old lithosphere: ~65 Myr; 40 km: ~300 Myr (stays).
-5. **Books**: mass leaves via a new ledger term "eclogite foundering" (recycled crust); felsic
+   Per step, `h (1 − e^(−rate dt))` is removed. Mafic columns on old lithosphere: 60 km τ ≈ 0.3 Myr
+   (fast), 50 km ~40 Myr, 45 km ~1000 Myr, 40 km effectively stable. Young, hot columns: none
+   below ~52 km, and instant removal deeper.
+5. **Books**: mass leaves via a new ledger term "eclogite foundering" (recycled crust), at a mafic
+   density (≥ 2950 kg/m³ and ≥ the column's; the column's density follows); felsic
    mass, metasediment and marble stay in the column (upper crust); the altered crust's carbon
    leaves with the mass (as a concentration) and joins the subducted altered carbon (its buffer
    degasses `slab_return` at arcs, the rest to the mantle), so the carbon books close; the
@@ -115,10 +121,13 @@ the eclogite rule would remove plume crust beyond it as well, and phase 3 may re
 **Simplifications** (documented in the code): one stage (reaction and foundering combined; no
 un-foundered dense eclogite in the isostasy, the existing 50 km "dense lower crust" rule stays
 for all crust); the transient warming of freshly thickened crust (~h²/κ, tens of Myr) is left
-out; removal at the column's mean density. Crust thinner than the transition depth is never
+out. Crust that started continental is all felsic in the tracer, so its own mafic lower crust
+never founders (Tibet/Puna-type root delamination is not covered; follow-up). Not-yet-foundered
+eclogite counts at crust density, so the transient isostatic sign is wrong (Earth: subsidence on
+eclogitisation, uplift on removal); the end state is right. Crust thinner than the transition depth is never
 affected, so normal oceanic, arc and continental crust are unchanged.
 
-## 4. Draft result (v1, same code as planned)
+## 4. Draft result (v1, before the review fixes)
 
 8 seeds × 1000 Myr (`agent-scratch/runs/v1`):
 
