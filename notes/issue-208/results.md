@@ -2,7 +2,8 @@
 
 > **Updates 2026-12-05.** (1) The starting felsic offset was an artefact, now fixed (§ "Starting
 > felsic mass"). (2) **Epoch 0 now starts without sediment** (Sebastian's decision; § "Epoch 0
-> without sediment", the current state of the PR). The tables right below are of the runs
+> without sediment"). (3) **The cover's carbon starts as CO₂** (Sebastian's decision; § "The
+> cover's carbon as start CO₂", the current state of the PR). The tables right below are of the runs
 > before both (`1d31367`).
 
 Decision (Sebastian on #239): the continental crust starts at ~40% at every epoch (see
@@ -228,3 +229,67 @@ start, but 7 of 8 seeds are cooler (−0.7 K over 200–1000 Myr) and the frozen
 erodes less into the sea… the net is a little less warming; against #238 the bare start is 1.2 K
 warmer. The carbon books close with the smaller initial inventory (the ledger starts from
 the generated state).
+
+## The cover's carbon as start CO₂ (Sebastian, 2026-12-05)
+
+Decision: the carbon of the carbonate the initial cover would have held starts in the exogenic
+reservoir (atmosphere + ocean, as CO₂): right after the oceans rained out the carbonate has not
+formed yet. Code `37d092b`: at epoch 0 (`initial_sediment.dissolved`) the generator builds the
+cover as it would have been, measures its carbonate (3.16–3.47 × 10²⁰ mol over the 8 seeds),
+takes the cover off again (crust and sea level bit-identical to the bare start, test
+`the_dissolved_cover_carbon_is_the_covered_starts_carbonate`), and `CarbonCycle::add_start_carbon`
+adds it to the start's exogenic carbon; the CO₂ ratio follows from the larger inventory through
+the atmosphere–ocean partition (DIC ∝ r^⅓), and the forcing, the budget's initial carbon and
+the temperature model's start forcing follow from it (test `start_carbon_raises_the_co2_and_the_inventory`).
+Epoch 4 and `--present-day-start`: modern 4 × 1000 Myr bit-identical. Literature check:
+[early-co2-and-escape.md](early-co2-and-escape.md).
+
+### Start and drawdown (barren, 8 seeds × 1000 Myr, `~/tasks/issue-208/runs5/barren`)
+
+- **Start: pCO₂ 1.66–1.77 bar** (from 0.54 bar), forcing +76 W/m² (from +62), global mean
+  **25.5 °C** at t = 0 (equator 34 °C, poles 4 °C), no ice. Exogenic carbon 5.2 × 10²⁰ mol, ~2/3 of it
+  in the air (the ocean's DIC grows only with the cube root of the CO₂).
+- **Drawdown** (mean, min–max): 1.70 bar at 1 Myr, 1.54 at 10, 1.37 at 20, 1.10 at 50, **0.90
+  at 100**, 0.71 at 200 Myr; the excess over the bare start's ~0.6 bar falls with an e-folding
+  time of ~70–80 Myr, and by ~300–400 Myr the run follows the bare start (0.63 vs 0.61 bar over
+  300–400 Myr). T: 24.9 °C at 1 Myr, 23.6 at 20, 22.0 at 50, 20.3 at 100, 19.1 at 200 Myr.
+  The sinks run ahead of the sources early (14.1 vs 18.2 Tmol/yr at 20 Myr, mostly the sea floor).
+- **Where it sits** (research notes, §A): ~2–3× above the 0.02–1 bar of carbon-cycle models for
+  4.0 Ga (Krissansen-Totton et al., 2018), ~60× below the 100–200 bar right after condensation
+  (Zahnle et al., 2010); the drawdown within ~100 Myr is of the order of Sleep & Zahnle's and
+  Miyazaki & Korenaga's (≲10–160 Myr). On Earth "right after the oceans condensed" was ~4.4 Ga;
+  the model's epoch 0 combines that moment with the 4.0 Ga Sun.
+- **No moist greenhouse**: the stratosphere stays dry (H₂O 1.4–2.7 × 10⁻⁶), hydrogen escape is
+  diffusion-limited at 0.6–1.1 × 10¹⁰ cm⁻² s⁻¹; water lost 0.2–0.3 × 10⁹ kg/yr, 2.6 × 10¹⁷ kg in
+  1000 Myr (seed 0; ~0.01% of the ocean), as in the bare start.
+
+### Long term
+
+| | #238 | bare start (dropped carbon) | **carbon as CO₂** |
+|---|---|---|---|
+| pCO₂ 200–1000 / at 1000 Myr (bar) | 0.529 / 0.424 | 0.524 / 0.419 | **0.519 / 0.378** |
+| T 200–1000 Myr (°C) | 17.1 ± 0.7 | 18.3 ± 0.8 | **19.0 ± 0.6** |
+| coldest step per seed (°C) | 8.8–12.3 | 15.5–16.6 | 16.3–18.6 |
+| permanently frozen 200–1000 Myr (%) | 0.9 | 0.9 | 0.5 |
+| sinks land / sea floor 200–1000 (Tmol/yr) | 2.69 / 8.23 | 1.91 / 8.84 | 2.01 / 9.44 |
+| land % at 100 / 500 / 1000 Myr | 28 / 30 / 30 | 15 / 20 / 25 | 15 / 20 / 21 |
+| continental sediment at 1000 Myr (10⁸ Gt) | ~5.9 | 5.8 | 6.5 |
+| sediment carbonate at 1000 Myr (10¹⁸ mol) | 1480 | 1250 | **1380** |
+| exogenic / altered at 1000 Myr (10¹⁸ mol) | 130 / 611 | 156 / 664 | 143 / 615 |
+| closure (max, relative) | ~1e-14 | 2.7e-14 | **3.9e-14** |
+
+The extra CO₂ is gone within ~300 Myr, mostly into the sea floor; the planet rebuilds more
+sediment carbonate (1.38 × 10²¹ mol at 1000 Myr) and is 0.7 K warmer over 200–1000 Myr than the
+bare start with the carbon dropped.
+
+### Side effect: the start's altered sea floor
+
+#236 seeds the start's sea floor with the seafloor law's uptake at the first step's CO₂ and
+bottom water, over its age. At 1.7 bar and a warmer ocean that uptake is 0.166 instead of 0.060
+mol/kg, so the seeded altered crust is **9.1 × 10²⁰ mol** (8-seed mean) instead of 3.6 × 10²⁰. The
+surface carbon at the start is then exogenic 5.2 + altered 9.1 = **14.3 × 10²⁰ mol**, against
+8.2 × 10²⁰ in #238 (1.9 + 3.0 + 3.3 in the cover): the carbon the decision moves into the air is
+conserved, but the seeding rule adds ~6 × 10²⁰ mol to the crust. The books close (the ledger
+starts from the seeded state). **Decision for Sebastian:** keep (the law at the start's CO₂, as
+now); seed at the CO₂ before the cover's carbon is added (total = #238's); or, consistent with
+"no history yet", start the sea floor unaltered and its carbon as CO₂ too.
