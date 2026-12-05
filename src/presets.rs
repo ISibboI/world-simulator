@@ -262,10 +262,13 @@ impl Start {
         self.co2.map(|co2| co2_forcing(co2).max(ZERO_CO2_FORCING))
     }
 
-    /// Sets the Sun of the start (from which it brightens during the run) and, with `--co2`,
-    /// the greenhouse forcing of the start, from which the carbon cycle goes on.
+    /// Sets the Sun of the start (from which it brightens during the run), the day that
+    /// lengthens by tidal braking from the start's 13.2 h ([`crate::rotation::day_length`],
+    /// #208) and, with `--co2`, the greenhouse forcing of the start, from which the carbon cycle
+    /// goes on.
     pub fn apply_sun(&self, temperature: &mut TemperatureParams) {
         temperature.orbit.solar_constant = Self::solar_constant();
+        temperature.day_length = 0.0;
         if let Some(forcing) = self.greenhouse_forcing() {
             temperature.greenhouse_forcing = forcing;
         }
@@ -469,6 +472,7 @@ mod tests {
         undone.carbon.unaltered_start = false;
         undone.temperature.orbit.solar_constant = barren.temperature.orbit.solar_constant;
         undone.temperature.greenhouse_forcing = barren.temperature.greenhouse_forcing;
+        undone.temperature.day_length = barren.temperature.day_length;
         assert_eq!(fingerprint(&undone), fingerprint(&barren));
         assert!(Start::new(Some(0.0)).is_err());
         assert!(Start::new(Some(-1.0)).is_err());
@@ -665,6 +669,9 @@ mod tests {
         let living = |start: Start| {
             let mut temperature = TemperatureParams::default();
             start.apply_sun(&mut temperature);
+            // Today's day, to compare the Sun and the forcing alone (the start's faster
+            // rotation cools the poles by itself, #208).
+            temperature.day_length = crate::rotation::PRESENT_DAY_LENGTH;
             climate(temperature)
         };
         let today = climate(TemperatureParams::default());
@@ -675,6 +682,7 @@ mod tests {
         let barren = {
             let mut temperature = Parameters::new(RADIUS, Start::default()).temperature;
             temperature.greenhouse_forcing = faint_sun_forcing();
+            temperature.day_length = crate::rotation::PRESENT_DAY_LENGTH;
             climate(temperature)
         };
         let all = format!("{today:?} {compensated:?} {unforced:?} {barren:?}");

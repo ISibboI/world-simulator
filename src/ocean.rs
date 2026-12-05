@@ -22,10 +22,10 @@
 use crate::math;
 use glam::DVec3;
 
+use crate::rotation::Rotation;
 use crate::sparse::{Hierarchy, Multigrid};
 use crate::sphere::SphereMesh;
 
-const EARTH_ROTATION: f64 = 7.292e-5;
 const SEA_WATER_DENSITY: f64 = 1025.0;
 
 /// Volume fluxes of the gyres across the edges between ocean cells.
@@ -81,14 +81,20 @@ impl GyreModel {
     }
 
     /// Solves for the gyres of the ocean cells (`ocean[c]`) under the zonal wind stress
-    /// `stress(latitude in degrees)` (N/m², eastward) with the bottom friction `friction` (1/s).
+    /// `stress(latitude in degrees)` (N/m², eastward) with the bottom friction `friction` (1/s)
+    /// at today's rotation, on a planet with the `rotation` (#208): `β` follows its angular
+    /// velocity, and the friction scales with it so that the western boundary currents keep
+    /// their width `r / β` (set by the mesh). The interior (Sverdrup) transport `curl τ / ρ₀ β`
+    /// falls as the rotation speeds up.
     pub fn solve(
         &self,
         mesh: &SphereMesh,
         ocean: &[bool],
         stress: &dyn Fn(f64) -> f64,
         friction: f64,
+        rotation: &Rotation,
     ) -> Gyres {
+        let friction = friction * rotation.ratio();
         let n = mesh.len();
         let spacing = mesh.mean_edge_angle() * self.radius;
         let laplacian = 2.0 / (3.0 * spacing * spacing);
@@ -104,7 +110,7 @@ impl GyreModel {
             let position = mesh.vertex(cell);
             let latitude = math::asin(position.z.clamp(-1.0, 1.0));
             let east = east_of(position);
-            let beta = 2.0 * EARTH_ROTATION * math::cos(latitude) / self.radius;
+            let beta = 2.0 * rotation.angular_velocity() * math::cos(latitude) / self.radius;
             // Forward (eastward) difference for ∂ψ/∂x: the Sverdrup interior is integrated
             // westward from the eastern coast.
             let weights: Vec<f64> = neighbors
@@ -278,6 +284,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gyres_weaken_as_one_over_the_rotation_rate() {
+        let mesh = SphereMesh::icosphere(3);
+        let ocean: Vec<bool> = (0..mesh.len() as u32)
+            .map(|c| {
+                let p = mesh.vertex(c);
+                math::atan2(p.y, p.x).to_degrees().abs() < 60.0 && p.z.abs() < 0.9
+            })
+            .collect();
+        let model = GyreModel::new(&mesh, 6.371e6);
+        let solve = |rotation: Rotation| {
+            model.solve(
+                &mesh,
+                &ocean,
+                &|l| crate::climate::surface_wind_stress(l, 4.5, &Rotation::PRESENT),
+                1e-5,
+                &rotation,
+            )
+        };
+        let today = solve(Rotation::PRESENT);
+        let twice = solve(Rotation::from_day_length(12.0));
+        let max = |g: &Gyres| g.streamfunction.iter().fold(0.0f64, |m, p| m.max(p.abs()));
+        // β and the friction both double, so the streamfunction halves.
+        let ratio = max(&twice) / max(&today);
+        assert!((ratio - 0.5).abs() < 0.01, "{ratio}");
+    }
+
+    #[test]
     fn transport_of_a_zonal_flow() {
         // ψ = −U₀ R sin φ is an eastward transport U₀ cos φ (U = −∂ψ/∂y).
         let mesh = SphereMesh::icosphere(4);
@@ -333,8 +366,9 @@ mod tests {
         let gyres = model.solve(
             &mesh,
             &ocean,
-            &|l| crate::climate::surface_wind_stress(l, 4.5),
+            &|l| crate::climate::surface_wind_stress(l, 4.5, &Rotation::PRESENT),
             1e-5,
+            &Rotation::PRESENT,
         );
         // Subtropical gyres: clockwise in the north (ψ > 0 with U = −∂ψ/∂y), anticlockwise in
         // the south.
