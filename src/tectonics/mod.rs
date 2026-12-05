@@ -1596,6 +1596,16 @@ impl Simulation {
     /// mol per kg of crystalline crust (`uptake` in mol/kg, `tau` in Myr): what crust of its age
     /// took up at that rate with [`Self::alter_sea_floor`]'s weights. Returns the carbon (mol).
     pub fn initialize_altered_carbon(&mut self, uptake: f64, tau: f64) -> f64 {
+        self.place_altered_carbon(uptake, tau, true)
+    }
+
+    /// The carbon (mol) that [`Self::initialize_altered_carbon`] would put into the sea floor,
+    /// without putting it there (#208: an unaltered start, whose carbon starts as CO₂).
+    pub fn altered_carbon_for(&mut self, uptake: f64, tau: f64) -> f64 {
+        self.place_altered_carbon(uptake, tau, false)
+    }
+
+    fn place_altered_carbon(&mut self, uptake: f64, tau: f64, place: bool) -> f64 {
         let time = self.time;
         let mut total = 0.0;
         if uptake > 0.0 {
@@ -1613,11 +1623,15 @@ impl Simulation {
                 } else {
                     1.0
                 };
-                crust.carbon.altered += uptake * fraction;
+                if place {
+                    crust.carbon.altered += uptake * fraction;
+                }
                 total += uptake * fraction * crust.thickness * crust.density;
             }
         }
-        self.altered.initial += total;
+        if place {
+            self.altered.initial += total;
+        }
         total * self.cell_area()
     }
 
@@ -2437,7 +2451,11 @@ mod tests {
     #[test]
     fn altered_carbon_is_placed_exactly() {
         let mut simulation = simulation(4);
+        // Measuring the start's alteration (#208) changes nothing and gives what it places.
+        let measured = simulation.altered_carbon_for(0.05, 10.0);
+        assert_eq!(simulation.altered_carbon_inventory(), 0.0);
         let initial = simulation.initialize_altered_carbon(0.05, 10.0);
+        assert_eq!(measured, initial);
         assert!(initial > 0.0);
         let inventory = simulation.altered_carbon_inventory();
         assert!(

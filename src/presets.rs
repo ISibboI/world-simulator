@@ -364,7 +364,7 @@ impl Epoch {
     /// today's: the ocean volume, and at epoch 0 no initial sediment. From epoch 4 on it changes
     /// nothing, so today's runs keep their parameters bit for bit. The carbonate share of the
     /// initial cover stays the biosphere's (3% barren, #200; 20% with life).
-    pub fn apply_start(&self, tectonics: &mut TectonicParams) {
+    pub fn apply_start(&self, tectonics: &mut TectonicParams, carbon: &mut CarbonParams) {
         if self.gyr >= PRESENT_EPOCH {
             return;
         }
@@ -372,16 +372,18 @@ impl Epoch {
         if self.is_rain_out() {
             tectonics.initial_sediment.enabled = false;
             tectonics.initial_sediment.dissolved = true;
+            carbon.unaltered_start = true;
         }
     }
 
     /// Whether the run starts right after the oceans rained out (epoch 0; Sebastian's decision on
     /// #239): the planet has had no erosion history, so it starts without sediment (no platform
     /// cover, margin prisms, pelagic sediment or their carbonate), and builds its own from the
-    /// first step. The carbon of the cover's carbonate starts as CO₂ of the atmosphere and the
-    /// ocean instead (Sebastian's decision: before carbonate forms the carbon is still CO₂;
-    /// Sleep & Zahnle, 2001; Zahnle et al., 2010), so the surface carbon is that of a covered
-    /// start and the start's CO₂ is higher than the forcing of the epoch alone. Later epochs keep
+    /// first step. Its sea floor is unaltered. The carbon of the cover's carbonate and of the sea
+    /// floor's alteration starts as CO₂ of the atmosphere and the ocean instead (Sebastian's
+    /// decisions: before carbonate forms the carbon is still CO₂; Sleep & Zahnle, 2001; Zahnle et
+    /// al., 2010), so the surface carbon is about that of a start with a history, and the start's
+    /// CO₂ is far higher than the forcing of the epoch alone. Later epochs keep
     /// the generated cover of a planet with a history (#245 is to remove later-epoch starts).
     pub fn is_rain_out(&self) -> bool {
         self.gyr == 0.0
@@ -435,7 +437,7 @@ impl Parameters {
         );
         epoch.apply(&mut parameters.temperature);
         if start == Start::Epoch {
-            epoch.apply_start(&mut parameters.tectonics);
+            epoch.apply_start(&mut parameters.tectonics, &mut parameters.carbon);
         }
         parameters
     }
@@ -552,8 +554,18 @@ mod tests {
                 young.tectonics.continental_fraction,
                 defaults.continental_fraction
             );
-            // Right after the oceans rained out there is no sediment yet.
+            // Right after the oceans rained out there is no sediment yet, the sea floor is
+            // unaltered, and both their carbon starts as CO₂.
             assert!(!young.tectonics.initial_sediment.enabled);
+            assert!(young.tectonics.initial_sediment.dissolved);
+            assert!(young.carbon.unaltered_start);
+            let old = Parameters::with_start(RADIUS, biosphere, at(0.0), Start::PresentDay);
+            assert!(!old.carbon.unaltered_start);
+            assert!(
+                !Parameters::new(RADIUS, biosphere, at(0.5))
+                    .carbon
+                    .unaltered_start
+            );
             assert!(
                 Parameters::new(RADIUS, biosphere, at(0.5))
                     .tectonics

@@ -153,6 +153,12 @@ pub struct CarbonParams {
     /// reservoir, whose arcs return the mean uptake of [`Self::slab_age`] per kg of subducted
     /// crust.
     pub altered_crust_samples: bool,
+    /// Whether the sea floor of the start is unaltered (#208, epoch 0 right after the oceans
+    /// rained out; needs [`Self::altered_crust_samples`]): instead of the carbon of its
+    /// alteration, the carbon the seafloor law would have given it (at the start's CO₂ of the
+    /// epoch's forcing and the reference bottom water) starts as CO₂ of the atmosphere and the
+    /// ocean.
+    pub unaltered_start: bool,
     /// Whether the carbonate that becomes crust (burial metamorphism, collisions, accretionary
     /// wedges) is carried by the crust samples as marble (#233, see
     /// [`crate::tectonics::CrustCarbon::marble`]; needs [`Self::carbonate_sediment`]): eroded,
@@ -182,6 +188,7 @@ impl Default for CarbonParams {
             enabled: true,
             carbonate_sediment: true,
             altered_crust_samples: true,
+            unaltered_start: false,
             marble: true,
             alteration_time: 10.0,
             slab_carbonate_return: 0.5,
@@ -239,6 +246,10 @@ impl CarbonParams {
         }
         if name == "marble" {
             self.marble = value != 0.0;
+            return Ok(());
+        }
+        if name == "unaltered_start" {
+            self.unaltered_start = value != 0.0;
             return Ok(());
         }
         if name == "phi" {
@@ -632,6 +643,20 @@ impl CarbonCycle {
 
     pub fn params(&self) -> &CarbonParams {
         &self.params
+    }
+
+    /// The seafloor law's uptake (mol per kg of crust) at the current CO₂ and the reference
+    /// bottom water, before the first step: what the sea floor of an unaltered start would have
+    /// taken up (#208, [`CarbonParams::unaltered_start`]).
+    pub fn reference_seafloor_uptake(&self) -> f64 {
+        let params = &self.params;
+        seafloor_uptake(
+            params,
+            params.phi,
+            math::ln(self.ratio),
+            params.seafloor_reference_temperature,
+            0.0,
+        )
     }
 
     /// Adds `carbon` mol to the exogenic carbon of the start (#208: the carbonate the initial
