@@ -17,7 +17,7 @@
 //!
 //! Everything is read from the state; nothing changes it.
 
-use super::crust::OCEANIC_THICKNESS;
+use super::crust::{OCEANIC_THICKNESS, ridge_crust_thickness};
 use super::{BoundaryClass, BoundaryMap, Crust, Simulation};
 use crate::SECONDS_PER_YEAR;
 
@@ -378,8 +378,11 @@ impl Simulation {
             let opening = (-convergence).max(0.0) / 100.0;
             // (Trenches and collisions that open slightly, see `normal_coupling`, get none.)
             if opening > 0.0 {
+                // Ridges make crust of their spreading rate (#141); rifts a share of normal
+                // crust.
                 let volume = opening * OCEANIC_THICKNESS * share;
-                let ridge = (volume, VolcanicSource::Ridge, RIDGE_ERUPTED);
+                let ridge_volume = opening * ridge_crust_thickness(-convergence, 0.0) * share;
+                let ridge = (ridge_volume, VolcanicSource::Ridge, RIDGE_ERUPTED);
                 let rift = (
                     volume * RIFT_MELT_SHARE,
                     VolcanicSource::Rift,
