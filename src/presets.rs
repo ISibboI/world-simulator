@@ -345,11 +345,12 @@ impl Epoch {
     /// and near-steady after (Armstrong, 1981; Korenaga, 2018; Guo & Korenaga, 2020), as in
     /// the model, whose crust volume stays near-steady; zircon-based growth curves (Dhuime et
     /// al., 2012) are biased by preservation. Korenaga et al. pair it with a larger early ocean.
-    /// With today's crust and 1.5 times the ocean the generator's continents start under water
-    /// (0% land at t = 0), and the tectonics raises ~12% land in the first step and 9–24% by
-    /// 20 Myr, with about half the continental crust under water for ~500 Myr (in the direction
-    /// of the mostly submerged Archean continents of Flament et al., 2008, though more land). Faster early production and
-    /// recycling with a hotter mantle, and a more mafic early crust, are #208's phase 3.
+    /// With today's crust and 1.5 times the ocean the continents start mostly under water (~10%
+    /// land, three quarters of the continental crust flooded at t = 0), and about half of it
+    /// stays flooded over 1000 Myr (18–22% land; in the direction of the mostly submerged
+    /// Archean continents of Flament et al., 2008, though with more land). Faster early
+    /// production and recycling with a hotter mantle, and a more mafic early crust, are #208's
+    /// phase 3.
     pub fn ocean_volume_factor(&self) -> f64 {
         if self.gyr >= PRESENT_EPOCH {
             1.0

@@ -1,5 +1,9 @@
 # #208 phase 1 results: Korenaga's crust (40% at every epoch) under a larger young ocean
 
+> **Update 2026-12-05: the starting felsic offset was an artefact, now fixed** (§ "Starting
+> felsic mass" at the end). The tables below are of the runs before the fix (`1d31367`); the
+> fixed runs (`c52bd60`) are summarised in that section.
+
 Decision (Sebastian on #239): the continental crust starts at ~40% at every epoch (see
 [plan.md](plan.md), top). The first version (8% at epoch 0, Dhuime) is archived in
 [results-v1-dhuime.md](results-v1-dhuime.md). Independent evaluation: [review-results.md](review-results.md).
@@ -104,3 +108,46 @@ in all 51 hashes per seed: pCO₂ 200–1000 Myr 0.0067 bar, T 30.4 ± 1.0 °C. 
 - Throughput (fast early production and recycling with a hotter mantle) and composition (TTG,
   more mafic early crust) are phase 3, per Sebastian.
 - The viewer's smoke tests now start with `--present-day-start` (they need land at t = 0).
+
+## Starting felsic mass (Sebastian, 2026-12-05)
+
+**Cause.** At the same 40% continental fraction, #239 started with 4.8% more continental crust
+mass (1.826 vs 1.743 ×10¹⁰ Gt, seed 0) and 25% more sediment. Bisected at t = 0:
+`--present-day-start` and `--set ocean_volume=1.335e18` give main's values exactly; main with
+`--set ocean_volume=2.0025e18` gives #239's; `--no-initial-sediment` gives 1.826 in both. So
+it came from the initial sediment, on main's code too: `add_initial_sediment` puts the platform
+cover, which **replaces basement** of the same thickness (`PlatformEmplacement::MohoDepth`),
+only on continental cells whose bare surface lies above the shelf (−120 m) of the **actual**
+sea; the others get a shelf prism on top of unthinned basement. Under the 1.5× ocean every
+continental cell lay below that shelf (100% flooded at t = 0), so none got platform cover: no
+basement was thinned (+5% felsic), and the 3 km cratonic cover was missing, replaced by
+shelf fill. Not a conservation error (the ledger starts from the generated mass), but the
+generated continents depended on the ocean that fills them.
+
+**Fix** (`c52bd60`). The split into platform interior and margins now uses the sea level of the
+bare planet with today's ocean (`initial_sediment.platform_ocean_volume`, 1.335×10¹⁸ m³); the
+prisms still fill to the shelf of the actual sea. With today's ocean nothing changes (state
+hashes of `--present-day-start` and of modern epoch 4 identical to main). Test:
+`a_larger_ocean_keeps_the_platform_cover_and_the_basement` (the basement of every continental
+cell is bit-identical under 1× and 1.5×). At t = 0 the felsic mass is now main's at every
+epoch (1.743 ×10¹⁰ Gt, seed 0), and the start has 10.5% land (three quarters of the continental
+crust flooded) instead of 0%: the platform interiors stand higher than the prism-filled margins.
+
+**Effect** (barren, 8 seeds × 1000 Myr, `~/tasks/issue-208/runs3/barren`):
+
+| | #238 | before the fix | **fixed** |
+|---|---|---|---|
+| felsic at 0 / 1000 Myr (10⁹ Gt) | 17.4 / 15.5 | 18.2 / 18.4 | **17.4 / 17.9** (+3%) |
+| continental % at 1000 Myr | 33.8 | 36.3 | 36.8 |
+| land % at 0 / 100 / 500 / 1000 Myr | 30.9 / 28.4 / 29.7 / 30.1 | 0.0 / 17.8 / 19.9 / 26.1 | **10.5 / 17.8 / 21.9 / 18.7** |
+| flooded % of continental crust at 1000 Myr | 24 | 32 | 53 |
+| T 200–1000 Myr (°C) | 17.1 ± 0.7 | 18.4 ± 0.8 | **19.0 ± 0.6** |
+| pCO₂ 200–1000 Myr (bar) | 0.529 | 0.536 | 0.529 |
+| sinks land / sea floor 200–1000 (Tmol/yr) | 2.69 / 8.23 | 2.02 / 8.94 | 1.78 / 8.58 |
+| coldest step (°C) | 8.8–12.3 | 14.7–16.6 | 14.7–17.0 |
+| closure (max, relative) | ~1e-14 | 2.6e-14 | 2.3e-14 |
+
+The continents now stay about half flooded for the whole 1000 Myr (land ~18–22%), the planet is
+0.6 K warmer than before the fix at the same CO₂, and the felsic crust grows by 3% from the same
+start as #238 (#238: −11%), so the near-steady crust under a larger ocean is now a result, not
+an offset.
