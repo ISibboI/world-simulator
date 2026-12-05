@@ -51,7 +51,8 @@ impl Code {
     }
 }
 
-/// The channels in the order of the planes: the attributes of [`CellInfo`] in its order.
+/// The channels in the order of the planes: the attributes of [`CellInfo`] in its order, except
+/// the melt term of the strength (#216), appended last.
 const CHANNELS: [Code; 44] = [
     // Elevation: 1 m, ±32 km.
     Code::Signed(1.0),

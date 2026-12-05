@@ -21,18 +21,19 @@ cells), [logs.py](logs.py). Means over seeds; 200–1k = mean of the 200/300/500
   pulse at any time, each ~3 × 10⁶ km² with a taper.
 - **Effect on the plates: almost none.** Compared with **off**, **6 of 8 seeds are bit-identical
   for the whole 1000 Myr** — the melt never changed a breakup, split or initiation there. Seed 1
-  diverges at 13 Myr, seed 6 at 640 Myr, in both cases because a subduction-initiation split's
-  minimum cut took a different path through a melt-weakened head (27 and 37 boundary cells
-  inside the melt zone). No stress breakup (opening, sliding or closing) was ever decided by the
+  diverges at 13 Myr, because a subduction-initiation split's minimum cut took a different path
+  through a melt-weakened head (27 boundary cells inside the melt zone); seed 6 at 521 Myr, where
+  an initiation split's cut moved by ~2 cells next to a head whose melt weakened the cells by
+  less than 5 % (the diagnostic logs `melt=0/0`) — a tie broken by the melt, i.e. chaos. No stress breakup (opening, sliding or closing) was ever decided by the
   melt in a seed before it had diverged for another reason.
-- **bound:** diverges in 6 of 8 seeds (at 100–900 Myr), still mostly through initiation splits;
-  13 of its 233 initiation splits after 200 Myr cross melt (216: 3 of 239), but no stress breakup.
+- **bound:** diverges in 6 of 8 seeds (at 13–850 Myr), always first through an initiation split;
+  its seed 1 is bit-identical to 216's seed 1; 13 of its 233 initiation splits after 200 Myr cross melt (216: 3 of 239), but no stress breakup.
 
 Why so little: the melt pulse lasts ~6 Myr per head, one head is born every 15 Myr, and a
 breakup needs a whole plate-wide section to be overloaded at that moment; a 2000 km weak patch
 lowers such a section's strength by ~10–30 % at most, and the plates that are close to breaking
 are broken by their own weakest sections (ridge flanks, belts) anyway. The splits that "cross
-melt" in the seeds that stayed identical (216: 15 in all) are coincidences: they happen
+melt" in the seeds that stayed identical (216: 9 of its 16) are coincidences: they happen
 identically without melt.
 
 ## Where new plate boundaries form (splits.py)
@@ -40,8 +41,8 @@ identically without melt.
 | | splits 0–100 / 200–1000 Myr | opening breakups 200–1000 | other breakups | initiation | plume rifts (0–1000, 8 seeds) | splits crossing melt (any cause) |
 |---|---|---|---|---|---|---|
 | off (=#214) | 79 / 401 | 96 | 40 | 235 | 5 | – |
-| 216 | 80 / 440 | 124 | 45 | 239 | 6 | 15 (causal: 2) |
-| bound | 80 / 475 | 150 | 44 | 233 | 5 | 28 |
+| 216 | 80 / 440 | 124 | 45 | 239 | 6 | 16 (causal: 1; 9 in identical seeds) |
+| bound | 80 / 475 | 150 | 44 | 233 | 5 | 30 |
 
 The higher breakup counts of 216 and bound come entirely from the diverged seeds (216: seeds 1
 and 6), whose trajectories differ chaotically after the first changed split; the extra breakups
@@ -55,7 +56,7 @@ younger than 100 Myr / on continental belts (`c_orog` + `c_thick`): off 35 % / 2
 | | main | off (=#214) | 216 | bound |
 |---|---|---|---|---|
 | plates | 19.0 | 20.8 | 21.7 | 22.0 |
-| largest plate, mean; max | 30.1 %; 49 % | 27.5 %; 56 % | 26.3 %; 56 % | 24.1 %; 47 % |
+| largest plate, mean; max | 30.1 %; 49 % | 27.5 %; 56 % | 26.3 %; 56 % | 24.1 %; 45 % |
 | largest continental mass (dispersal) | 94 % | 90 % | 90 % | 90 % |
 | continental crust masses | 24.8 | 24.9 | 24.6 | 24.0 |
 | collisions | 27 400 km | 33 100 km | 38 800 km | 43 500 km |
@@ -74,10 +75,15 @@ younger than 100 Myr / on continental belts (`c_orog` + `c_thick`): off 35 % / 2
   800–1000 Myr, collisions 71 000 km) and seed 6 keeps its 600 Myr plateau longer (18 %). That
   makes the 216 means of collisions, stacking and thick crust higher; it is one changed
   trajectory each (a different initiation split early on), not a direct melt effect.
+- **216 seed 1 is not plausible for an Earth-like planet:** by 800–1000 Myr 50–67 % of its
+  continental crust is thicker than 50 km, still growing, with ~2.8 km mean land elevation —
+  a plateau runaway like the rejected unified-sheet variant of #214 (not a grid effect). It
+  starts long after the only melt-caused change (13 Myr) and comes from the trajectory.
 - **The base (#214) itself has such plateau episodes:** off seed 0 reaches a mean land of 2.4 km
   at 300 Myr and seed 6 1.9 km at 400 Myr (main: ≤ 1.5 km); they collapse over ~400 Myr. The
   diverged seeds of 216 and bound land in the same regime more often (bound seeds 3, 4: crust
-  > 50 km 9 % vs 0.4–1 %). With 2–5 diverged seeds this cannot be told from chance; it points at
+  > 50 km 9 % vs 0.4–1 %). In bound's 6 diverged seeds, collisions and thick crust rise in 4 (paired t ≈ 2):
+  borderline, not clearly chance; it points at
   a sensitivity of the #214 base to perturbations (thick crust and collisions), worth a look on
   #214 rather than here.
 - Largest plate and dispersal: no significant change (26.3 vs 27.5 %, per-seed s.e. ~2.4; the
@@ -114,3 +120,7 @@ load the plates, or lasting weakening such as metasomatism; the thermal reset is
 - Minimum cuts can reroute through a melt zone by one or two cells; that is how the two causal
   changes happened, and why they are initiation splits (cell-wise minimum cuts) rather than
   breakups (plate-wide sections).
+
+Independent evaluation: [review-results.md](review-results.md) (confirms the identity checks,
+the code and the conclusion; its corrections — seed 6's divergence at 521 Myr, the split counts,
+the plateau in 216 seed 1 — are applied above).
