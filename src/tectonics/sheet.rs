@@ -69,10 +69,6 @@ pub struct SheetParams {
     /// The viscosity grows with the relative strength to this power: the integrated strength is
     /// dominated by the coldest part of the lithosphere.
     pub strength_exponent: f64,
-    /// Strength of continental lithosphere relative to oceanic lithosphere of the same thermal
-    /// state: quartz-rich crust creeps at lower stress than olivine (Kohlstedt, Evans &
-    /// Mackwell 1995; Burov & Watts 2006).
-    pub continental_strength: f64,
     /// Stress exponent n of power-law creep: above the reference strain rate the effective
     /// viscosity falls as `ε̇^(1/n − 1)` (deforming zones soften and localise).
     pub stress_exponent: f64,
@@ -120,7 +116,6 @@ impl Default for SheetParams {
             enabled: true,
             strong_viscosity: 2e31,
             strength_exponent: 6.0,
-            continental_strength: 0.5,
             stress_exponent: 3.0,
             reference_strain_rate: 1e-15,
             rigid_viscosity: 1e28,
@@ -156,7 +151,6 @@ impl SheetParams {
             }
             "strong_viscosity" => &mut self.strong_viscosity,
             "strength_exponent" => &mut self.strength_exponent,
-            "continental_strength" => &mut self.continental_strength,
             "stress_exponent" => &mut self.stress_exponent,
             "reference_strain_rate" => &mut self.reference_strain_rate,
             "rigid_viscosity" => &mut self.rigid_viscosity,
@@ -410,6 +404,7 @@ struct Mixture {
     carbonate: f64,
     orogenic: f64,
     rifted: f64,
+    craton: f64,
     orogeny: f64,
     reheated: f64,
     /// Thermal uplift fractions of the contributors' lithosphere times their area (the share of
@@ -451,6 +446,7 @@ impl Mixture {
         self.carbonate += crust.cohort.carbonate_amount(sediment);
         self.orogenic += mass * crust.orogenic;
         self.rifted += mass * crust.rifted;
+        self.craton += mass * crust.craton;
         self.orogeny = self.orogeny.max(crust.orogeny);
         self.reheated = self.reheated.max(crust.reheated);
         self.heat += share * thermal_fraction(crust.age(time));
@@ -486,6 +482,7 @@ impl Mixture {
             metasediment: (self.metasediment / mass).clamp(0.0, 1.0),
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: self.reheated,
             cohort: if self.sediment > 0.0 {
@@ -499,7 +496,12 @@ impl Mixture {
             },
         };
         crust.metasediment = crust.metasediment.min(crust.felsic);
-        crust.mix_orogeny(self.orogeny, self.orogenic / mass, self.rifted / mass);
+        crust.mix_orogeny(
+            self.orogeny,
+            self.orogenic / mass,
+            self.rifted / mass,
+            self.craton / mass,
+        );
         crust
     }
 }
@@ -554,32 +556,19 @@ enum Node {
 }
 
 impl Simulation {
-    /// The relative strength (0–1) of the lithosphere under `crust` for the sheet: the
-    /// thermal state (thermal age since formation, stretching or plume reheating; see
-    /// [`Crust::strength_age`]) and the remaining orogenic weakening of the strength proxy
-    /// ([`super::weak_zones::lithosphere_strength`]), times the weaker creep of continental lithosphere and the
-    /// weakening by thickened crust, whose hot lower crust replaces the strong mantle lid
-    /// (`(h₀/h)²` above the reference thickness). Unlike the proxy for where plates break, thin
-    /// (stretched) continental crust is not weaker in itself: once its lithosphere has cooled
-    /// it carries less weak crust over the same mantle lid (passive margins are strong).
+    /// The relative strength (0–1) of the lithosphere under `crust` for the sheet: the strength
+    /// of the lithosphere where plates break ([`super::weak_zones::lithosphere_strength`]: its
+    /// thermal age, the thermotectonic state of continental lithosphere, which also makes it
+    /// weaker than oceanic lithosphere of the same thermal state, thick crust and rift fabric;
+    /// #214), with a floor for lithosphere not of continental origin (see
+    /// [`SheetParams::oceanic_min_strength`]).
     pub(super) fn sheet_strength(&self, crust: &Crust) -> f64 {
-        let mut strength = super::weak_zones::combine_strength(
-            super::weak_zones::thermal_strength(crust.strength_age(self.time)),
-            1.0,
-            crust.orogenic,
-            crust.rifted,
-        );
+        let strength = super::weak_zones::lithosphere_strength(crust, self.time);
         if crust.is_continental_origin() {
-            strength *= self.params.sheet.continental_strength;
-            let thickness = crust.thickness.max(1.0);
-            let reference = deformation::REFERENCE_THICKNESS;
-            if thickness > reference {
-                strength *= (reference / thickness).powi(2);
-            }
+            strength
         } else {
-            strength = strength.max(self.params.sheet.oceanic_min_strength);
+            strength.max(self.params.sheet.oceanic_min_strength)
         }
-        strength
     }
 
     /// Effective depth-integrated viscosity (Pa·s·m) of the lithosphere under `crust` straining
@@ -2182,6 +2171,10 @@ mod tests {
         // A rigid drift within the frame has no strain: crust moves, but no orogenic marking or
         // thermal reset from thickness changes of advected gradients.
         let mut simulation = with_velocity(|r| DVec3::Z.cross(r) * 0.01);
+        // No thermotectonic deficit from the start's belts, which advection would mix around.
+        for crust in simulation.plates[0].crust.iter_mut().flatten() {
+            crust.orogenic = 0.0;
+        }
         let marks = |s: &Simulation| {
             s.plates[0]
                 .crust
