@@ -306,6 +306,25 @@ pub struct CoverTurnover {
     pub deposited: f64,
 }
 
+/// The sea ice of the last temperature update and its effect on the water cycle (#186). Shares
+/// are of the ocean cells (below sea level, not lakes).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SeaIceStatistics {
+    /// Annual mean sea-ice area: the mean cover (0 to 1) of the ocean cells.
+    pub area: f64,
+    /// Share of the ocean cells with a sea-ice cover of at least 0.15 (the usual extent) in the
+    /// northern and the southern hemisphere, in March and September.
+    pub extent_north: [f64; 2],
+    pub extent_south: [f64; 2],
+    /// Global mean ocean evaporation that the sea ice prevented, in m/yr.
+    pub suppressed_evaporation: f64,
+    /// Mean precipitation and evaporation poleward of 60° (both hemispheres) in m/yr.
+    pub polar_precipitation: f64,
+    pub polar_evaporation: f64,
+    /// Mean evaporation of the ocean poleward of 60° in m/yr.
+    pub polar_ocean_evaporation: f64,
+}
+
 /// The snow on land (not lakes) in the last update of the temperature model (#207).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SnowStatistics {
@@ -511,6 +530,8 @@ pub struct PlanetStatistics {
     pub frozen_fraction: f64,
     /// The seasonal snow on land (#207).
     pub snow: SnowStatistics,
+    /// The sea ice and the evaporation it prevents (#186).
+    pub sea_ice: SeaIceStatistics,
     /// Global planetary (Bond) albedo of the last climate update.
     pub planetary_albedo: f64,
     /// The cloud nuclei of the last climate update (#204).
@@ -1890,6 +1911,7 @@ impl Planet {
             &self.water.lake_evaporation,
             &fields.monthly,
             &fields.monthly_lake_ice,
+            &fields.monthly_sea_ice,
             &fields.thermal_equator,
         );
         let cycle = self.climate.water_cycle();
@@ -2156,6 +2178,48 @@ impl Planet {
             frozen_fraction: all().filter(|&c| fields.ice[c] > 0.5).count() as f64
                 / elevation.len() as f64,
             snow: self.snow_statistics(&ocean, &latitude),
+            sea_ice: {
+                let monthly = &fields.monthly_sea_ice;
+                let cells: Vec<usize> = all()
+                    .filter(|&c| monthly.first().is_some_and(|m| m[c].is_finite()))
+                    .collect();
+                let count = cells.len().max(1) as f64;
+                // Month 0 starts in early January.
+                let extent = |north: bool, month: usize| {
+                    cells
+                        .iter()
+                        .filter(|&&c| (latitude(c) > 0.0) == north && monthly[month][c] >= 0.15)
+                        .count() as f64
+                        / count
+                };
+                let area = if monthly.is_empty() {
+                    0.0
+                } else {
+                    cells
+                        .iter()
+                        .map(|&c| monthly.iter().map(|m| m[c]).sum::<f64>() / monthly.len() as f64)
+                        .sum::<f64>()
+                        / count
+                };
+                let has_months = monthly.len() == 12;
+                SeaIceStatistics {
+                    area,
+                    extent_north: if has_months {
+                        [extent(true, 2), extent(true, 8)]
+                    } else {
+                        [0.0; 2]
+                    },
+                    extent_south: if has_months {
+                        [extent(false, 2), extent(false, 8)]
+                    } else {
+                        [0.0; 2]
+                    },
+                    suppressed_evaporation: cycle.sea_ice_suppressed_evaporation,
+                    polar_precipitation: cycle.polar_precipitation,
+                    polar_evaporation: cycle.polar_evaporation,
+                    polar_ocean_evaporation: cycle.polar_ocean_evaporation,
+                }
+            },
             planetary_albedo: fields.planetary_albedo,
             aerosol: fields.aerosol,
             tectonics: self.tectonics.statistics(),

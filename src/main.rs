@@ -1661,6 +1661,21 @@ fn snapshot(
         100.0 * snow.frozen_summer_land,
         100.0 * snow.frozen_summer_without_ice,
     );
+    let sea_ice = &planet_statistics.sea_ice;
+    info!(
+        "    sea ice (#186): area {:.2}% of the ocean, extent north Mar/Sep {:.2}/{:.2}%, south \
+         Mar/Sep {:.2}/{:.2}% | evaporation it prevents {:.4} m/yr | poleward of 60°: \
+         precipitation {:.3}, evaporation {:.3} m/yr (ocean {:.3})",
+        100.0 * sea_ice.area,
+        100.0 * sea_ice.extent_north[0],
+        100.0 * sea_ice.extent_north[1],
+        100.0 * sea_ice.extent_south[0],
+        100.0 * sea_ice.extent_south[1],
+        sea_ice.suppressed_evaporation,
+        sea_ice.polar_precipitation,
+        sea_ice.polar_evaporation,
+        sea_ice.polar_ocean_evaporation,
+    );
     info!("    {}", planet_statistics.carbon.summary());
     info!("    {}", planet_statistics.aerosol.summary());
     if let Some(escape) = &planet_statistics.escape {

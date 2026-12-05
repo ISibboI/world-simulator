@@ -500,6 +500,9 @@ pub struct TemperatureFields {
     /// Mean ice cover (0 to 1) of every month on the lake cells, NaN elsewhere; empty unless
     /// lakes are open water ([`TemperatureParams::open_water_lakes`]).
     pub monthly_lake_ice: Vec<Vec<f64>>,
+    /// Mean sea-ice cover (0 to 1, the open share is one minus it, as for the albedo) of every
+    /// month on the ocean cells (below sea level and not a lake), NaN elsewhere (#186).
+    pub monthly_sea_ice: Vec<Vec<f64>>,
     /// Mean snow cover (0 to 1) of every month in the last year on the land cells (not lakes),
     /// 0 elsewhere; empty without [`TemperatureParams::seasonal_snow`].
     pub monthly_snow: Vec<Vec<f64>>,
@@ -1132,6 +1135,7 @@ impl TemperatureModel {
         let mut seasonal_mean = vec![vec![0.0; coarse_count]; seasons];
         let mut seasonal_lake = vec![vec![0.0; coarse_count]; seasons];
         let mut seasonal_lake_ice = vec![vec![0.0; coarse_count]; seasons];
+        let mut seasonal_sea_ice = vec![vec![0.0; coarse_count]; seasons];
         let mut annual_lake_ice = vec![0.0; coarse_count];
         let mut annual_land = vec![0.0; coarse_count];
         let mut annual_sea_ice = vec![0.0; coarse_count];
@@ -1167,6 +1171,7 @@ impl TemperatureModel {
                 .chain(&mut seasonal_mean)
                 .chain(&mut seasonal_lake)
                 .chain(&mut seasonal_lake_ice)
+                .chain(&mut seasonal_sea_ice)
             {
                 season.fill(0.0);
             }
@@ -1416,9 +1421,11 @@ impl TemperatureModel {
                             + lake_fraction[cell] * self.lake_surface[cell])
                             / substeps;
                         annual_land[cell] += self.land[cell];
-                        annual_sea_ice[cell] += (ice_thickness(self.ocean[cell])
+                        let sea_ice = (ice_thickness(self.ocean[cell])
                             / params.ice_albedo_thickness)
                             .min(1.0);
+                        seasonal_sea_ice[season][cell] += sea_ice / substeps;
+                        annual_sea_ice[cell] += sea_ice;
                         if params.open_water_lakes {
                             let ice = (ice_thickness(self.lake[cell])
                                 / params.ice_albedo_thickness)
@@ -1549,6 +1556,7 @@ impl TemperatureModel {
         let monthly_coarse = monthly_means(&seasonal_mean);
         let monthly_lake = monthly_means(&seasonal_lake);
         let monthly_lake_ice = monthly_means(&seasonal_lake_ice);
+        let monthly_sea_ice = monthly_means(&seasonal_sea_ice);
         // Lake cells interpolate the lake columns of the coarse cells that have lakes (their own
         // coarse cell always has).
         let interpolate_lake = |coarse_field: &[f64], fine: usize| {
@@ -1665,6 +1673,21 @@ impl TemperatureModel {
             Vec::new()
         };
 
+        let monthly_sea_ice = monthly_sea_ice
+            .iter()
+            .map(|month| {
+                (0..elevation.len())
+                    .map(|fine| {
+                        if is_lake[fine] || elevation[fine] >= 0.0 {
+                            f64::NAN
+                        } else {
+                            self.interpolate(month, fine)
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+
         let thermal_equator = monthly_coarse
             .iter()
             .map(|month| {
@@ -1706,6 +1729,7 @@ impl TemperatureModel {
             thermal_equator,
             ice,
             monthly_lake_ice,
+            monthly_sea_ice,
             monthly_snow,
             snow: self.snow.clone(),
             perennial_snow,
@@ -2489,6 +2513,23 @@ mod tests {
         assert!(july > -8.0, "July {july}");
         assert!(mean_where(&arctic, &|c| fields.ice[c]) > 0.5);
         assert!(mean_where(&|l: f64| l.abs() < 30.0, &|c| fields.ice[c]) < 0.01);
+        // The monthly sea-ice cover (#186) averages to the annual cover, with more ice in the
+        // winter of each hemisphere.
+        assert_eq!(fields.monthly_sea_ice.len(), 12);
+        for c in 0..mesh.len() {
+            let annual = fields.monthly_sea_ice.iter().map(|m| m[c]).sum::<f64>() / 12.0;
+            assert!(
+                (annual - fields.ice[c]).abs() < 1e-9,
+                "{annual} vs {}",
+                fields.ice[c]
+            );
+        }
+        let ice = |month: usize, filter: &dyn Fn(f64) -> bool| {
+            mean_where(filter, &|c| fields.monthly_sea_ice[month][c])
+        };
+        let (north, south) = (|l: f64| l > 55.0, |l: f64| l < -55.0);
+        assert!(ice(2, &north) > ice(8, &north));
+        assert!(ice(8, &south) > ice(2, &south));
         // The ocean carries heat poleward in both hemispheres (an ocean planet: up to ~4 PW).
         let ocean = |latitude: f64| {
             fields
