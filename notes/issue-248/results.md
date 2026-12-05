@@ -9,17 +9,22 @@ Plan and design: [plan.md](plan.md); the plan review is at the end of this file.
   cell dump, the crust-age map and the cell info use it.
   - Sea floor older than any oceanic crust can be is gone (0.0013% of the floor before, 0 now).
   - The oldest sea floor drops from 894 to 775 Myr (mean over seeds of the per-snapshot
-    maximum), and from 1360 to 980 Myr in the worst snapshot.
-  - The dynamics are unchanged: the state hashes equal main's at all 88 snapshots (8 seeds ×
-    11). Subsidence, slab pull and everything else keep the thermal age.
+    maximum). The oldest trapped-basin cell in the worst snapshot drops from 1366 to 980 Myr.
+  - The dynamics are unchanged. The fix run's state hashes equal those of the base run at all
+    88 snapshots (8 seeds × 11); the base run is main plus tracer-only fields, and a quick check
+    gives main's hash. Subsidence, slab pull and everything else keep the thermal age.
 - **But the ancient sea floor does not shrink.** ≥ 500 Myr is 0.35% of the floor on main and
   0.38% with the fixed age (scatter: [0.21, 0.50] against [0.23, 0.53]).
   - #14's "hybrid crust" (total felsic > 0.2) was mostly **not** a mixing artefact. In 79–82% of
     the ≥ 500 Myr floor the basement is mafic: the crust is old oceanic crust, and its felsic
-    part is **metasediment** from burial metamorphism of the basin fill (4.7 km on average).
-    #14's script counted that metasediment as felsic.
-  - The mixing artefact was only the far tail: ages beyond any oceanic crust, about a fifth of
-    the ≥ 500 Myr floor with a felsic basement, and 14 cell-snapshots older than possible.
+    part is **metasediment** from burial metamorphism of the basin fill (5.3 km on average).
+    #14's script counted that metasediment as felsic. With a cut at 0.1 or 0.3 instead of 0.2,
+    68–92% of the old floor has a mafic basement, and none of it has a basement felsic
+    fraction above 0.5.
+  - The mixing artefact was only the far tail: the 14 cell-snapshots older than any oceanic
+    crust, and the extreme maxima. In bulk, the thermal mixing made the old floor look
+    *younger*, not older (see below). The floor with a felsic basement is mostly mixed margin
+    crust whose oceanic part really is that old.
 - **For #14:** the relics are real old oceanic basins under thick, metamorphosed fill, so the
   #14 numbers stand: ≥ 500 Myr 0.38%, oldest trapped basin 720 Myr by region mean. "Mafic only
   (felsic ≤ 0.2)" was the wrong split. Split by the basement instead, 0.30% of the floor is
@@ -27,19 +32,21 @@ Plan and design: [plan.md](plan.md); the plan review is at the end of this file.
 
 ## Diagnosis
 
-The base run used an instrumented build (`diag/issue-248-paths`, commit ad8fd4e, not for merge).
-Every sample records the operation that last set its `birth`, and the operation that made it
-more than 50 Myr older than its youngest contributor. The instrumented fields are tracers only:
-its state hashes equal the fix run's, and so main's.
+The base run used an instrumented build (local branch `diag/issue-248-paths`, commit ad8fd4e,
+not pushed, not for merge). Every sample records the operation that last set its `birth`, and the
+operation that made it more than 50 Myr older than its youngest contributor. The instrumented
+fields are tracers only: its state hashes equal the fix run's at all snapshots, and a 20 Myr run of
+seed 1 gives the same hash as main.
 
 The data: 8 seeds × 1000 Myr, barren default, snapshots every 100 Myr, 500–1000 Myr. Sea floor
-is oceanic crust below sea level. Shares are of all sea floor
+is oceanic crust below sea level. Shares in this section are pooled over all cell-snapshots
+(0.34%); the results tables average per seed first (0.352%)
 ([`paths.py`](paths.py), [`births.py`](births.py), [`meta.py`](meta.py)).
 
 | floor ≥ 500 Myr (0.34% of the floor), by the operation that last set `birth` | share of it |
 |---|---|
 | never mixed: formed at a ridge or initial ocean (`new_oceanic_crust`) | 49% |
-| `sheet::Mixture` (crustal flow), gradual (no single step > 50 Myr) | 41% |
+| `sheet::Mixture` (crustal flow), gradual (no single step > 50 Myr) | 40% |
 | `sheet::Mixture`, at least one step > 50 Myr older | 7% |
 | `heal_gap` (youngest neighbour) | 4% |
 | front absorption, rift stretching, β heating | < 0.5% |
@@ -48,14 +55,17 @@ is oceanic crust below sea level. Shares are of all sea floor
 - **Older than any oceanic crust** (`birth` before −180 Myr, the oldest initial sea floor):
   14 cell-snapshots, all from `Mixture`, 0.0013% of the floor.
 - **What "hybrid" was:** of the ≥ 500 Myr floor with total felsic > 0.2 (2420
-  cell-snapshots), 72% has a mafic basement (felsic ≤ 0.2 once metasediment is taken off). Its
-  mean metasediment is 4.7 km. These are old oceanic basins whose thick fill was metamorphosed
+  cell-snapshots), 72% has a mafic basement (felsic ≤ 0.2 once metasediment is taken off), with
+  5.3 km of metasediment on average. These are old oceanic basins whose thick fill was metamorphosed
   (#14's trapped basins). The rest, with a felsic basement, is mostly `Mixture` (423 of 689).
-- **Why mixtures age:** `Mixture` averages the thermal uplift fraction by crust mass and
-  inverts it. At old ages the fraction is tiny (0.003 at 200 Myr, falling by a factor of e per
-  36 Myr), so mixing in fully cooled continental lithosphere adds tens of Myr per step, down to
-  the fallback, the oldest contributor's −1000. Thermally this does not matter (metres of
-  elevation), but it is wrong as a sea-floor age.
+- **How mixtures could inherit continental ages:** `Mixture` averages the thermal uplift
+  fraction by crust mass and inverts it. At old ages the fraction is tiny (0.003 at 200 Myr,
+  falling by a factor of e per 36 Myr), so mixing in fully cooled continental lithosphere adds
+  tens of Myr per step, down to the fallback, the oldest contributor's −1000. Thermally this does
+  not matter (metres of elevation), but it is wrong as a sea-floor age. In these runs it shows
+  only in the 14 impossible cells: mixing among sea floors dominates, and there the inversion
+  makes the result *younger* than the mean (next section). Even the 7% "aged > 50 Myr in one
+  step" bucket gets older with the fixed age.
 
 ## The fix
 
@@ -74,7 +84,10 @@ See [plan.md](plan.md#design).
 - Why the fixed ages are slightly *older* in bulk: where two sea floors mix, the thermal
   inversion gives an age younger than the mean of the two (the cooling curve is convex), and gap
   healing takes the youngest neighbour's thermal age. `floor_birth` takes the plain mass-weighted
-  mean, which is the mean formation age of the crust in the cell.
+  mean, which is the mean formation age of the crust in the cell. Cell by cell (independent
+  evaluation), 285 cell-snapshots rise above 500 Myr and 18 fall below it. Of the risers, 175 are
+  mixed cells (+120 Myr on average) and 46 gap-healed cells (+61 Myr). Never-mixed crust is
+  unchanged (−0.3 Myr). So the ≥ 500 Myr share rises by ~7% relative, within the seed scatter.
 
 ## Results
 
@@ -94,7 +107,7 @@ column).
 | ≥ 300 Myr, total felsic ≤ 0.2, % | 1.11 | 1.13 |
 | older than any oceanic crust, % | 0.0013 | 0 |
 | oldest sea floor, Myr (mean of snapshot maxima) | 894 [733, 1080] | 775 [709, 829] |
-| oldest trapped basin, max cell, Myr (worst snapshot) | 891 (1360) | 771 (980) |
+| oldest trapped basin, max cell, Myr (worst snapshot) | 891 (1366) | 771 (980) |
 | **oldest trapped basin, region mean, Myr** | 688 [604, 760] | 723 [630, 805] |
 | trapped basins with mean age ≥ 400 Myr (count) | 6.3 | 6.9 |
 | trapped seas mean age, Myr | 141 | 144 |
@@ -121,6 +134,9 @@ Side effects:
   arc/plateau additions keep the receiver's formation age, and their mafic mass then counts
   with that age in later mixings. This is small, and it does not create ages older than real
   ridge crust.
+- **Ancient basins remain.** Floor of 700–980 Myr in trapped basins under ~5 km of
+  metasediment is unusual for an Earth-like planet, but plausible where nothing converges.
+  Whether such basins should eventually close is the #14 question.
 - **Thermal mixing by crust mass is left as it is.** It over-ages young margins a little (see
   plan.md). It is a possible follow-up; it would change the dynamics.
 
@@ -138,3 +154,19 @@ Full text: `~/tasks/issue-248/review-plan.md` (not in the repo); summary here. A
 6. Negative thicknesses are clamped in `FloorMix`.
 
 The review found no missed consumers and nothing broken in the viewer format.
+
+## Independent evaluation: sound with corrections
+
+Full text: `~/tasks/issue-248/review-eval.md` (not in the repo). The evaluator reproduced:
+- the hash identity, with the `age` and `cls` columns identical row for row;
+- the ≥ 500 Myr shares, the basement split, the 14 impossible cells and the maxima;
+- the explanation for the slightly older bulk ages.
+
+Corrections adopted above:
+1. The felsic-basement old floor is not a mixing artefact.
+2. In bulk, mixing made the old floor younger, not older.
+3. "Hashes equal main's" now rests on the base run being main plus tracer-only fields and a
+   quick main check.
+4. Pooled versus per-seed shares are labelled; the metasediment mean of the mafic-basement
+   subset is 5.3 km; the worst-snapshot label is fixed.
+5. The ~7% relative rise of the ≥ 500 Myr share is now a caveat.
