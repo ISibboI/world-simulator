@@ -36,8 +36,9 @@ which the model does not simulate, so later epochs are refused and a run that wo
 shortened to end there (#212). It sets the brightness of the sun and the default
 greenhouse forcing, and the initial ocean volume (#208): a young planet starts with a larger
 ocean (1.5 times today's at epoch 0, falling to today's at epoch 4), its continents (~40% of the
-surface at every epoch) largely under water. `--present-day-start` (URL `present-day-start`)
-starts every epoch with today's ocean instead. Until #150 it counted backwards (Gyr before present); old values `x` are now
+surface at every epoch) largely under water; epoch 0, right after the oceans rained out, starts
+without sediment. `--present-day-start` (URL `present-day-start`) starts every epoch with today's
+ocean and the generated sediment cover instead. Until #150 it counted backwards (Gyr before present); old values `x` are now
 `4 − x`. `--biosphere` (URL `biosphere=`) is `abiotic` (the default) or `modern`.
 
 ## Supported browsers
