@@ -189,6 +189,10 @@ pub(super) struct PlateSheet {
     pub(super) dilatation: Vec<f32>,
     /// Effective viscosity (Pa·s·m) of the last solve (NaN if unknown).
     pub(super) viscosity: Vec<f32>,
+    /// Diagnostics (#230), per local vertex since its crust was placed: time tracked (Myr),
+    /// integrated dilatation (strain), integrated |dilatation|, integrated strain rate (second
+    /// invariant) and the thickness change (m) by the sheet's transport.
+    pub(super) diag: Vec<[f32; 5]>,
     /// The local vertices with a strain rate (non-zero entries of `strain_rate`).
     pub(super) strained: Vec<u32>,
     /// Whether any sample has a deformation velocity.
@@ -230,6 +234,7 @@ impl PlateSheet {
             strain_rate: vec![0.0; cell_count],
             dilatation: vec![0.0; cell_count],
             viscosity: vec![f32::NAN; cell_count],
+            diag: vec![[0.0; 5]; cell_count],
             strained: Vec::new(),
             moving: false,
             active: Vec::new(),
@@ -254,6 +259,7 @@ impl PlateSheet {
         self.strain_rate[local] = 0.0;
         self.dilatation[local] = 0.0;
         self.viscosity[local] = f32::NAN;
+        self.diag[local] = [0.0; 5];
     }
 }
 
@@ -1501,6 +1507,15 @@ impl Simulation {
                     plate.sheet.strained.push(local);
                 }
             }
+            for &local in &w.samples {
+                let l = local as usize;
+                let seconds = (dt * SECONDS_PER_MYR) as f32;
+                let d = &mut plate.sheet.diag[l];
+                d[0] += dt as f32;
+                d[1] += plate.sheet.dilatation[l] * seconds;
+                d[2] += plate.sheet.dilatation[l].abs() * seconds;
+                d[3] += plate.sheet.strain_rate[l] * seconds;
+            }
             plate.sheet.moving = moving;
             plate.sheet.frame = frame;
             plate.sheet.pending_split = None;
@@ -1707,6 +1722,7 @@ impl Simulation {
                         }
                     }
                     change += new.mass() - old.mass();
+                    plate.sheet.diag[v][4] += (new.thickness - old.thickness) as f32;
                     plate.crust[v] = Some(new);
                     outflow[v] = 0.0;
                     incoming[v] = 0.0;
@@ -1948,6 +1964,17 @@ impl Simulation {
         (
             sheet.strain_rate[owner.local as usize] as f64,
             sheet.dilatation[owner.local as usize] as f64,
+        )
+    }
+
+    /// Diagnostics of the sheet at a world cell (#230): viscosity (Pa·s·m) and the integrals
+    /// of `PlateSheet::diag`.
+    pub fn sheet_diagnostics(&self, cell: u32) -> (f64, [f32; 5]) {
+        let owner = self.owners[cell as usize];
+        let sheet = &self.plates[owner.plate as usize].sheet;
+        (
+            sheet.viscosity[owner.local as usize] as f64,
+            sheet.diag[owner.local as usize],
         )
     }
 
