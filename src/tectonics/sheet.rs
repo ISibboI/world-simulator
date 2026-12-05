@@ -392,7 +392,9 @@ pub struct SheetStatistics {
     pub shortening: (f64, f64),
 }
 
-/// Accumulates columns of crust mixed together (by mass, as the other mixing code does).
+/// Accumulates columns of crust mixed together: the crust and its tracers by mass, as the other
+/// mixing code does, the lithosphere's heat by area (#249), the oceanic crust's formation age by
+/// mafic mass (#248).
 #[derive(Clone, Copy, Default)]
 struct Mixture {
     thickness: f64,

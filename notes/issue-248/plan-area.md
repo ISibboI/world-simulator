@@ -42,6 +42,13 @@ stays too.
 - Overriding at convergent boundaries is decided by buoyancy, which follows the thermal age.
 - Sea-floor age statistics follow `floor_birth`, so they change only through the changed
   dynamics.
+- **Continental strength (from the review):** young oceanic lithosphere flowing into a
+  continental sample now shifts its thermal age much more. For example, 20% of 0 Myr lithosphere
+  in a 1 Ga continental sample gives ~50 Myr.
+  - Its elevation is unaffected (`thermal_weight` is 0 for normal continental crust), but its
+    strength age drops: `thermal_strength` falls from 1 to ~0.71.
+  - The β heating right after it starts from the younger age.
+  - Weaker margins can deform and mix more. This is physically defensible, and it is measured.
 
 ## Evaluation
 
@@ -54,13 +61,31 @@ stays too.
     `floor_age`;
   - margin and rift depth: water depth of oceanic and transitional cells next to
     continental-origin crust, by age (< 30 Myr), and of thinned continental crust (rifted
-    > 0.2); the share of mixed cells whose thermal age differs;
+    > 0.2);
+  - the gap between thermal and formation age on oceanic cells: the shares more than 5 Myr
+    older or younger (runs diverge, so there is no cell-by-cell comparison);
+  - continental strength: the share of continental-origin cells with strength age < 100 Myr,
+    their mean strength and their mean strain rate;
   - plate count and speeds (RMS of plates, oceanic and continental), collision length;
   - felsic balance, sea level, land fraction, global temperature, pCO₂, carbon closure,
     runtime.
 - Tests: area weighting (the example above, against the closed form) and the fully cooled
   fallback.
 - An independent review of this plan addition, and an independent evaluation of the results.
+
+## Plan review (independent agent): approve with changes
+
+Full text: `~/tasks/issue-248/review-area-plan.md` (not in the repo). It confirms that "share =
+area" is right at both call sites (the per-area mean conserves heat; strain heating stays with
+the β step) and that the fallback is sound. Adopted:
+- the `Mixture` doc comment is fixed;
+- the continental-strength feedback is added to the expected effects and the metrics;
+- the unmeasurable "mixed cells differ" metric is replaced by the thermal-minus-formation-age
+  shares.
+
+Not adopted: a `debug_assert!` for a zero area, which neither call site can reach. Noted as a
+possible follow-up: `reheated` still takes the latest of all contributors, however small its
+share.
 
 ## Not changed (possible follow-up)
 
