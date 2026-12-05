@@ -1,58 +1,97 @@
-# #240 results, round 2: INTERIM (paused until #239 is merged)
+# #240 results, round 2 (final): seafloor uptake per m², placed by area with a per-sample cap
 
-> **Interim, not final.** These runs are at `2d45cfc`: #241 round 2 on #239 at `c34f3dd`
-> (epoch 0 without initial sediment). They do **not** include #239's later commit `37d092b`,
-> where the cover's carbonate starts as CO₂, which changes the start's pCO₂ and the early
-> drawdown. The final barren numbers come from a rerun on #239's final state. Plan:
-> [plan-2.md](plan-2.md). Round 1: [results-1.md](results-1.md).
+Model: [plan-2.md](plan-2.md). Round 1 (per-kg cap): [results-1.md](results-1.md). Code
+`e185d23` (branch `agent/issue-240`, main with #239 merged). Runs: barren default, 8 seeds ×
+1000 Myr (`--duration 1000 --snapshot-interval 20`, GitHub runners), against #239's final
+barren runs (`~/tasks/issue-208/runs6/barren`, `1bff392`; `src` identical to main). Means over
+200–1000 Myr per seed, then mean ± SD over seeds, from [`analyse.py`](analyse.py); the full
+table is in [barren-analysis.txt](barren-analysis.txt).
 
-Runs: 8 barren seeds × 1000 Myr (`~/tasks/issue-240/runs3/barren`), against #239's
-`~/tasks/issue-208/runs4/barren` at `c34f3dd`; 4 modern seeds (`--biosphere modern --epoch
-4`) against `runs4/modern`. Means over 200–1000 Myr, mean ± SD over seeds, from
-[`analyse.py`](analyse.py).
+Project goal: an Earth-like planet, not Earth. The depth law is **invented** (see
+[research.md](research.md)): CO₂-rich fluids carry carbon deeper, but nothing calibrates it.
 
-## Barren (interim)
+## Barren planet (default, epoch 0: unaltered start at ~3.2 bar)
 
-| 200–1000 Myr | #239 (per kg, cap 0.26 mol/kg) | #241 round 2 |
+| | main (#239: per kg, cap 0.26 mol/kg) | #241 |
 |---|---|---|
-| pCO₂ (bar) | 0.524 ± 0.033 | 0.465 ± 0.027 |
-| global temperature (°C) | 18.3 ± 0.8 | 18.0 ± 0.8 |
-| sinks: land / sea floor (Tmol/yr) | 1.91 / 8.84 | 1.84 / 8.23 |
-| sources (Tmol/yr) | 10.68 ± 1.00 | 9.99 ± 0.79 |
-| d_alt (m) | — | 829 ± 12 (seed means of min–max: 752–903) |
-| u_max (10⁶ mol/m²) / c_max (mol/kg) | — / 0.26 | 8.90 / 0.438 |
-| law uptake u (10⁶ mol/m² of new sea floor) | — | 1.68 |
-| crust carbon, mol/kg: subducted / < 20 / 20–60 / ≥ 60 Myr | 0.078 / 0.057 / 0.096 / 0.094 | 0.079 / 0.057 / 0.095 / 0.094 |
-| crust carbon, max sample (mol/kg) | 0.170 | 0.267 ± 0.043 |
-| crust carbon, 10⁶ mol/m²: < 20 / 20–60 / ≥ 60 Myr, max | — | 1.18 / 1.98 / 2.05, 3.40 |
-| fullest sample (share of its capacity) | — | 0.39 (largest in a run: 0.51) |
-| steps with spill (of 1000 per seed) | — | 2.3 ± 6.0 |
-| carbon left in the reservoir | — | none beyond rounding (~10⁻¹⁵ of the step's burial) |
-| steps with samples thinner than d_alt (warnings) | — | 26 ± 26 per seed, 1–16 samples each |
-| closure residual (relative, max) | 1.9 × 10⁻¹⁴ | 5.1 × 10⁻¹⁴ |
+| pCO₂ (bar), 200–1000 Myr | 0.551 ± 0.029 | **0.482 ± 0.032** |
+| pCO₂ at 1000 Myr | 0.404 ± 0.051 | 0.366 ± 0.048 |
+| global temperature (°C) | 18.6 ± 0.8 | 18.3 ± 0.3 |
+| sinks: land / sea floor (Tmol/yr) | 1.94 / 9.05 | 1.92 / 8.97 |
+| start: carbon of the unaltered sea floor as CO₂ | 4.04 × 10²⁰ mol | 4.33 × 10²⁰ mol |
+| pCO₂ at 1 / 20 / 50 / 100 Myr (bar) | 3.17 / 2.10 / 1.22 / 0.77 | 3.27 / 1.74 / 0.96 / 0.69 |
+| time to fall to 1/e of the 1 Myr pCO₂ | 54 Myr | **36 Myr** |
+| seafloor sink at 10 Myr (Tmol/yr) | 23 | 33 |
+| d_alt (m): mean / range over the run | — | 837 / 760–1257 |
+| u_max (10⁶ mol/m²) / c_max (mol/kg of new crust) | — / 0.26 | 8.98 / 0.443 (0.40–0.67 over the run) |
+| law uptake u (10⁶ mol/m² of new sea floor) | — | 1.64 |
+| crust carbon mol/kg: subducted / < 20 / 20–60 / ≥ 60 Myr | 0.083 / 0.060 / 0.099 / 0.101 | 0.079 / 0.057 / 0.095 / 0.097 |
+| crust carbon mol/kg, max sample | 0.226 ± 0.023 | 0.364 ± 0.057 |
+| crust carbon 10⁶ mol/m²: < 20 / 20–60 / ≥ 60 Myr, max sample | — | 1.17 / 1.98 / 2.10, 6.2 (largest in a run 9.5) |
+| fullest sample (share of its capacity at the current d_alt) | — | 0.69 ± 0.15 (largest in a run 0.97) |
+| steps with spill (of 1000 per seed) | — | 55 ± 88; ≤ 5 × 10¹⁵ mol per 20 Myr (< 10⁻⁴ of the burial) |
+| carbon left in the exogenic reservoir (no room) | — | none (only ~10⁻¹⁵ rounding) |
+| steps with samples thinner than d_alt (warnings) | — | 117 ± 75 per seed |
+| closure residual (relative, max) | 2.3 × 10⁻¹⁴ | 6.5 × 10⁻¹⁴ |
 
-- With φ = 1 fixed (#238), nothing re-balances the stronger seafloor law any more. The higher
-  cap (0.44 vs 0.26 mol/kg of new crust) trims the uptake less, the sink is ~5 % stronger at
-  equal CO₂, and pCO₂ settles ~11 % lower. That is about the response expected with the
-  sinks' weak CO₂ exponents (0.23 at the sea floor). Temperature is −0.3 K, within the
-  spread.
-- **Distribution by area:** the mean concentrations per kg are unchanged. The maximum per kg
-  rises (0.17 → 0.27 mol/kg) because thin samples now get as much per m² as normal ones.
-- **The per-sample cap barely binds:** the fullest sample reaches ~0.4–0.5 of its capacity, a
-  spill occurs in ~2 of 1000 steps, and nothing stays in the reservoir.
-- **Thin samples:** oceanic samples thinner than d_alt (< ~0.9 km) exist rarely. The warning
-  fires in 1–31 % of steps depending on the seed, for 1–16 of ~41 000 samples. Their origin is
-  not diagnosed yet (probably oceanic crust thinned by the tectonics). They rarely fill.
+What changed and why:
 
-## Modern (regression check, interim)
+- **The law is per m² now; at a given pCO₂ it is round 1's law.** A unit test checks that
+  u₀ = 0.015 mol/kg × 2900 kg/m³ × 7000 m = 304.5 mol/m² gives exactly the old per-kg uptake
+  times the new crust's mass. So the only change against main is the higher cap at
+  pCO₂ > 0.1 bar. With φ = 1 fixed (#238), nothing re-balances that.
+- **pCO₂ settles ~12 % lower** (0.55 → 0.48 bar, −0.3 K). The seafloor law is a few percent
+  stronger at equal CO₂, and the CO₂ exponents of the sinks are weak (0.23 at the sea floor),
+  so a small change in strength shifts the balance CO₂ by more. The sinks match the sources as
+  before.
+- **The early drawdown is faster.** At the start's ~3.2 bar d_alt is ~1260 m, so the cap is
+  0.67 mol/kg instead of 0.26. The law's uptake (~7 × 10⁶ mol/m²) is then more than half the
+  cap, and the saturation trims it far less. The seafloor sink at 10 Myr is 33 instead of
+  23 Tmol/yr, and pCO₂ falls to 1/e in ~36 Myr instead of ~54. The unaltered start's carbon
+  (#239 option 3) is measured with the same law and cap, which gives 7 % more start carbon
+  and a 0.1 bar higher start.
+- **Distribution by area:** mean concentrations per kg are within 5 %. The largest
+  concentration rises (0.23 → 0.36 mol/kg), because thin samples now get as much per m² as
+  normal ones.
+- **Per-sample cap:** samples altered in the high-CO₂ phase come close to their capacity
+  (the fullest reaches 0.97). Spills occur, but are tiny (< 10⁻⁴ of the burial), and no carbon
+  ever stayed in the reservoir: there was always room elsewhere. The crust keeps what it took
+  up when d_alt falls later, so a sample can hold more than its current capacity (fullest ≤
+  0.97 here, so not observed).
+- **Conservation** closes to ~10⁻¹³ relative.
 
-d_alt = 500 m, c_max = 0.264 mol/kg (round 1: same law). The fullest sample reaches
-0.66–0.80 of its capacity. Spills occur in ~18 of 1000 steps per seed, and nothing is left
-unplaced. T is 30.0 ± 0.4 vs 30.4 ± 0.8 °C. The seafloor sink is 7.40 vs 7.96 Tmol/yr, and
-subducted crust carbon 0.062 vs 0.069 mol/kg; whether this is seed noise or the per-sample cap
-is not settled yet. Closure 2.5 × 10⁻¹³.
+## Where the thin samples come from
 
-## Still to do
+The warning (samples of sea floor thinner than d_alt take part) fires in 117 ± 75 steps per
+seed, for 1–17 of ~41 000 samples. A cell dump of seed 2 (40–55 Myr) shows them:
+- They form one patch of ~10–17 oceanic samples at ~75°S inside one plate, 0.8–1.5 km thick.
+- Their ages are mixtures (14–28 Myr, changing between snapshots).
+- They have small felsic fractions (1–2 %).
+- After ~25 Myr they are replaced by 7 km crust again.
 
-Merge #239's final state, rerun barren (8 seeds) against #239's newest barren runs, write the
-final results, get the independent evaluation, update the PR and post the result comment.
+That is the signature of the tectonics' **mass-conserving healing of resampling gaps**
+(`heal_gap`). A hole inside a plate is filled with shares of its neighbours' crust, so
+repeated holes in one place spread the crust thin. This is a grid/resampling artefact of rigid
+plates on a fixed mesh, not real thin crust, and it is accepted as a grid effect. Its effect
+here is small: these samples hold `X_cat ρ thickness` and spill the rest. Not changed here;
+the warning makes it visible.
+
+## Modern preset
+
+Not rerun: #245 drops `--biosphere modern`. The interim modern check (round 2 before #239's
+final commits) showed a 7 % lower seafloor sink than #239 with 4 seeds. There d_alt is 500 m,
+so the per-kg cap of the law is unchanged (0.264 vs 0.26). The cause, seed noise or the
+per-sample cap (the fullest sample reached 0.66–0.80 there), was not settled and is dropped
+with the preset.
+
+## Caveats
+
+- **Invented depth law** (round 1).
+- **Thin samples** are a grid effect of gap healing (above).
+- **u₀ uses 0.015 mol/kg, not 0.023.** The brief named 0.023 mol/kg (#154's draft plan,
+  1.5 Tmol/yr), but the code has used 0.015 (1.0 Tmol/yr) since #154's review. Converting
+  0.015 keeps today's uptake unchanged, as the brief asked.
+- **H is fixed** at the 7 km of new crust. When #208 phase 3 makes new crust thicker, H and
+  ρ follow the tectonics' constants automatically.
+- **Unplaced carbon returns to the reservoir.** The CO₂ catches up in the next step, as with
+  the reduced gases. It did not happen in these runs.
