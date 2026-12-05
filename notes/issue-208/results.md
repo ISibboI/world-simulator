@@ -325,8 +325,9 @@ a run; the estimate is documented and deterministic.
   poles 8 °C), no ice. Warmest step of any seed 29.4 °C.
 - **Forcing validity: extrapolated, not clamped.** `co2_forcing` is Myhre's `5.35 ln r` plus Byrne
   & Goldblatt's (2014) `0.39 ln² r`, fitted up to 10 000 ppmv (r ≈ 36); the start has r ≈ 11 300,
-  ~300× beyond the fit. Radiative–convective models with pressure broadening give comparable or
-  larger forcing at bar levels (the CLI already warns above r = 36 when `--co2` is given). The
+  ~300× beyond the fit, so the +84 W/m² is indicative only; how full radiative transfer with
+  pressure broadening compares at bar levels is #243's question (the CLI already warns above
+  r = 36 when `--co2` is given). The
   total surface pressure (1 bar N₂ + 3 bar CO₂) does not enter the climate model (heat capacity,
   lapse rate, pressure broadening): #243/#247.
 - **Drawdown into fresh sea floor, faster than before:** 3.17 bar at 1 Myr, 3.0 at 5, 2.68 at 10,
