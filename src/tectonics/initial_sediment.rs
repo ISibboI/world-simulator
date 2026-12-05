@@ -110,6 +110,14 @@ pub struct InitialSedimentParams {
     /// Sediment on oceanic crust raises its surface at most to this elevation (m; the
     /// continental slope, as [`crate::erosion::ErosionParams::slope_depth`]).
     pub slope_depth: f64,
+    /// The ocean volume (m³; today's) at whose sea level the continents are split into the
+    /// platform interior (bare surface above `shelf_depth`, covered, its basement thinned) and the
+    /// margins (filled up to the shelf at the run's actual sea level). The split is a property
+    /// of the generated continents, not of the ocean that fills them (#208): with the 1.5×
+    /// ocean of a young planet every continent would lie below the shelf of the actual sea, get
+    /// only a shelf prism on unthinned basement, and start with ~5% more felsic crust and none
+    /// of its platform cover.
+    pub platform_ocean_volume: f64,
 }
 
 impl Default for InitialSedimentParams {
@@ -131,6 +139,7 @@ impl Default for InitialSedimentParams {
             lowland_weight: 0.0,
             shelf_depth: -120.0,
             slope_depth: -2000.0,
+            platform_ocean_volume: 1.335e18,
         }
     }
 }
@@ -226,7 +235,18 @@ impl Simulation {
         let radius = self.params.planet_radius;
         // Sediment buried deeper than this would metamorphose at once.
         let max_sediment = sediment_for_bulk_thickness(self.params.metamorphic_depth);
+        // The sea level that splits the continents into platform and margins (see
+        // `platform_ocean_volume`), solved on the bare planet like the actual one.
+        let platform_sea_level = if params.platform_ocean_volume == self.params.ocean_volume {
+            None
+        } else {
+            Some(
+                self.solve_sea_level_for(params.platform_ocean_volume - self.lake_water)
+                    .level,
+            )
+        };
         self.sea_level = self.solve_sea_level();
+        let platform_sea_level = platform_sea_level.unwrap_or(self.sea_level);
 
         // Sea floor: pelagic sediment plus continental rises on passive margins.
         let ccd_age = self.ccd_age(params.ccd_depth);
@@ -335,16 +355,16 @@ impl Simulation {
 
         // Continental crust: platform cover where the bare surface lies above the shelf, a
         // prism filled up to the shelf below it (classified once, at the sea level of the bare
-        // continents). Under the platform cover the basement thins (see `PlatformEmplacement`), but
+        // continents with `platform_ocean_volume`; the prism fills to the shelf of the actual
+        // sea). Under the platform cover the basement thins (see `PlatformEmplacement`), but
         // stays at least as thick as at the coast.
         let min_basement = self.params.continental_coast_thickness;
         let mut bare: Vec<Crust> = Vec::with_capacity(continental.len());
         let mut on_platform = vec![false; continental.len()];
         for (index, &cell) in continental.iter().enumerate() {
-            let sea_level = self.sea_level;
             let crust = self.surface_crust_mut(cell);
             bare.push(*crust);
-            if crust.surface_elevation(0.0, sea_level) >= params.shelf_depth {
+            if crust.surface_elevation(0.0, platform_sea_level) >= params.shelf_depth {
                 on_platform[index] = true;
                 let room = (crust.thickness - min_basement).max(0.0);
                 let response = dry_response(crust.removal_isostatic_density());
@@ -585,6 +605,33 @@ mod tests {
             (0.3..0.7).contains(&covered_fraction),
             "{covered_fraction} covered"
         );
+    }
+
+    /// The split into platform and margins does not depend on the ocean (#208): a larger
+    /// ocean leaves the basement of every continental cell, and with it the felsic crust, as it
+    /// is with today's ocean, and only adds shelf fill where its sea floods the margins deeper.
+    #[test]
+    fn a_larger_ocean_keeps_the_platform_cover_and_the_basement() {
+        let generate = |factor: f64| {
+            let mut params = TectonicParams::default();
+            params.ocean_volume *= factor;
+            Simulation::new(SphereMesh::icosphere(5), 8, params, 3)
+        };
+        let (today, young) = (generate(1.0), generate(1.5));
+        let mut covered = 0;
+        for cell in 0..today.mesh.len() as u32 {
+            let (a, b) = (today.surface_crust(cell), young.surface_crust(cell));
+            if !a.is_continental_origin() {
+                continue;
+            }
+            assert_eq!(a.thickness.to_bits(), b.thickness.to_bits(), "cell {cell}");
+            assert!(b.sediment >= a.sediment, "cell {cell}");
+            covered += usize::from(a.sediment > 0.0 && a.sediment == b.sediment);
+        }
+        // The platform cover is there in both.
+        assert!(covered > 0);
+        // The young ocean floods the continents deeper than today's.
+        assert!(young.sea_level > today.sea_level);
     }
 
     #[test]

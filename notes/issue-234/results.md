@@ -181,3 +181,9 @@ modern-only issue, not addressed here).
 - Carbon of the altered crust stacked into upper plates (collisions, terrane accretion, diffuse
   shortening; 0.19 Tmol/yr) stays in that crust as ophiolite carbonate. It degasses only if that
   crust later subducts. Its metamorphism is not modelled (cf. #233 marble).
+
+---
+
+**Superseded in part by #232** (2026-12): φ is 1 by default and no longer calibrated, the ramp-up
+phase and the CO₂ hold are gone, the carbon cycle acts from t = 0, and the volcanic aerosol
+reference is Earth's degassing. See [notes/issue-232/](../issue-232/).

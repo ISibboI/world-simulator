@@ -112,12 +112,12 @@ pub struct AerosolParams {
     pub land_surface_albedo: f64,
     /// Time (Myr) over which the volcanic source follows the degassing.
     pub volcanic_smoothing: f64,
-    /// The subaerial mantle degassing (mol C/yr) that gives Earth's volcanic sulfate. 0 (the
-    /// default): the planet's own when its ramp-up phase ends ([`crate::ramp_up`]), as the
-    /// carbon cycle calibrates φ there. The model's tectonics run faster than Earth's (new crust
-    /// ~1.7×), and a fixed Earth value ([`EARTH_VOLCANIC_DEGASSING`]) would brighten the clouds
-    /// of every run, today's Earth too; with the planet's own, the volcanic source follows the
-    /// changes of its degassing after the ramp-up.
+    /// The subaerial mantle degassing (mol C/yr) that gives Earth's volcanic sulfate: Earth's
+    /// in the carbon cycle's coefficients ([`EARTH_VOLCANIC_DEGASSING`], #232), so that the
+    /// volcanic sulfate follows the planet's absolute degassing (a fixed S/C ratio). Until #232
+    /// it was the planet's own degassing at the end of the ramp-up phase; the model's tectonics
+    /// run faster than Earth's (subaerial degassing ~1.3–1.5× Earth's), which now shows as
+    /// slightly brighter clouds (~+0.002 albedo, #225) instead of being calibrated away.
     pub volcanic_reference: f64,
     /// Direct radiative effect (W/m², global mean) of Earth's DMS sulfate, volcanic sulfate
     /// (Rap et al., 2013) and dust (Kok et al., 2017: net −0.2, range −0.5 to +0.2).
@@ -142,7 +142,7 @@ impl Default for AerosolParams {
             water_surface_albedo: 0.07,
             land_surface_albedo: 0.17,
             volcanic_smoothing: 20.0,
-            volcanic_reference: 0.0,
+            volcanic_reference: EARTH_VOLCANIC_DEGASSING,
             marine_biogenic_direct: -0.23,
             volcanic_direct: -0.21,
             dust_direct: -0.2,
@@ -198,15 +198,13 @@ impl AerosolParams {
 /// The volcanic and dust sources of the planet relative to pre-industrial Earth's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sources {
-    /// Volcanic sulfate: [`Self::degassing`] over [`Self::reference`]; 1 until the reference is
-    /// set.
+    /// Volcanic sulfate: [`Self::degassing`] over [`AerosolParams::volcanic_reference`]; 1
+    /// before the carbon cycle's first step.
     pub volcanic: f64,
     pub dust: f64,
     /// Subaerial mantle degassing (mol C/yr), smoothed over
     /// [`AerosolParams::volcanic_smoothing`]; NaN before the carbon cycle's first step.
     pub degassing: f64,
-    /// The degassing of Earth's volcanic sulfate (mol C/yr); NaN until it is set.
-    pub reference: f64,
 }
 
 impl Default for Sources {
@@ -217,7 +215,6 @@ impl Default for Sources {
             volcanic: 1.0,
             dust: 1.0,
             degassing: f64::NAN,
-            reference: f64::NAN,
         }
     }
 }
@@ -248,11 +245,7 @@ impl Sources {
             Some(degassing) => degassing,
             None => self.degassing,
         };
-        let reference = if params.volcanic_reference > 0.0 {
-            params.volcanic_reference
-        } else {
-            self.reference
-        };
+        let reference = params.volcanic_reference;
         Self {
             volcanic: if reference > 0.0 && degassing.is_finite() {
                 degassing / reference
@@ -261,23 +254,6 @@ impl Sources {
             },
             dust: dust.map_or(self.dust, |dust| dust / EARTH_DUST_SOURCE),
             degassing,
-            reference,
-        }
-    }
-
-    /// Takes `degassing` as Earth's (when the ramp-up phase ends, as the carbon
-    /// cycle's φ; see [`AerosolParams::volcanic_reference`]), unless the reference is fixed.
-    /// The smoothed degassing restarts from `degassing` (mol C/yr), the carbon cycle's of the
-    /// settled tectonics, rather than lagging behind the start's.
-    pub fn calibrate(self, params: &AerosolParams, degassing: f64) -> Self {
-        if params.volcanic_reference > 0.0 || !params.dynamic_sources || degassing <= 0.0 {
-            return self;
-        }
-        Self {
-            volcanic: 1.0,
-            degassing,
-            reference: degassing,
-            ..self
         }
     }
 }
@@ -612,27 +588,34 @@ mod tests {
             dust_source(&barren, std::iter::once((-10.0, 0.0, 0.0)), 1),
             0.0
         );
-        // The sources follow the planet only if they are dynamic, the volcanic one smoothly.
-        // Earth's volcanic sulfate until the reference is set; the first degassing is taken
-        // as it is, later ones smoothly.
+        // The sources follow the planet only if they are dynamic, the volcanic one smoothly
+        // against Earth's degassing (#232). Earth's volcanic sulfate before the carbon cycle's
+        // first degassing; the first is taken as it is, later ones smoothly.
         let earth = EARTH_VOLCANIC_DEGASSING;
-        let sources =
-            Sources::default().advance(&modern, Some(earth), Some(EARTH_DUST_SOURCE * 3.0), 1.0);
-        assert_eq!(sources.volcanic, 1.0);
+        assert_eq!(
+            Sources::default()
+                .advance(&modern, None, None, 1.0)
+                .volcanic,
+            1.0
+        );
+        let sources = Sources::default().advance(
+            &modern,
+            Some(1.5 * earth),
+            Some(EARTH_DUST_SOURCE * 3.0),
+            1.0,
+        );
+        assert!((sources.volcanic - 1.5).abs() < 1e-12);
         assert!((sources.dust - 3.0).abs() < 1e-12);
-        let calibrated = sources.calibrate(&modern, earth);
-        assert_eq!(calibrated.reference, earth);
-        let later = calibrated.advance(&modern, Some(2.0 * earth), None, 20.0);
-        assert!((later.volcanic - (2.0 - math::exp(-1.0))).abs() < 1e-12);
+        let later = sources.advance(&modern, Some(2.5 * earth), None, 20.0);
+        assert!((later.volcanic - (2.5 - math::exp(-1.0))).abs() < 1e-12);
         assert_eq!(later.dust, sources.dust);
-        // A fixed reference applies from the start.
+        // Another reference.
         let fixed = AerosolParams {
             volcanic_reference: 0.5 * earth,
             ..modern.clone()
         };
         let sources = Sources::default().advance(&fixed, Some(earth), None, 1.0);
         assert_eq!(sources.volcanic, 2.0);
-        assert_eq!(sources.calibrate(&fixed, earth), sources);
         let earth_only = AerosolParams {
             dynamic_sources: false,
             ..modern

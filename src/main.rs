@@ -20,7 +20,6 @@ mod planet;
 mod presets;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod query;
-mod ramp_up;
 mod reduced;
 mod render;
 mod sea;
@@ -57,7 +56,7 @@ use crate::isostasy::{ARC_DENSITY, OCEANIC_DENSITY};
 use crate::planet::{
     CoverCohort, CoverExport, CoverTurnover, EXPORT_DESTINATIONS, Planet, PlanetStatistics,
 };
-use crate::presets::{Biosphere, Epoch, Parameters};
+use crate::presets::{Biosphere, Epoch, Parameters, Start};
 use crate::sphere::SphereMesh;
 use crate::tectonics::{
     CoverBudget, CoverTerm, InitialConfiguration, MassLedger, MaterialBudget, PLUME_CRUST_DENSITY,
@@ -92,7 +91,9 @@ struct Cli {
     #[arg(long)]
     plates: Option<usize>,
 
-    /// Fraction of the surface initially covered by continental crust.
+    /// Fraction of the surface initially covered by continental crust, at every epoch (#208:
+    /// the net crust volume was near today's since the early Archean; Korenaga, 2018). The
+    /// tectonics then builds and recycles it.
     #[arg(long, default_value_t = 0.4)]
     continental_fraction: f64,
 
@@ -126,11 +127,9 @@ struct Cli {
     no_erosion: bool,
 
     /// Keep the greenhouse forcing of the start for the whole run instead of letting the carbon
-    /// cycle (#154) change it: by default, tectonic degassing and weathering set the CO₂ in
-    /// every step after the ramp-up phase (#213: until the tectonics has settled from the
-    /// generated start, typically a few tens of Myr, at most `ramp_up.max_duration`), at whose
-    /// end the weathering is calibrated to balance the degassing. The fluxes are still computed
-    /// and logged.
+    /// cycle (#154) change it: by default, tectonic degassing and weathering (the published
+    /// laws, scaled by `carbon.phi`, 1 by default) set the CO₂ in every step from the start
+    /// (#232). The fluxes are still computed and logged.
     #[arg(long)]
     no_carbon_cycle: bool,
 
@@ -223,10 +222,19 @@ struct Cli {
     /// simulate, and a run that would pass it is shortened to end there). Sets the solar constant of the Sun, which then brightens during the run (~1% per
     /// 100 Myr; `--set temperature.solar_brightening=0` keeps it), and, unless `--co2` is given, a
     /// greenhouse forcing that offsets the difference to today's Sun at the start (in the future
-    /// at most down to an atmosphere without CO₂, −30 W/m²). The carbon cycle then changes the
-    /// CO₂ and the forcing during the run (unless `--no-carbon-cycle`). See `presets::Epoch`.
+    /// at most down to an atmosphere without CO₂, −30 W/m²; at epoch 0 ~0.5 bar of CO₂, the
+    /// atmosphere after the early drawdown into the sea floor). The carbon cycle then changes the
+    /// CO₂ and the forcing during the run (unless `--no-carbon-cycle`). Unless
+    /// `--present-day-start` is given, it also sets the initial ocean volume (#208): 1.5 times
+    /// today's at epoch 0, today's from epoch 4 on (a hotter mantle held less water; the young
+    /// continents start largely under water). See `presets::Epoch`.
     #[arg(long, default_value_t = sun::EARLIEST_EPOCH)]
     epoch: f64,
+
+    /// Start every epoch with today's ocean volume, as before #208. By default the epoch sets
+    /// it: a young planet starts with a larger ocean (its hotter mantle held less water).
+    #[arg(long)]
+    present_day_start: bool,
 
     /// CO₂ relative to the pre-industrial 280 ppm at the start; the greenhouse forcing becomes
     /// 5.35 ln(ratio) W/m², plus 0.39 ln²(ratio) above 1 (at least −30 W/m², no CO₂), instead of
@@ -590,7 +598,12 @@ impl Cli {
     /// (`--set`), which are also returned in order.
     fn parameters(&self) -> anyhow::Result<(Parameters, Vec<(&str, f64)>)> {
         let epoch = Epoch::new(self.epoch, self.co2)?;
-        let mut parameters = Parameters::new(EARTH_RADIUS, self.biosphere, epoch);
+        let start = if self.present_day_start {
+            Start::PresentDay
+        } else {
+            Start::Epoch
+        };
+        let mut parameters = Parameters::with_start(EARTH_RADIUS, self.biosphere, epoch, start);
         let params = &mut parameters.tectonics;
         params.continental_fraction = self.continental_fraction;
         params.initial = self.initial;
@@ -693,6 +706,9 @@ fn build_planet(cli: &Cli) -> anyhow::Result<Planet> {
         ga = sun::PRESENT_EPOCH - cli.epoch,
         solar_constant_at_start = parameters.temperature.orbit.solar_constant,
         greenhouse_forcing = parameters.temperature.greenhouse_forcing,
+        continental_fraction = parameters.tectonics.continental_fraction,
+        ocean_volume = parameters.tectonics.ocean_volume,
+        cover_carbonate = parameters.tectonics.initial_sediment.platform_carbonate,
         "Planet presets (after the overrides; `--set temperature.solar_constant` does not \
          change the greenhouse forcing)"
     );
@@ -702,7 +718,6 @@ fn build_planet(cli: &Cli) -> anyhow::Result<Planet> {
         climate,
         temperature,
         carbon,
-        ramp_up,
         escape,
     } = parameters;
     let mut params = params;
@@ -719,7 +734,6 @@ fn build_planet(cli: &Cli) -> anyhow::Result<Planet> {
         erosion,
         EARTH_RADIUS,
     );
-    planet.set_ramp_up(ramp_up);
     planet.track_cover_cohort_from(cli.cover_cohort);
     Ok(planet)
 }
@@ -1269,6 +1283,7 @@ fn snapshot(
         log_regolith(planet);
         log_carbonate(planet, previous_carbonate, years);
         log_altered_crust(planet, previous_carbonate, years);
+        log_marble(planet, previous_carbonate, years);
         let trench = &statistics.trench_sediment;
         info!(
             "    sediment turned into crust (Gt/yr): burial metamorphism {:.2} on continental \
@@ -2039,14 +2054,18 @@ struct CarbonateSnapshot {
     budget: crate::carbon::CarbonBudget,
     altered: [f64; 4],
     subducted_crust: f64,
+    /// The marble's flows (#233, mol).
+    marble: crate::tectonics::MarbleFlows,
 }
 
 fn carbonate_snapshot(planet: &Planet) -> CarbonateSnapshot {
     let drivers = planet.tectonics().carbon_drivers();
     CarbonateSnapshot {
         stats: planet.carbonate().stats,
-        subducted_carbonate: drivers.subducted_carbonate,
+        // The sediment's carbonate (the drivers add the marble, #233).
+        subducted_carbonate: planet.tectonics().carbonate_flows().1[0],
         subducted_sediment: drivers.subducted_sediment,
+        marble: planet.tectonics().marble_flows(),
         budget: *planet.carbon_budget(),
         altered: {
             let (flows, subducted, stacked) = planet.tectonics().altered_carbon_flows();
@@ -2054,6 +2073,65 @@ fn carbonate_snapshot(planet: &Planet) -> CarbonateSnapshot {
         },
         subducted_crust: drivers.subducted_crust,
     }
+}
+
+/// Logs the marble carried by the samples (#233) since the last snapshot: the reservoir, where
+/// it formed, what heating again, subduction and erosion took from it, what was lost, and where
+/// it sits.
+fn log_marble(planet: &Planet, previous: &CarbonateSnapshot, years: f64) {
+    let marble = planet.marble_partition();
+    let Some(inventory) = marble.inventory else {
+        return;
+    };
+    let (now, before) = (planet.tectonics().marble_flows(), &previous.marble);
+    let tmol = |now: f64, before: f64| (now - before) / years / 1e12;
+    let simulation = planet.tectonics();
+    // Marble (mol) and crystalline mass (kg/m²) on crust of continental origin and on other
+    // crust; the largest concentration.
+    let (mut continental, mut other, mut max) = ([0.0; 2], [0.0; 2], 0.0f64);
+    for crust in simulation.crust_samples() {
+        max = max.max(crust.carbon.marble);
+        let bin = if crust.is_continental_origin() {
+            &mut continental
+        } else {
+            &mut other
+        };
+        bin[0] += crust.marble_carbon();
+        bin[1] += crust.thickness * crust.density;
+    }
+    // Carbonate mass fraction of the bedrock at the land surface (cells above sea level).
+    let (mut land, mut land_cells) = (0.0, 0.0f64);
+    for cell in 0..simulation.mesh().len() as u32 {
+        if simulation.surface_elevation(cell) >= 0.0 {
+            land += simulation.surface_crust(cell).carbon.marble
+                * crate::carbonate::CARBONATE_MOLAR_MASS;
+            land_cells += 1.0;
+        }
+    }
+    let p = planet.carbon_partition();
+    info!(
+        "    marble (#233): reservoir {:.3}e18 mol ({:.0}% on crust of continental origin; {:.0}% \
+         of the crust's carbonate), lost {:.4}e18 | formed {:.3} Tmol/yr (burial {:.3}, \
+         collisions {:.3}, wedges {:.3}) | heated again in collisions {:.3}, decarbonated {:.3} \
+         | subducted {:.3}, eroded {:.3} | mol/kg: continental {:.4}, other {:.4}, max sample \
+         {:.3}; carbonate in land bedrock {:.3}%",
+        inventory / 1e18,
+        100.0 * continental[0] / (continental[0] + other[0]).max(1e-30),
+        100.0 * p.crust / (p.crust + p.sediment).max(1e-30),
+        marble.lost / 1e18,
+        tmol(now.formed(), before.formed()),
+        tmol(now.burial, before.burial),
+        tmol(now.collision, before.collision),
+        tmol(now.accretion, before.accretion),
+        tmol(now.stacked, before.stacked),
+        tmol(now.decarbonated, before.decarbonated),
+        tmol(now.subducted, before.subducted),
+        tmol(now.eroded, before.eroded),
+        continental[0] / continental[1].max(1e-30),
+        other[0] / other[1].max(1e-30),
+        max,
+        100.0 * land / land_cells.max(1.0),
+    );
 }
 
 /// Logs the carbon of the altered oceanic crust carried by the samples (#234) since the last
@@ -2189,7 +2267,7 @@ fn log_carbonate(planet: &Planet, previous: &CarbonateSnapshot, years: f64) {
         "    carbon reservoirs (10¹⁸ mol): exogenic {:.3}, sediment carbonate {:.3}, altered sea \
          floor {:.3}, in crust (marble, wedges) {:.3}, source buffers {:.4} | since the start: \
          from the mantle {:.3}, into the mantle {:.3} (lost with crust {:.4}), reduced gases \
-         {:.4}, CO₂ hold {:.4}, decarbonation CO₂ {:.3e} kg | closure residual {:.2e} mol ({:.1e} \
+         {:.4}, decarbonation CO₂ {:.3e} kg | closure residual {:.2e} mol ({:.1e} \
          of the reservoirs)",
         e18(p.exogenic),
         e18(p.sediment),
@@ -2200,7 +2278,6 @@ fn log_carbonate(planet: &Planet, previous: &CarbonateSnapshot, years: f64) {
         e18(p.to_mantle),
         e18(p.lost),
         e18(p.reduced_gases),
-        e18(p.held),
         p.decarbonated_co2,
         p.residual,
         p.residual / (p.exogenic + p.sediment + p.altered_crust.abs() + p.crust).max(1e-30),
@@ -2542,4 +2619,35 @@ fn log_sediment_reservoirs(statistics: &PlanetStatistics) {
         100.0 * r.shelf_on_oceanic,
         100.0 * r.shelf_on_filled_basins,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The epoch sets the start's ocean (#208), the continental crust is 40% at every epoch;
+    /// `--continental-fraction` and `--set ocean_volume=` override them, and
+    /// `--present-day-start` gives today's ocean.
+    #[test]
+    fn the_epoch_start_and_its_overrides() {
+        let start = |args: &[&str]| {
+            let cli = Cli::parse_from([&["world-simulator"], args].concat());
+            let (parameters, _) = cli.parameters().unwrap();
+            (
+                parameters.tectonics.continental_fraction,
+                parameters.tectonics.ocean_volume / 1.335e18,
+            )
+        };
+        let close =
+            |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() < 1e-12 && (b - d).abs() < 1e-12;
+        assert!(close(start(&[]), (0.4, 1.5)));
+        assert!(close(start(&["--epoch", "2"]), (0.4, 1.25)));
+        assert!(close(start(&["--epoch", "4"]), (0.4, 1.0)));
+        assert!(close(start(&["--present-day-start"]), (0.4, 1.0)));
+        assert!(close(start(&["--continental-fraction", "0.3"]), (0.3, 1.5)));
+        assert!(close(
+            start(&["--set", "ocean_volume=1.335e18"]),
+            (0.4, 1.0)
+        ));
+    }
 }

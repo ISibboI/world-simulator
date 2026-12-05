@@ -283,3 +283,9 @@ former ice-sheet area, 2.1 vs 1.5 W/m² late, 7.5 W/m² at t0.)
   not tuned here. Sublimation, also not modelled, would work the other way.
 - **Modern regression check:** +0.3 K and half the permanent ice late; nothing else changes
   beyond the seed spread.
+
+---
+
+**Superseded in part by #232** (2026-12): φ is 1 by default and no longer calibrated, the ramp-up
+phase and the CO₂ hold are gone, the carbon cycle acts from t = 0, and the volcanic aerosol
+reference is Earth's degassing. See [notes/issue-232/](../issue-232/).

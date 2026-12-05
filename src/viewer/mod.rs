@@ -125,7 +125,7 @@ pub struct SurfaceUpdate {
     pub step_seconds: Option<f64>,
     /// The extra fields the view requested (see [`SimulationControl::request_layers`]).
     pub fields: Fields,
-    /// The global state of the run (the ramp-up phase), shown with its time.
+    /// The global state of the run, shown with its time.
     pub global: GlobalStatus,
 }
 
