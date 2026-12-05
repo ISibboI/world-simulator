@@ -582,7 +582,6 @@ mod tests {
             SphereMesh::icosphere(4),
             1,
             TectonicParams {
-                initial_sediment: Default::default(),
                 ..TectonicParams::default()
             },
             1,

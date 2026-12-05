@@ -45,7 +45,6 @@ mod display;
 mod dynamics;
 mod events;
 mod generation;
-mod initial_sediment;
 mod kernels;
 mod ledger;
 mod mantle;
@@ -68,7 +67,6 @@ pub use events::{
     EventCounts, PLUME_SPLIT_DISTANCES, PlateEventParams, SplitCause, WEAK_BELT_THRESHOLD,
 };
 pub use generation::InitialConfiguration;
-pub use initial_sediment::{InitialSedimentParams, PlatformEmplacement};
 pub use ledger::{Alteration, AlteredCarbonFlows, CarbonateFlows, MarbleFlows, MassLedger};
 pub use mantle::{MantleParams, Plume};
 pub use matching::{MatchingParams, MatchingStatistics};
@@ -112,8 +110,6 @@ pub struct TectonicParams {
     pub continental_margin_width: f64,
     /// Crust thickness in the interior of the initial continents in metres.
     pub continental_interior_thickness: f64,
-    /// Sediment cover of the initial planet.
-    pub initial_sediment: InitialSedimentParams,
     /// Thickness (m) of sediment that the subduction channel carries down with the slab; the
     /// trench fill above it is scraped off into an accretionary wedge of the overriding plate
     /// (frontal accretion). Margins with more than ~1 km of trench fill are accretionary,
@@ -354,7 +350,6 @@ impl Default for TectonicParams {
             continental_coast_thickness: 22_000.0,
             continental_interior_thickness: 35_000.0,
             continental_margin_width: 1000e3,
-            initial_sediment: InitialSedimentParams::default(),
             subduction_channel_thickness: 1000.0,
             decollement_fraction: 0.45,
             accretionary_convergence: 6.0,
@@ -424,10 +419,8 @@ impl Default for TectonicParams {
 
 impl TectonicParams {
     /// Sets the tunable parameter `name` (the field name, with `events.` for
-    /// [`PlateEventParams`] fields and `initial_sediment.` for [`InitialSedimentParams`]
-    /// fields, `matching.` for [`MatchingParams`] fields; `initial_sediment.enabled`,
-    /// `initial_sediment.biogenic_pelagic`, `matching.distinct` and `mantle.steady_start` are
-    /// off for 0 and on otherwise) to `value`.
+    /// [`PlateEventParams`] fields, `matching.` for [`MatchingParams`] fields;
+    /// `matching.distinct` and `mantle.steady_start` are off for 0 and on otherwise) to `value`.
     pub fn set(&mut self, name: &str, value: f64) -> anyhow::Result<()> {
         if let Some(name) = name.strip_prefix("sheet.") {
             return self.sheet.set(name, value);
@@ -438,7 +431,6 @@ impl TectonicParams {
         if let Some(name) = name.strip_prefix("volcanism.") {
             return self.volcanism.set(name, value);
         }
-        let sediment = &mut self.initial_sediment;
         let field = match name {
             "matching.distinct" => {
                 self.matching.distinct = value != 0.0;
@@ -454,44 +446,6 @@ impl TectonicParams {
             }
             "matching.distinct_radius" => &mut self.matching.distinct_radius,
             "matching.distinct_tolerance" => &mut self.matching.distinct_tolerance,
-            "initial_sediment.enabled" => {
-                sediment.enabled = value != 0.0;
-                return Ok(());
-            }
-            "initial_sediment.biogenic_pelagic" => {
-                sediment.biogenic_pelagic = value != 0.0;
-                return Ok(());
-            }
-            "initial_sediment.carbonate" => {
-                sediment.carbonate = value != 0.0;
-                return Ok(());
-            }
-            "initial_sediment.dissolved" => {
-                sediment.dissolved = value != 0.0;
-                return Ok(());
-            }
-            "initial_sediment.platform_carbonate" => &mut sediment.platform_carbonate,
-            "initial_sediment.platform_emplacement" => {
-                sediment.platform_emplacement = match value {
-                    0.0 => PlatformEmplacement::OnTop,
-                    1.0 => PlatformEmplacement::MohoDepth,
-                    2.0 => PlatformEmplacement::Elevation,
-                    _ => anyhow::bail!("platform_emplacement is 0, 1 or 2"),
-                };
-                return Ok(());
-            }
-            "initial_sediment.ccd_depth" => &mut sediment.ccd_depth,
-            "initial_sediment.carbonate_rate" => &mut sediment.carbonate_rate,
-            "initial_sediment.clay_rate" => &mut sediment.clay_rate,
-            "initial_sediment.terrigenous_rate" => &mut sediment.terrigenous_rate,
-            "initial_sediment.terrigenous_length" => &mut sediment.terrigenous_length,
-            "initial_sediment.platform_thickness" => &mut sediment.platform_thickness,
-            "initial_sediment.shield_fraction" => &mut sediment.shield_fraction,
-            "initial_sediment.max_platform_factor" => &mut sediment.max_platform_factor,
-            "initial_sediment.lowland_weight" => &mut sediment.lowland_weight,
-            "initial_sediment.shelf_depth" => &mut sediment.shelf_depth,
-            "initial_sediment.slope_depth" => &mut sediment.slope_depth,
-            "initial_sediment.platform_ocean_volume" => &mut sediment.platform_ocean_volume,
             "basal_drag" => &mut self.basal_drag,
             "continental_drag_factor" => &mut self.continental_drag_factor,
             "collision_resistance" => &mut self.collision_resistance,
@@ -898,9 +852,6 @@ pub struct Simulation {
     section_records: Vec<SectionRecord>,
     /// When the sections were last analysed (NaN: never).
     last_section_analysis: f64,
-    /// Carbon (mol) of the carbonate the initial cover would have held, when the cover is off
-    /// and its carbon is to start as CO₂ (see [`InitialSedimentParams::dissolved`]).
-    dissolved_cover_carbon: f64,
 }
 
 /// A tectonic step in progress (see [`Simulation::begin_step`]).
@@ -1104,34 +1055,8 @@ impl Simulation {
             breakup_statistics: BreakupStatistics::default(),
             section_records: Vec::new(),
             last_section_analysis: f64::NAN,
-            dissolved_cover_carbon: 0.0,
         };
         simulation.sheet_geometry = sheet::SheetGeometry::new(&simulation.mesh);
-        // The sediment cover is part of the initial planet (a stock, not a source); it is
-        // added after the plate setup and with its own random numbers, so that it changes
-        // nothing else.
-        if simulation.params.initial_sediment.enabled {
-            simulation.add_initial_sediment(seed, &is_continental, &plate_of_cell);
-        } else if simulation.params.initial_sediment.dissolved
-            && simulation.params.initial_sediment.carbonate
-        {
-            // Measure the carbonate of the cover as it would have been generated, then take the
-            // cover off again: only the crust samples and the sea level change.
-            let crust: Vec<Vec<Option<Crust>>> = simulation
-                .plates
-                .iter()
-                .map(|plate| plate.crust.clone())
-                .collect();
-            let sea_level = simulation.sea_level;
-            simulation.add_initial_sediment(seed, &is_continental, &plate_of_cell);
-            simulation.dissolved_cover_carbon = ledger::plates_carbonate(&simulation.plates)
-                * simulation.cell_area()
-                / crate::carbonate::CARBONATE_MOLAR_MASS;
-            for (plate, crust) in simulation.plates.iter_mut().zip(crust) {
-                plate.crust = crust;
-            }
-            simulation.sea_level = sea_level;
-        }
         simulation.ledger = MassLedger::new(simulation.total_mass());
         simulation.carbonate.initial = ledger::plates_carbonate(&simulation.plates);
         simulation.start_cover_budget(0..3);
@@ -1236,6 +1161,15 @@ impl Simulation {
     /// The rotation axis of a plate scaled by its rotation speed in rad/Myr.
     pub fn angular_velocity(&self, plate: u32) -> DVec3 {
         self.plates[plate as usize].angular_velocity
+    }
+
+    /// The crust of a world cell, mutably.
+    #[cfg(test)]
+    fn surface_crust_mut(&mut self, cell: u32) -> &mut Crust {
+        let owner = self.owners[cell as usize];
+        self.plates[owner.plate as usize].crust[owner.local as usize]
+            .as_mut()
+            .expect("owners always point to existing crust")
     }
 
     /// The crust at the surface of a world cell.
@@ -1570,10 +1504,26 @@ impl Simulation {
         }
     }
 
-    /// Carbon (mol) of the carbonate the initial cover would have held, which starts as CO₂
-    /// instead (#208; see [`InitialSedimentParams::dissolved`]); zero otherwise.
-    pub fn dissolved_cover_carbon(&self) -> f64 {
-        self.dissolved_cover_carbon
+    /// Covers the continental crust with `sediment` (rock-equivalent m) of sediment holding
+    /// the carbonate share `carbonate`, as part of the initial planet (the books start again
+    /// with it): a start with carbonate sediment for tests, since every run starts bare (#245).
+    #[cfg(test)]
+    pub(crate) fn seed_carbonate_cover(&mut self, sediment: f64, carbonate: f64) {
+        for crust in self
+            .plates
+            .iter_mut()
+            .flat_map(|plate| plate.crust.iter_mut().flatten())
+        {
+            if crust.is_continental() {
+                crust.sediment += sediment;
+                crust.cohort.carbonate = carbonate;
+            }
+        }
+        self.ledger = MassLedger::new(self.total_mass());
+        self.carbonate.initial = ledger::plates_carbonate(&self.plates);
+        self.start_cover_budget(0..3);
+        self.sea_level = self.solve_sea_level();
+        self.initial_sea_level = self.sea_level;
     }
 
     /// The marble formed and lost so far by process (#233), in mol (see [`MarbleFlows`]).
@@ -1605,23 +1555,6 @@ impl Simulation {
         depth: f64,
         cations: f64,
     ) -> f64 {
-        self.place_altered_carbon(uptake, tau, depth, cations, true)
-    }
-
-    /// The carbon (mol) that [`Self::initialize_altered_carbon`] would put into the sea floor,
-    /// without putting it there (#208: an unaltered start, whose carbon starts as CO₂).
-    pub fn altered_carbon_for(&mut self, uptake: f64, tau: f64, depth: f64, cations: f64) -> f64 {
-        self.place_altered_carbon(uptake, tau, depth, cations, false)
-    }
-
-    fn place_altered_carbon(
-        &mut self,
-        uptake: f64,
-        tau: f64,
-        depth: f64,
-        cations: f64,
-        place: bool,
-    ) -> f64 {
         let time = self.time;
         let mut total = 0.0;
         if uptake > 0.0 {
@@ -1643,15 +1576,11 @@ impl Simulation {
                 let room =
                     (alteration_capacity(crust, depth, cations) - crust.altered_carbon()).max(0.0);
                 let added = (uptake * fraction).min(room);
-                if place {
-                    crust.carbon.altered += added / mass;
-                }
+                crust.carbon.altered += added / mass;
                 total += added;
             }
         }
-        if place {
-            self.altered.initial += total;
-        }
+        self.altered.initial += total;
         total * self.cell_area()
     }
 
@@ -2525,11 +2454,8 @@ mod tests {
     fn altered_carbon_is_placed_exactly() {
         let mut simulation = simulation(4);
         let uptake = 1.0e6;
-        // Measuring the start's alteration (#208) changes nothing and gives what it places.
-        let measured = simulation.altered_carbon_for(uptake, 10.0, DEPTH, CATIONS);
         assert_eq!(simulation.altered_carbon_inventory(), 0.0);
         let initial = simulation.initialize_altered_carbon(uptake, 10.0, DEPTH, CATIONS);
-        assert_eq!(measured, initial);
         assert!(initial > 0.0);
         let inventory = simulation.altered_carbon_inventory();
         assert!(
@@ -3317,6 +3243,8 @@ mod tests {
     #[test]
     fn cover_budget_records_surface_changes_and_metamorphism() {
         let mut simulation = simulation(3);
+        // Every run starts bare (#245): a cover for the cohort to track.
+        simulation.seed_carbonate_cover(1000.0, 0.0);
         simulation.step(1.0);
         simulation.start_cover_cohort();
         let cells = simulation.mesh.len();

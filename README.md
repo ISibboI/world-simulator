@@ -9,11 +9,17 @@ new planet with a random seed; the parameter panel shows it, and the web page pu
 URL, so a reload or a shared link makes the same planet. `--headless` runs use seed 0 unless
 given one.
 
-By default a run starts with a **barren planet at the earliest start** (#190): `--epoch 0` and
-`--biosphere abiotic`, i.e. 4.0 Ga, a sun at 74% of today's brightness and a planet without life
-(bare land, no transpiration, braided rivers, no biogenic pelagic sediment). The greenhouse
-forcing offsets the faint sun at the start; then a **carbon cycle** (#154) changes the CO₂ in
-every step: tectonic degassing (ridges, arcs, plumes, metamorphism) against silicate weathering on
+Every run starts with a **barren planet right after its oceans rained out** (epoch 0, 4.0 Ga;
+#190, #239, #245): a sun at 74% of today's brightness, which brightens with the simulated time
+(~1% per 100 Myr), and a planet without life (bare land, no transpiration, braided rivers, no
+biogenic pelagic sediment). The ocean holds 1.5 times today's water (a hotter mantle held less;
+the continents, ~40% of the surface, start largely under water), there is no sediment yet, the
+sea floor is unaltered, and the exogenic carbon is one prescribed inventory, 2.02 × 10²¹ mol:
+10 bar of CO₂ in equilibrium with the ocean by the real laws, which the model's trace-gas laws
+count as ~7.3 bar (#250, #247;
+`--set carbon.start_carbon=` or `--co2` change it; `src/presets.rs`, `notes/issue-245/`). The
+start's CO₂ sets its greenhouse forcing (far beyond the range of the forcing fit, #243; the
+climate model keeps a 1 atm atmosphere); then a **carbon cycle** (#154) changes the CO₂ in every step: tectonic degassing (ridges, arcs, plumes, metamorphism) against silicate weathering on
 land and seafloor weathering, the carbonate–silicate feedback that counters the brightening sun.
 Each step logs the CO₂, the forcing and the fluxes (`carbon:` lines); `--no-carbon-cycle` keeps
 the forcing of the start for the whole run, and `--set carbon.NAME=VALUE` changes its parameters
@@ -25,21 +31,14 @@ carbon cycle follows the regolith (`--set erosion.regolith=0` turns it off; `src
 precipitates where the sea floor is most supersaturated (warm, shallow shelves), the plates carry
 it, eroded carbonate dissolves and precipitates again, and the arc and metamorphic CO₂ follow the
 carbonate that subducts or decarbonates (`--set carbon.carbonate_sediment=0` turns it off;
-`src/carbonate.rs`, `notes/issue-200/`). Today's living Earth, the default before #190, is
-`--biosphere modern --epoch 4` (URL `?biosphere=modern&epoch=4`).
+`src/carbonate.rs`, `notes/issue-200/`).
 
-`--epoch` (URL `epoch=`) sets the time of the planet's history at the start of a run, in Gyr
-counted forwards: `0` is the earliest start (4.0 Ga, once the planet has cooled enough for plates
-and oceans; the default), `0.5` the Archean (3.5 Ga), `4` today and up to `5.90` the future,
-when the sun is 1.2 times as bright as today: beyond, an ocean planet enters a runaway greenhouse,
-which the model does not simulate, so later epochs are refused and a run that would pass it is
-shortened to end there (#212). It sets the brightness of the sun and the default
-greenhouse forcing, and the initial ocean volume (#208): a young planet starts with a larger
-ocean (1.5 times today's at epoch 0, falling to today's at epoch 4), its continents (~40% of the
-surface at every epoch) largely under water; epoch 0, right after the oceans rained out, starts
-without sediment. `--present-day-start` (URL `present-day-start`) starts every epoch with today's
-ocean and the generated sediment cover instead. Until #150 it counted backwards (Gyr before present); old values `x` are now
-`4 − x`. `--biosphere` (URL `biosphere=`) is `abiotic` (the default) or `modern`.
+The planet builds its continental cover, carbonate and carbon reservoirs itself: starting at a
+later epoch, with an invented state of a planet with a history (`--epoch`,
+`--present-day-start`), and the modern living preset (`--biosphere modern`) were removed (#245).
+A run ends at the latest 5904 Myr after the start (epoch 5.90), when the sun is 1.2 times as
+bright as today: beyond, an ocean planet enters a runaway greenhouse, which the model does not
+simulate, so a longer `--duration` is shortened to end there (#212).
 
 ## Supported browsers
 

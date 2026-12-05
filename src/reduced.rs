@@ -51,7 +51,7 @@ const MAX_METHANE: f64 = 100e-6;
 pub use crate::tectonics::SPREADING_RATE_BINS;
 
 /// Parameters of the reduced gases. The defaults describe today's Earth (a living planet's O₂
-/// and CH₄ in the background); [`crate::presets::Biosphere::Abiotic`] removes those.
+/// and CH₄ in the background); [`crate::presets::barren`] removes those.
 #[derive(Clone, Debug)]
 pub struct ReducedParams {
     /// Whether the reduced gases are simulated (`--no-reduced-gases` turns them off; they also

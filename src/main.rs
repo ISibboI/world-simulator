@@ -56,7 +56,7 @@ use crate::isostasy::{ARC_DENSITY, OCEANIC_DENSITY};
 use crate::planet::{
     CoverCohort, CoverExport, CoverTurnover, EXPORT_DESTINATIONS, Planet, PlanetStatistics,
 };
-use crate::presets::{Biosphere, Epoch, Parameters, Start};
+use crate::presets::{Parameters, Start};
 use crate::sphere::SphereMesh;
 use crate::tectonics::{
     CoverBudget, CoverTerm, InitialConfiguration, MassLedger, MaterialBudget, PLUME_CRUST_DENSITY,
@@ -91,9 +91,9 @@ struct Cli {
     #[arg(long)]
     plates: Option<usize>,
 
-    /// Fraction of the surface initially covered by continental crust, at every epoch (#208:
-    /// the net crust volume was near today's since the early Archean; Korenaga, 2018). The
-    /// tectonics then builds and recycles it.
+    /// Fraction of the surface initially covered by continental crust (#208: the net crust
+    /// volume was near today's since the early Archean; Korenaga, 2018). The tectonics then
+    /// builds and recycles it.
     #[arg(long, default_value_t = 0.4)]
     continental_fraction: f64,
 
@@ -101,8 +101,10 @@ struct Cli {
     #[arg(long, value_enum, default_value_t = InitialConfiguration::Dispersed)]
     initial: InitialConfiguration,
 
-    /// Simulated duration in Myr. Shortened (with a warning) so that the run ends by epoch 5.90,
-    /// when the Sun is 1.2 times as bright as today (see `--epoch`).
+    /// Simulated duration in Myr. Every run starts at epoch 0, right after the oceans rained out
+    /// (4.0 Ga), with a Sun at 74% of today's brightness that brightens with the simulated time.
+    /// Shortened (with a warning) so that the run ends by 5904 Myr (epoch 5.90), when the Sun is
+    /// 1.2 times as bright as today.
     #[arg(long, default_value_t = 500.0)]
     duration: f64,
 
@@ -146,11 +148,6 @@ struct Cli {
     /// escape, so `--no-escape` also leaves them out.
     #[arg(long)]
     no_reduced_gases: bool,
-
-    /// Start with a bare planet instead of an initial sediment cover (at epoch 0, right after
-    /// the oceans rained out, the default start is bare anyway, #208).
-    #[arg(long)]
-    no_initial_sediment: bool,
 
     /// Minimum discharge in m³/yr for a cell to be drawn as a river.
     #[arg(long, default_value_t = 1e11)]
@@ -208,41 +205,13 @@ struct Cli {
     #[arg(long)]
     lake_climate_contrast: bool,
 
-    /// Life on the planet, as far as the parameters see it: `abiotic` (the default) is a barren
-    /// planet without life (bare land, no transpiration, braided rivers, no biogenic pelagic
-    /// sediment), `modern` today's vegetated Earth with a biogenic ocean. The default run is a
-    /// barren planet at the earliest start; `--biosphere modern --epoch 4` gives today's Earth,
-    /// the default before #190. See `presets::Biosphere`.
-    #[arg(long, value_enum, default_value_t = Biosphere::Abiotic)]
-    biosphere: Biosphere,
-
-    /// Time of the planet's history at the start of the run, in Gyr counted forwards: 0 is the
-    /// earliest start (4.0 Ga, when the planet has cooled enough for plates and oceans; the
-    /// default), 0.5 the Archean (3.5 Ga), 4 today, up to 5.90 (the Sun 1.2 times as bright as
-    /// today; beyond, an ocean planet enters a runaway greenhouse, which the model does not
-    /// simulate, and a run that would pass it is shortened to end there). Sets the solar constant of the Sun, which then brightens during the run (~1% per
-    /// 100 Myr; `--set temperature.solar_brightening=0` keeps it), and, unless `--co2` is given, a
-    /// greenhouse forcing that offsets the difference to today's Sun at the start (in the future
-    /// at most down to an atmosphere without CO₂, −30 W/m²; at epoch 0 ~0.5 bar of CO₂, the
-    /// atmosphere after the early drawdown into the sea floor). The carbon cycle then changes the
-    /// CO₂ and the forcing during the run (unless `--no-carbon-cycle`). Unless
-    /// `--present-day-start` is given, it also sets the initial ocean volume (#208): 1.5 times
-    /// today's at epoch 0, today's from epoch 4 on (a hotter mantle held less water; the young
-    /// continents start largely under water), and at epoch 0 no initial sediment (no erosion
-    /// history yet). See `presets::Epoch`.
-    #[arg(long, default_value_t = sun::EARLIEST_EPOCH)]
-    epoch: f64,
-
-    /// Start every epoch with today's ocean volume and the generated sediment cover, as before
-    /// #208. By default the epoch sets them: a young planet starts with a larger ocean (its
-    /// hotter mantle held less water), and at epoch 0, right after the oceans rained out,
-    /// without sediment.
-    #[arg(long)]
-    present_day_start: bool,
-
-    /// CO₂ relative to the pre-industrial 280 ppm at the start; the greenhouse forcing becomes
-    /// 5.35 ln(ratio) W/m², plus 0.39 ln²(ratio) above 1 (at least −30 W/m², no CO₂), instead of
-    /// the default of the epoch.
+    /// CO₂ relative to the pre-industrial 280 ppm at the start, instead of the start's exogenic
+    /// carbon inventory (2.02e21 mol, 10 bar of CO₂ by the real laws, ~7.3 bar as the model
+    /// counts it; `--set carbon.start_carbon=` changes it); the greenhouse forcing becomes
+    /// 5.35 ln(ratio) W/m²,
+    /// plus 0.39 ln²(ratio) above 1 (at least −30 W/m², no CO₂). The planet is barren and starts
+    /// right after its oceans rained out (1.5 times today's ocean, no sediment, unaltered sea
+    /// floor); see `presets`.
     #[arg(long)]
     co2: Option<f64>,
 
@@ -251,7 +220,7 @@ struct Cli {
     /// `climate.`, `temperature.` or `carbon.`; can be repeated. See `TectonicParams::set`,
     /// `ErosionParams::set`, `ClimateParams::set`, `TemperatureParams::set` and
     /// `CarbonParams::set` for the names. Overrides are applied
-    /// after the presets (`--biosphere`, `--epoch`, `--co2`).
+    /// after the presets (the barren planet at its start, `--co2`).
     #[arg(long = "set", value_name = "NAME=VALUE")]
     overrides: Vec<String>,
 
@@ -587,10 +556,10 @@ impl Cli {
         ensure!(self.duration >= 0.0, "the duration must not be negative");
         ensure!(
             self.duration == 0.0 || self.run_duration() > 0.0,
-            "a run from epoch {} would end at once: runs end by epoch {:.2}, when the Sun is {} \
-             times as bright as today (beyond, an ocean planet enters a runaway greenhouse, which \
-             the model does not simulate)",
-            self.epoch,
+            "the time step is longer than a run may last: runs end by {:.0} Myr (epoch {:.2}), \
+             when the Sun is {} times as bright as today (beyond, an ocean planet enters a \
+             runaway greenhouse, which the model does not simulate)",
+            sun::MAX_EPOCH * 1000.0,
             sun::MAX_EPOCH,
             sun::MAX_LUMINOSITY,
         );
@@ -601,21 +570,11 @@ impl Cli {
     /// The parameters of the run: the presets, then the options, then the overrides
     /// (`--set`), which are also returned in order.
     fn parameters(&self) -> anyhow::Result<(Parameters, Vec<(&str, f64)>)> {
-        let epoch = Epoch::new(self.epoch, self.co2)?;
-        let start = if self.present_day_start {
-            Start::PresentDay
-        } else {
-            Start::Epoch
-        };
-        let mut parameters = Parameters::with_start(EARTH_RADIUS, self.biosphere, epoch, start);
+        let mut parameters = Parameters::new(EARTH_RADIUS, Start::new(self.co2)?);
         let params = &mut parameters.tectonics;
         params.continental_fraction = self.continental_fraction;
         params.initial = self.initial;
         params.matching.verify = self.verify_matching;
-        // The epoch may already have left the cover out (epoch 0 starts bare, #208).
-        if self.no_initial_sediment {
-            params.initial_sediment.enabled = false;
-        }
         params.track_material_budget = self.material_budget;
         params.breakup.diagnose = self.plate_log.is_some();
         parameters.carbon.enabled = !self.no_carbon_cycle;
@@ -643,11 +602,12 @@ impl Cli {
     }
 
     /// The simulated duration in Myr: `--duration`, shortened to whole steps that end by
-    /// [`sun::MAX_EPOCH`], when the Sun is [`sun::MAX_LUMINOSITY`] times as bright as today
+    /// [`sun::MAX_EPOCH`] (the run starts at epoch 0), when the Sun is
+    /// [`sun::MAX_LUMINOSITY`] times as bright as today
     /// (beyond, an ocean planet enters a runaway greenhouse, which the model does not simulate;
     /// #212). Exactly `--duration` when the run ends before.
     fn run_duration(&self) -> f64 {
-        let left = ((sun::MAX_EPOCH - self.epoch) * 1000.0 / self.dt).floor() * self.dt;
+        let left = (sun::MAX_EPOCH * 1000.0 / self.dt).floor() * self.dt;
         self.duration.min(left.max(0.0))
     }
 }
@@ -684,18 +644,17 @@ fn build_planet(cli: &Cli) -> anyhow::Result<Planet> {
              greenhouse (its ocean boils into a steam atmosphere), which the model does not \
              simulate",
             cli.duration,
-            cli.epoch + duration / 1000.0,
+            duration / 1000.0,
             sun::MAX_EPOCH,
             sun::MAX_LUMINOSITY,
         );
     }
-    if sun::Sun::of_run(cli.epoch, duration).luminosity > MOIST_GREENHOUSE {
+    if sun::Sun::of_run(duration).luminosity > MOIST_GREENHOUSE {
         warn!(
-            "the Sun of this run (epoch {}, {} Myr) becomes more than {MOIST_GREENHOUSE} times as \
+            "the Sun of this run ({} Myr) becomes more than {MOIST_GREENHOUSE} times as \
              bright as today's; a real ocean planet would lose its water in a moist greenhouse \
              (Kasting, 1988){}; the runaway greenhouse beyond ~1.2 times, where the ocean boils \
              into a steam atmosphere, is not simulated (runs end there)",
-            cli.epoch,
             duration,
             if cli.no_escape {
                 ", which `--no-escape` turns off"
@@ -708,14 +667,11 @@ fn build_planet(cli: &Cli) -> anyhow::Result<Planet> {
         info!(name, value, "Overrode parameter");
     }
     info!(
-        biosphere = ?cli.biosphere,
-        epoch = cli.epoch,
-        ga = sun::PRESENT_EPOCH - cli.epoch,
         solar_constant_at_start = parameters.temperature.orbit.solar_constant,
         greenhouse_forcing = parameters.temperature.greenhouse_forcing,
         continental_fraction = parameters.tectonics.continental_fraction,
         ocean_volume = parameters.tectonics.ocean_volume,
-        cover_carbonate = parameters.tectonics.initial_sediment.platform_carbonate,
+        start_carbon = parameters.carbon.start_carbon,
         "Planet presets (after the overrides; `--set temperature.solar_constant` does not \
          change the greenhouse forcing)"
     );
@@ -727,9 +683,6 @@ fn build_planet(cli: &Cli) -> anyhow::Result<Planet> {
         carbon,
         escape,
     } = parameters;
-    let mut params = params;
-    // Without the carbonate sediment (#200) the initial sediment carries no carbonate either.
-    params.initial_sediment.carbonate &= carbon.carbonate_sediment;
     let simulation = Simulation::new(mesh, cli.plates(), params, cli.seed);
     let erosion = (!cli.no_erosion).then_some(erosion);
     let mut planet = Planet::new(
@@ -2695,15 +2648,54 @@ fn log_sediment_reservoirs(statistics: &PlanetStatistics) {
     );
 }
 
+/// Test-only overrides for a start with land at t = 0 (#245): today's ocean instead of the
+/// start's 1.5 times as much, under which the continents start mostly flooded, on an altered sea
+/// floor, with the CO₂ of the forcing that offsets the faint Sun (+61.8 W/m², ~0.5 bar) instead
+/// of the start's inventory, as the removed `--present-day-start` gave (without its generated
+/// sediment cover). For tests of the view that need land or lakes at once; not a start of the
+/// simulation.
+#[cfg(test)]
+pub(crate) const TODAY_LIKE_START: [&str; 8] = [
+    "--set",
+    "ocean_volume=1.335e18",
+    "--set",
+    "carbon.start_carbon=0",
+    "--set",
+    "temperature.greenhouse_forcing=61.76337115072935",
+    "--set",
+    "carbon.unaltered_start=0",
+];
+
+/// The options `args` with [`TODAY_LIKE_START`] after them.
+#[cfg(test)]
+pub(crate) fn today_like_cli(args: &[&str]) -> Cli {
+    Cli::parse_from(
+        std::iter::once("world-simulator")
+            .chain(args.iter().copied())
+            .chain(TODAY_LIKE_START),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The epoch sets the start's ocean (#208), the continental crust is 40% at every epoch;
-    /// `--continental-fraction` and `--set ocean_volume=` override them, and
-    /// `--present-day-start` gives today's ocean.
+    /// Runs end at 1.2 S₀, 5904 Myr after the start (#212): a time step past it is refused,
+    /// a longer run shortened.
     #[test]
-    fn the_epoch_start_and_its_overrides() {
+    fn a_time_step_longer_than_a_run_is_refused() {
+        let cli = Cli::parse_from(["world-simulator", "--dt=6000"]);
+        let message = cli.check().unwrap_err().to_string();
+        assert!(message.contains("time step"), "{message}");
+        let long = Cli::parse_from(["world-simulator", "--duration=7000"]);
+        assert_eq!(long.run_duration(), 5904.0);
+    }
+
+    /// The start has 1.5 times today's ocean (#208), 40% continental crust and its exogenic
+    /// carbon (2.02e21 mol); `--continental-fraction` and `--set` override them, e.g. the
+    /// test-only start with today's ocean ([`TODAY_LIKE_START`]).
+    #[test]
+    fn the_start_and_its_overrides() {
         let start = |args: &[&str]| {
             let cli = Cli::parse_from([&["world-simulator"], args].concat());
             let (parameters, _) = cli.parameters().unwrap();
@@ -2715,24 +2707,14 @@ mod tests {
         let close =
             |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() < 1e-12 && (b - d).abs() < 1e-12;
         assert!(close(start(&[]), (0.4, 1.5)));
-        // Epoch 0 starts without sediment, later epochs and the present-day start with it.
-        let cover = |args: &[&str]| {
-            let cli = Cli::parse_from([&["world-simulator"], args].concat());
-            cli.parameters()
-                .unwrap()
-                .0
-                .tectonics
-                .initial_sediment
-                .enabled
-        };
-        assert!(!cover(&[]));
-        assert!(cover(&["--epoch", "0.5"]));
-        assert!(cover(&["--present-day-start"]));
-        assert!(cover(&["--epoch", "4"]));
-        assert!(!cover(&["--epoch", "4", "--no-initial-sediment"]));
-        assert!(close(start(&["--epoch", "2"]), (0.4, 1.25)));
-        assert!(close(start(&["--epoch", "4"]), (0.4, 1.0)));
-        assert!(close(start(&["--present-day-start"]), (0.4, 1.0)));
+        let (parameters, _) = Cli::parse_from(["world-simulator"]).parameters().unwrap();
+        assert_eq!(parameters.carbon.start_carbon, presets::START_CARBON);
+        assert!(parameters.carbon.unaltered_start);
+        assert!(close(start(&TODAY_LIKE_START), (0.4, 1.0)));
+        let today_like = today_like_cli(&[]);
+        let (parameters, _) = today_like.parameters().unwrap();
+        assert!(!parameters.carbon.unaltered_start);
+        assert_eq!(parameters.carbon.start_carbon, 0.0);
         assert!(close(start(&["--continental-fraction", "0.3"]), (0.3, 1.5)));
         assert!(close(
             start(&["--set", "ocean_volume=1.335e18"]),

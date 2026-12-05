@@ -518,11 +518,10 @@ struct Viewer {
     /// threshold, and the time step (Myr).
     exaggeration: f64,
     river_threshold: f64,
-    /// Whether the running simulation has no life (`--biosphere abiotic`).
+    /// Whether the running simulation has no life: always, every run is barren (#245); the
+    /// rendering of a living planet stays for a later biosphere.
     abiotic: bool,
     dt: f64,
-    /// The epoch of the running simulation (`--epoch`), for the sun.
-    epoch: f64,
     /// Simulated time (Myr) of the displayed state, for the age of the sun.
     shown_time: f64,
     /// The control of the running simulation.
@@ -703,10 +702,9 @@ impl Viewer {
             request_time: None,
             halted: None,
             exaggeration: initial.cli.exaggeration,
-            abiotic: initial.cli.biosphere == crate::presets::Biosphere::Abiotic,
+            abiotic: true,
             river_threshold: initial.cli.river_threshold,
             dt: initial.cli.dt,
-            epoch: initial.cli.epoch,
             shown_time: 0.0,
             control: None,
             remember_render_mode,
@@ -777,10 +775,8 @@ impl Viewer {
         self.shown_global = None;
         self.duration = launch.cli.run_duration();
         self.exaggeration = launch.cli.exaggeration;
-        self.abiotic = launch.cli.biosphere == crate::presets::Biosphere::Abiotic;
         self.river_threshold = launch.cli.river_threshold;
         self.dt = launch.cli.dt;
-        self.epoch = launch.cli.epoch;
         self.shown_time = 0.0;
         // A new history (the old one is deleted first); the view shows the previous planet,
         // without time controls, until the new simulation sends its first state.
@@ -1630,7 +1626,7 @@ impl Viewer {
             )),
             _ => None,
         };
-        SunView::new(self.epoch, self.shown_time, season)
+        SunView::new(self.shown_time, season)
     }
 }
 
@@ -1804,7 +1800,6 @@ impl eframe::App for Viewer {
         let planet_view = self.shown_global.as_ref().map(|global| global::PlanetView {
             global,
             time: self.shown_time,
-            epoch: self.epoch,
             series: &series,
         });
         let status = SimulationStatus {
