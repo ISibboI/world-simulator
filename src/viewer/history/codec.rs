@@ -52,7 +52,7 @@ impl Code {
 }
 
 /// The channels in the order of the planes: the attributes of [`CellInfo`] in its order.
-const CHANNELS: [Code; 43] = [
+const CHANNELS: [Code; 44] = [
     // Elevation: 1 m, ±32 km.
     Code::Signed(1.0),
     // Crust thickness: 10 m, up to 655 km.
@@ -142,6 +142,8 @@ const CHANNELS: [Code; 43] = [
     Code::Integer16,
     // Sea-floor age: 0.25 Myr, as the lithosphere age.
     Code::Unsigned(0.25),
+    // Melt term of the lithosphere strength (#216; a share, as the other terms).
+    Code::Share,
 ];
 
 /// The channels of the integer attributes: plate, flags, drainage and climate class.
@@ -220,6 +222,7 @@ fn attributes(cell: &CellInfo) -> [f32; CHANNELS.len()] {
         cell.eruptions,
         0.0,
         cell.sea_floor_age,
+        cell.strength_melt,
     ]
 }
 
@@ -442,6 +445,7 @@ impl Planes {
                     eruptions: value(40),
                     activity: u32::from(values[ACTIVITY]),
                     sea_floor_age: value(42),
+                    strength_melt: value(43),
                 }
             })
             .collect()
@@ -466,7 +470,7 @@ pub struct State {
 }
 
 /// Version of the format, the first byte of every frame.
-const VERSION: u8 = 17;
+const VERSION: u8 = 18;
 /// Bytes per plate: its rotation (angular velocity), id and orientation.
 pub const PLATE_BYTES: usize = 32;
 /// Bytes before the compressed part: version, kind, time, cells, plates and the global state
@@ -621,6 +625,7 @@ mod tests {
             },
             strength_thermal: (x * 0.013).fract(),
             strength_continental: 1.0 - (x * 0.007).fract(),
+            strength_melt: 1.0 - (x * 0.003).fract() * 0.7,
             temperature: (x * 0.1).cos() * 30.0,
             temperature_january: f32::NAN,
             temperature_july: -12.34,
@@ -868,7 +873,7 @@ mod tests {
         for (original, decoded) in original.iter().zip(&decoded) {
             assert_close(original, decoded);
         }
-        assert_eq!(BYTES_PER_CELL, 65);
+        assert_eq!(BYTES_PER_CELL, 66);
     }
 
     #[test]

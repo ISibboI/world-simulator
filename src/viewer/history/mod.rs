@@ -497,6 +497,7 @@ mod tests {
                 since_orogeny: f32::NAN,
                 strength_thermal: 1.0,
                 strength_continental: 1.0,
+                strength_melt: 1.0,
                 temperature: 10.0 + step as f32 * 0.1,
                 temperature_january: 0.0,
                 temperature_july: 20.0,
