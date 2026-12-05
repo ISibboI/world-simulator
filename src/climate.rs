@@ -50,6 +50,7 @@
 use crate::math;
 use glam::DVec3;
 
+use crate::rotation::Rotation;
 use crate::sparse::{Hierarchy, Multigrid};
 use crate::sphere::SphereMesh;
 
@@ -65,8 +66,6 @@ const SURFACE_PRESSURE: f64 = 101_325.0;
 
 /// Specific heat capacity of air at constant pressure in J/kg/K.
 const AIR_HEAT_CAPACITY: f64 = 1004.0;
-/// Angular velocity of the planet's rotation in rad/s.
-const EARTH_ROTATION: f64 = 7.292e-5;
 /// Gravitational acceleration in m/s².
 const GRAVITY: f64 = 9.81;
 
@@ -319,6 +318,9 @@ pub struct Climate {
     solved: Vec<SolvedMonth>,
     /// The month to refresh next.
     next_month: usize,
+    /// The rotation of the planet (#208), which sets the wind belts, the width of the Hadley
+    /// circulation and the eddy diffusivity; see [`Self::set_rotation`].
+    rotation: Rotation,
     cycle: WaterCycle,
 }
 
@@ -400,6 +402,7 @@ impl Climate {
             annual_precipitation: Vec::new(),
             solved: Vec::new(),
             next_month: 0,
+            rotation: Rotation::PRESENT,
             position: (0..cell_count as u32).map(|c| mesh.vertex(c)).collect(),
             params,
             latitude,
@@ -412,6 +415,14 @@ impl Climate {
 
     pub fn water_cycle(&self) -> &WaterCycle {
         &self.cycle
+    }
+
+    /// Sets the rotation of the planet for the next updates (today's by default; #208): the
+    /// wind belts and the bands where the Hadley circulation and the polar caps fade out the
+    /// eddies follow [`Rotation::reference_latitude`], and the eddy diffusivity scales with
+    /// [`Rotation::eddy_diffusivity_factor`] (the same eddies carry heat and moisture).
+    pub fn set_rotation(&mut self, rotation: Rotation) {
+        self.rotation = rotation;
     }
 
     /// Solves the water cycle for the given surface elevation (m, sea level 0; land at or above
@@ -711,7 +722,10 @@ impl Climate {
             })
             .collect();
         let wind: Vec<DVec3> = (0..cell_count)
-            .map(|cell| low_level_wind(self.position[cell], local_equator[cell]) + thermal[cell])
+            .map(|cell| {
+                low_level_wind(self.position[cell], local_equator[cell], &self.rotation)
+                    + thermal[cell]
+            })
             .collect();
 
         let mut evaporation = vec![0.0; cell_count];
@@ -755,18 +769,22 @@ impl Climate {
             }
         }
 
+        // The eddies' bands follow the rotation in the latitude of Earth's circulation, and
+        // their strength scales with it (#208).
+        let eddy_diffusivity = params.eddy_diffusivity * self.rotation.eddy_diffusivity_factor();
         let diffusivity = self
             .position
             .iter()
             .zip(&local_equator)
             .map(|(position, &thermal_equator)| {
                 let latitude = math::asin(position.z.clamp(-1.0, 1.0)).to_degrees();
-                let distance =
-                    circulation_latitude(latitude, thermal_equator) / params.hadley_width;
+                let circulation = self
+                    .rotation
+                    .reference_latitude(circulation_latitude(latitude, thermal_equator));
+                let distance = circulation / params.hadley_width;
                 // Weather systems also fade towards the poles, beyond the storm tracks.
-                let polar = (90.0 - circulation_latitude(latitude, thermal_equator).abs())
-                    / params.polar_width;
-                params.eddy_diffusivity
+                let polar = (90.0 - circulation.abs()) / params.polar_width;
+                eddy_diffusivity
                     * (1.0 - math::exp(-distance * distance))
                     * (1.0 - math::exp(-polar * polar))
             })
@@ -874,7 +892,7 @@ impl Climate {
                 // Remove the radial part of the chord directions.
                 let gradient = gradient - position * gradient.dot(position);
                 let force = gradient * GRAVITY * params.thermal_wind_depth / 288.0;
-                let coriolis = 2.0 * EARTH_ROTATION * position.z;
+                let coriolis = 2.0 * self.rotation.angular_velocity() * position.z;
                 // Near the equator, where the balance would give unbounded winds, the convergence
                 // into the ITCZ (which follows the local thermal equator) takes over.
                 let latitude = math::asin(position.z.clamp(-1.0, 1.0)).to_degrees();
@@ -1373,11 +1391,12 @@ pub(crate) fn zonal_mean_wind(latitude: f64) -> (f64, f64) {
 
 /// The zonal-mean eastward surface wind stress (N/m²) at `latitude` (degrees) for a circulation
 /// centred on the equator: `ρ_a C_D |U| u`, with the speed of the mean wind and of the
-/// fluctuations `variability` (m/s) of weather systems.
-pub fn surface_wind_stress(latitude: f64, variability: f64) -> f64 {
+/// fluctuations `variability` (m/s) of weather systems; the wind belts follow the `rotation`
+/// ([`Rotation::reference_latitude`], #208).
+pub fn surface_wind_stress(latitude: f64, variability: f64, rotation: &Rotation) -> f64 {
     const AIR_DENSITY: f64 = 1.2;
     const DRAG_COEFFICIENT: f64 = 1.3e-3;
-    let (eastward, poleward) = zonal_mean_wind(latitude.abs());
+    let (eastward, poleward) = zonal_mean_wind(rotation.reference_latitude(latitude).abs());
     let speed = (eastward * eastward + poleward * poleward + variability * variability).sqrt();
     AIR_DENSITY * DRAG_COEFFICIENT * speed * eastward
 }
@@ -1405,8 +1424,9 @@ fn east_north(position: DVec3, vector: DVec3) -> [f64; 2] {
 }
 
 /// The low-level wind vector (m/s) at `position` on the unit sphere, with the ITCZ at
-/// `thermal_equator` (degrees).
-pub fn low_level_wind(position: DVec3, thermal_equator: f64) -> DVec3 {
+/// `thermal_equator` (degrees); the wind belts follow the `rotation`
+/// ([`Rotation::reference_latitude`], #208).
+pub fn low_level_wind(position: DVec3, thermal_equator: f64, rotation: &Rotation) -> DVec3 {
     let east = DVec3::Z.cross(position);
     let east = if east.length_squared() < 1e-12 {
         DVec3::X
@@ -1416,7 +1436,7 @@ pub fn low_level_wind(position: DVec3, thermal_equator: f64) -> DVec3 {
     let north = position.cross(east);
     let latitude = math::asin(position.z.clamp(-1.0, 1.0)).to_degrees();
     let circulation = circulation_latitude(latitude, thermal_equator);
-    let (eastward, poleward) = zonal_mean_wind(circulation.abs());
+    let (eastward, poleward) = zonal_mean_wind(rotation.reference_latitude(circulation).abs());
     east * eastward + north * poleward * circulation.signum()
 }
 
@@ -1475,6 +1495,30 @@ mod tests {
 
     const RADIUS: f64 = 6.371e6;
 
+    fn low_level_wind_now(position: DVec3, thermal_equator: f64) -> DVec3 {
+        low_level_wind(position, thermal_equator, &Rotation::PRESENT)
+    }
+
+    #[test]
+    fn faster_rotation_narrows_the_trade_winds() {
+        let at = |latitude: f64| {
+            let latitude = latitude.to_radians();
+            DVec3::new(math::cos(latitude), 0.0, math::sin(latitude))
+        };
+        // A 13.2 h day: the Hadley cell ends at ~22°, so 26° already has westerlies (on Earth
+        // still trade winds), and the trade winds at 15° are those of Earth's 20°.
+        let fast = Rotation::from_day_length(13.2);
+        assert!(low_level_wind_now(at(26.0), 0.0).y < 0.0);
+        assert!(low_level_wind(at(26.0), 0.0, &fast).y > 0.0);
+        let early = east_north(at(15.0), low_level_wind(at(15.0), 0.0, &fast));
+        let reference = at(15.0 * 30.0 / fast.hadley_edge());
+        let earth = east_north(reference, low_level_wind_now(reference, 0.0));
+        assert!((early[0] - earth[0]).abs() < 1e-9 && (early[1] - earth[1]).abs() < 1e-9);
+        // The wind stress changes sign at the Hadley edge.
+        assert!(surface_wind_stress(fast.hadley_edge() - 1.0, 4.5, &fast) < 0.0);
+        assert!(surface_wind_stress(fast.hadley_edge() + 1.0, 4.5, &fast) > 0.0);
+    }
+
     #[test]
     fn winds_follow_three_cell_circulation() {
         let at = |latitude: f64| {
@@ -1482,15 +1526,15 @@ mod tests {
             DVec3::new(math::cos(latitude), 0.0, math::sin(latitude))
         };
         // At longitude 0, east is +y.
-        assert!(low_level_wind(at(15.0), 0.0).y < 0.0);
-        assert!(low_level_wind(at(45.0), 0.0).y > 0.0);
-        assert!(low_level_wind(at(-45.0), 0.0).y > 0.0);
-        assert!(low_level_wind(at(75.0), 0.0).y < 0.0);
+        assert!(low_level_wind_now(at(15.0), 0.0).y < 0.0);
+        assert!(low_level_wind_now(at(45.0), 0.0).y > 0.0);
+        assert!(low_level_wind_now(at(-45.0), 0.0).y > 0.0);
+        assert!(low_level_wind_now(at(75.0), 0.0).y < 0.0);
         // Trade winds blow towards the ITCZ in both hemispheres.
-        assert!(low_level_wind(at(15.0), 0.0).z < 0.0);
-        assert!(low_level_wind(at(-15.0), 0.0).z > 0.0);
+        assert!(low_level_wind_now(at(15.0), 0.0).z < 0.0);
+        assert!(low_level_wind_now(at(-15.0), 0.0).z > 0.0);
         // With the ITCZ at 10°N, the air at 5°N flows north towards it.
-        assert!(low_level_wind(at(5.0), 10.0).z > 0.0);
+        assert!(low_level_wind_now(at(5.0), 10.0).z > 0.0);
     }
 
     #[test]
@@ -1502,7 +1546,8 @@ mod tests {
                 math::cos(lat) * math::sin(lon),
                 math::sin(lat),
             );
-            let [east, north] = east_north(position, low_level_wind(position, 0.0));
+            let [east, north] =
+                east_north(position, low_level_wind(position, 0.0, &Rotation::PRESENT));
             let (eastward, poleward) = zonal_mean_wind(latitude.abs());
             assert!((east - eastward).abs() < 1e-9, "{east} {eastward}");
             assert!((north - poleward * latitude.signum()).abs() < 1e-9);

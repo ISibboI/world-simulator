@@ -22,6 +22,7 @@ mod presets;
 mod query;
 mod reduced;
 mod render;
+mod rotation;
 mod sea;
 mod sparse;
 mod sphere;
@@ -1471,9 +1472,15 @@ fn snapshot(
         statistics.matching.distinct_seconds,
     );
     info!(
-        "    gaps filled: {} new sea floor, {} stretched, {} revealed, {} filled holes, {} shared ({} inside \
-         plates), {} holes, {} freed",
+        "    gaps filled: {} new sea floor (so far: mean thickness {:.2} km, {:.2}% thinner than 5 km, \
+         {:.3}% thinner than 2 km), {} stretched, {} revealed, {} filled holes, {} shared ({} \
+         inside plates), {} holes, {} freed",
         statistics.gaps.new_crust_cells,
+        statistics.gaps.new_sea_floor_thickness / statistics.gaps.new_sea_floor_area.max(1.0) / 1e3,
+        100.0 * statistics.gaps.new_sea_floor_below_5km
+            / statistics.gaps.new_sea_floor_area.max(1.0),
+        100.0 * statistics.gaps.new_sea_floor_below_2km
+            / statistics.gaps.new_sea_floor_area.max(1.0),
         statistics.gaps.stretched_cells,
         statistics.gaps.revealed_cells,
         statistics.gaps.enclosed_fills,
@@ -1620,7 +1627,7 @@ fn snapshot(
         "    temperature global {:5.1} °C, equator {:5.1} °C, poles {:6.1} °C | \
          land seasonal range {:4.1} K | permanently frozen {:4.1}% | planetary albedo {:.4} | heat \
          transport {:+.1}/{:+.1} PW (ocean at 20°N {:+.1}, 20°S {:+.1}) | gyres {:.0} Sv | solar \
-         constant {:.1} W/m²",
+         constant {:.1} W/m² | day {:.2} h",
         planet_statistics.global_temperature,
         planet_statistics.equatorial_temperature,
         planet_statistics.polar_temperature,
@@ -1633,6 +1640,7 @@ fn snapshot(
         planet_statistics.heat_transport[3],
         planet_statistics.gyre_transport,
         planet_statistics.solar_constant,
+        planet_statistics.day_length,
     );
     let snow = &planet_statistics.snow;
     info!(

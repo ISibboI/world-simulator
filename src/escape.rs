@@ -378,10 +378,14 @@ pub struct StepInput<'a> {
     /// Volume of the ocean in m³.
     pub ocean_volume: f64,
     /// Mantle CO₂ of arc and plume volcanoes (mol C/yr) and new oceanic crust (kg/yr), from the
-    /// carbon cycle.
+    /// carbon cycle. The new crust is the new sea floor's area times the areal mass of crust of
+    /// normal thickness ([`crate::carbon::NEW_CRUST_AREAL_MASS`]), so that the seafloor
+    /// oxidation and the serpentinization, given per kg of that crust, act per m² of new sea
+    /// floor whatever its thickness (#141).
     pub volcanic_degassing: f64,
     pub new_crust: f64,
-    /// The new oceanic crust so far by spreading rate (kg; for the reduced gases).
+    /// The new sea floor so far by spreading rate (m²; for the reduced gases, which use only
+    /// the shares of the bins).
     pub new_crust_by_rate: [f64; SPREADING_RATE_BINS],
     /// The land cells with their erosion in the step.
     pub land: &'a [LandCell],

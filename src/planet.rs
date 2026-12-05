@@ -22,8 +22,9 @@ use crate::temperature::{TemperatureFields, TemperatureModel, TemperatureParams}
 /// The one warning of a step (#240) when samples of sea floor thinner than the alteration
 /// depth took part in the step's alteration (their capacity is set by their thickness, not by
 /// `depth`): how many, their area, the carbon spilled and the carbon left in the reservoir.
-/// Nothing when there were none. New oceanic crust (7 km) is always thicker than the
-/// alteration (≤ 2 km by default); this guards the assumption.
+/// Nothing when there were none. New oceanic crust is always thicker than the alteration (≤ 2 km
+/// by default): at least ~2.8 km, at the slowest default spreading (#141); only crust thinned later can
+/// be thinner, and this reports it.
 fn warn_thin_alteration(time: f64, depth: f64, alteration: &crate::tectonics::Alteration) {
     if alteration.thin_samples == 0 {
         return;
@@ -522,6 +523,8 @@ pub struct PlanetStatistics {
     pub gyre_transport: f64,
     /// Solar constant of the climate in W/m² (the sun brightens during the run).
     pub solar_constant: f64,
+    /// Day length of the climate in hours (tidal braking, #208).
+    pub day_length: f64,
     /// The carbon cycle after the last step (#154): CO₂, forcing, sources and sinks.
     pub carbon: CarbonState,
     /// The escape after the last step (#210); `None` when it is off.
@@ -1863,7 +1866,8 @@ impl Planet {
             planet_radius: self.planet_radius,
             ocean_volume: self.tectonics.ocean_volume(),
             volcanic_degassing: self.carbon.state().arc_plume_mantle_degassing,
-            new_crust: self.carbon.state().new_crust,
+            // Per m² of new sea floor, as kg of crust of normal thickness (#141).
+            new_crust: self.carbon.state().new_sea_floor * crate::carbon::NEW_CRUST_AREAL_MASS,
             new_crust_by_rate: self.tectonics.new_crust_by_rate(),
             land,
         });
@@ -1905,6 +1909,8 @@ impl Planet {
     /// Solves the water cycle on the climate's `elevation`, with the evaporation of the lakes of
     /// the last erosion step as a moisture source (#126).
     fn update_water_cycle(&mut self, elevation: &[f64]) {
+        // The water cycle sees the rotation of the temperature model's update (#208).
+        self.climate.set_rotation(self.temperature.rotation());
         let fields = self.temperature.fields();
         self.climate.update(
             elevation,
@@ -2154,6 +2160,7 @@ impl Planet {
             land_seasonal_range: mean(&mut land.iter().copied(), &|c| fields.seasonal_range(c)),
             gyre_transport: fields.gyre_transport,
             solar_constant: fields.solar_constant,
+            day_length: fields.day_length,
             carbon: *self.carbon.state(),
             // Once it has taken a step.
             escape: (self.escape.params().enabled && self.escape.state().xuv > 0.0)

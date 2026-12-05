@@ -18,7 +18,7 @@ use super::{CellInfo, PlateInfo};
 use crate::planet::Planet;
 
 /// The `f32` values of [`GlobalStatus::to_bytes`].
-const FLOATS: usize = 21;
+const FLOATS: usize = 22;
 
 /// The global state of a state of the planet (see the module documentation). Means over cells
 /// are area-weighted, since the cells of the mesh have nearly equal areas.
@@ -74,6 +74,8 @@ pub struct GlobalStatus {
     pub magma_supply: f32,
     /// Its erupted share (km³/yr).
     pub eruptions: f32,
+    /// The day length of the climate (hours), which tidal braking lengthens (#208).
+    pub day_length: f32,
 }
 
 impl GlobalStatus {
@@ -130,6 +132,7 @@ impl GlobalStatus {
         Self {
             carbon_cycle: planet.carbon_cycle_enabled(),
             solar_constant: planet.temperature().solar_constant as f32,
+            day_length: planet.temperature().day_length as f32,
             temperature: (sums.temperature / count) as f32,
             equator_temperature: sums.equator.mean(),
             polar_temperature: sums.poles.mean(),
@@ -213,6 +216,7 @@ impl GlobalStatus {
             seismic_moment: float(18),
             magma_supply: float(19),
             eruptions: float(20),
+            day_length: float(21),
             plates: count(0),
             large_plates: count(1),
         })
@@ -242,6 +246,7 @@ impl GlobalStatus {
             self.seismic_moment,
             self.magma_supply,
             self.eruptions,
+            self.day_length,
         ]
     }
 }
@@ -463,8 +468,10 @@ fn planet_rows(ui: &mut egui::Ui, view: &PlanetView, narrow: bool) {
             row(
                 ui,
                 "Day",
-                "24 h (fixed)".to_owned(),
-                "The rotation of the planet does not change yet (tidal braking: #208).",
+                value(global.day_length, |d| format!("{d:.1} h")),
+                "The length of the day: tides raised by the moon brake the planet's spin, from \
+                 ~13 h at the start (4.0 Ga) to 24 h today. Faster rotation narrows the Hadley \
+                 cells and the wind belts and weakens the poleward heat transport (#208).",
             );
             ui.end_row();
 
@@ -820,6 +827,7 @@ pub(super) fn example() -> GlobalStatus {
         seismic_moment: 8.5e21,
         magma_supply: 21.3,
         eruptions: 3.6,
+        day_length: 14.1,
     }
 }
 
