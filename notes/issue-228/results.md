@@ -93,3 +93,20 @@ Runtime: these runs went to GitHub runners and partly to tktie (v3: 4 seeds each
 - **Slab eclogitisation** (#141: thick basaltic crust resists subduction). It touches the subduction-resistance rule and slab pull, so it belongs in #208 phase 3, not here.
 - **The #221 plume cap** (40 km of mafic crust) stays. The new rule would also remove plume crust beyond the transition, so phase 3 may replace the cap.
 - **Grid.** Columns are ~110 km cell means, while real drips are 10–50 km wide; the model removes a cell's mean eclogite at the drip rate. Trimming columns to the transition depth piles up a few cells at 38–40 km of mafic crust.
+
+## Check against the new main (with #254 ridge crust and #255 day length)
+
+After merging main (220da09), I ran 8 seeds × 1000 Myr for the new main (`runs/main2`) and for the merged branch (`runs/v4`):
+
+| | new main | branch |
+|---|---|---|
+| cells with > 40 km mafic crust (dumps ≥ 100 Myr) | 0.056% | **0.009%** |
+| thickest mafic column (mean per dump) | 50 km (up to 74) | 38 km (max 52) |
+| eclogite foundering | – | 1.44 Gt/yr |
+| collision stacking | 42 Gt/yr [6..129] | 24 [7..73] |
+| continental crust > 50 km (pooled, ≥ 500 Myr) | 2.24% | 0.91% |
+| land p50/p90/p99 (pooled) | 288/2387/4845 m | 224/1648/3629 m |
+| highest land | 3.5 km [2.5..5.5] | 3.0 km [2.2..4.5] |
+| land, sea level, T, pCO₂, plates | 23.0%, +839 m, 20.9 °C, 0.77 bar, 18.9 | 22.0%, +861 m, 21.5 °C, 0.78 bar, 19.1 |
+
+The new main thickens continents more than the old one did: continental crust > 50 km is 2.2% against 1.1% before, and land p90 is 2.4 km against 1.5 km. Most of this comes from one seed (seed 6: 10.9% of the cells are continental crust > 50 km, land p90 4.6 km). The branch brings these figures back to about the old main's level (0.9%, 1.6 km). The cause is not isolated here. A plausible one is #254's thicker crust from fast ridges: it adds mafic mass to what is stacked in collisions, and that mass founders once it is deeper than the transition. Seed-to-seed variation is large (chaotic divergence), so the per-seed comparison is only indicative. The crust ledger residual stays below the print threshold.
