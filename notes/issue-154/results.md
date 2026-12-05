@@ -229,3 +229,9 @@ presets ([phi-barren.md](phi-barren.md), [phi-modern.md](phi-modern.md)). Commit
 - **No blow-up.** Sources and sinks agree to the log's rounding in every step after the jump. The
   exogenic carbon changes by the integral of sources minus sinks to ~1.5 × 10⁻⁵ of the gross
   throughput (log rounding). The clamp only changes a constant of the laws.
+
+---
+
+**Superseded in part by #232** (2026-12): φ is 1 by default and no longer calibrated, the ramp-up
+phase and the CO₂ hold are gone, the carbon cycle acts from t = 0, and the volcanic aerosol
+reference is Earth's degassing. See [notes/issue-232/](../issue-232/).

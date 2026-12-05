@@ -10,11 +10,12 @@ use tracing::{debug, debug_span, info};
 use crate::carbon::{CarbonCycle, CarbonParams, CarbonState, LandCell, StepInput};
 use crate::climate::{Climate, ClimateParams, WaterCycle};
 use crate::erosion::{
-    CrustClass, ErosionParams, Hydrology, Surface, SurfaceWater, WaveErosion, erode,
+    CrustClass, ErosionParams, Hydrology, RegolithStats, Surface, SurfaceWater, WaveErosion, erode,
 };
 use crate::escape::{Escape, EscapeParams, EscapeState};
 use crate::tectonics::{
-    CohortMasses, CoverBudget, CoverMasses, Crust, Simulation, Statistics, TectonicStep,
+    CarbonateExchange, CohortMasses, CoverBudget, CoverMasses, Crust, Simulation, Statistics,
+    TectonicStep,
 };
 use crate::temperature::{TemperatureFields, TemperatureModel, TemperatureParams};
 
@@ -31,6 +32,9 @@ pub struct Planet {
     escape: Escape,
     /// Cells within [`EscapeParams::tropics_latitude`], whose ocean sets the cold trap.
     tropical_cells: Vec<bool>,
+    /// The CO₂'s share of the start's greenhouse forcing (W/m²): all gases' less the reduced
+    /// gases' (#202). Without the carbon cycle the CO₂ keeps it.
+    fixed_co2_forcing: f64,
     /// `None` disables erosion.
     erosion: Option<ErosionParams>,
     planet_radius: f64,
@@ -65,11 +69,21 @@ pub struct Planet {
     /// time, the cohort's initial mass (Gt) and the budgets at the start.
     cover_cohort_time: f64,
     cover_cohort: Option<(f64, f64, CoverBudget, CoverExport)>,
+    /// Whether the sea floor of the start was given the carbon of its alteration (#234), and
+    /// the carbon (mol) the seafloor sink put into the crust so far.
+    altered_initialized: bool,
+    altered_placed: f64,
     /// Changes of the area of closed depressions below sea level between steps, summed (cells).
     inland_change: f64,
     /// Cells that the last erosion step saw as ocean on the sample surface but not on the
     /// per-cell surface, or the other way round (#112 b; zero without it).
     ocean_mismatch: usize,
+    /// The regolith of the last step (#197): per cell, the regolith at the bottom of the
+    /// sediment (rock-equivalent m), the fraction of the step the rock was bare, the production
+    /// scale `P₀` and the bedrock lowering (m/yr), and the step's statistics.
+    regolith: RegolithFields,
+    /// The carbonate precipitated (#200).
+    carbonate: CarbonateFields,
 }
 
 /// A step of the planet in progress (see [`Planet::begin_step`]): which part comes next, and what
@@ -251,7 +265,149 @@ pub struct CoverTurnover {
     pub deposited: f64,
 }
 
+/// The snow on land (not lakes) in the last update of the temperature model (#207).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SnowStatistics {
+    /// Mean snow cover of the land of the northern and the southern hemisphere in January,
+    /// April, July and October.
+    pub cover_north: [f64; 4],
+    pub cover_south: [f64; 4],
+    /// Share of land with perennial snow cover above 0.5.
+    pub perennial: f64,
+    /// Global mean sunlight reflected by the snow (W/m²).
+    pub radiative_effect: f64,
+    /// Snow stored at the end of the update in km³ of water, and in metres of sea level.
+    pub storage: f64,
+    pub storage_sea_level: f64,
+    /// Snowfall, melt and overflow (glacier flow) in km³ of water per year.
+    pub snowfall: f64,
+    pub melt: f64,
+    pub overflow: f64,
+    /// Share of land whose warmest month is below 0 °C, and the share of that land with ice
+    /// cover below 0.5 (#107).
+    pub frozen_summer_land: f64,
+    pub frozen_summer_without_ice: f64,
+    /// Share of land under an ice sheet (> 0.5) by the annual-mean criterion without perennial
+    /// snow (< 0.5), and with perennial snow (> 0.5) but no ice sheet (< 0.5).
+    pub ice_sheet_only: f64,
+    pub perennial_only: f64,
+}
+
 /// Statistics of the planet, extending the tectonic statistics.
+/// The regolith of the last erosion step, per cell (#197).
+#[derive(Clone, Debug, Default)]
+pub struct RegolithFields {
+    /// Regolith at the bottom of the sediment (rock-equivalent m).
+    pub thickness: Vec<f64>,
+    /// Fraction of the step the rock was bare.
+    pub bare: Vec<f64>,
+    /// Production on bare rock `P₀` (m/yr of bedrock).
+    pub production: Vec<f64>,
+    /// Bedrock lowered by erosion and weathering (m/yr).
+    pub bedrock_erosion: Vec<f64>,
+    pub stats: RegolithStats,
+}
+
+/// Carbonate precipitated so far (#200), in kg (cumulative, for rates between snapshots).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CarbonateStats {
+    /// Precipitated from the carbon cycle's burial (land weathering) and from dissolved
+    /// carbonate the surface processes removed (recycled).
+    pub new: f64,
+    pub recycled: f64,
+    /// Dissolved load taken back from the clastic sediment (cation oxide and recycled
+    /// carbonate), and what it could not supply (mass created; expected 0).
+    pub clastic_removed: f64,
+    pub unmatched: f64,
+    /// Carbonate that found no room up to the platform top and was put above it.
+    pub overflow: f64,
+    /// Precipitated by the depth of the sea floor (< 20, 20–200, 200–1000, 1000–3000,
+    /// ≥ 3000 m), by latitude (|φ| < 20°, 20–40°, 40–60°, ≥ 60°), and on crust of continental
+    /// origin (shelves and platforms).
+    pub by_depth: [f64; 5],
+    pub by_latitude: [f64; 4],
+    pub on_continental: f64,
+    /// Precipitation weighted with the saturation Ω of its sample (Σ mass · Ω).
+    pub omega_mass: f64,
+}
+
+/// Carbon reservoirs (mol) and cumulative flows since the start (#200): the exogenic carbon,
+/// the carbonate in the sediment (all samples), the altered sea floor, the buffers of the
+/// carbonate sources, and carbonate locked in crystalline crust (wedges, marble); what went
+/// into the mantle (unreturned subducted carbonate and altered crust, and carbonate lost with
+/// removed crust) and came out of it (ridges, mantle wedge, plumes). The residual of
+/// `reservoirs + to_mantle − mantle_degassing − initial − reduced_gases` is the closure error
+/// (~0).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CarbonPartition {
+    pub exogenic: f64,
+    pub sediment: f64,
+    pub altered_crust: f64,
+    pub buffers: f64,
+    pub crust: f64,
+    pub to_mantle: f64,
+    pub lost: f64,
+    pub mantle_degassing: f64,
+    pub initial: f64,
+    /// Exogenic carbon from the reduced gases (#202, see [`crate::carbon::CarbonBudget`]).
+    pub reduced_gases: f64,
+    pub residual: f64,
+    /// Mass (kg) of CO₂ that decarbonation took out of the rock.
+    pub decarbonated_co2: f64,
+}
+
+/// The carbon of the altered crust carried by the samples (#234, mol; see
+/// [`Planet::altered_partition`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AlteredPartition {
+    pub inventory: Option<f64>,
+    pub initial: f64,
+    pub lost: f64,
+    pub eroded_to_mantle: f64,
+}
+
+/// The marble carried by the samples (#233, mol; see [`Planet::marble_partition`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MarblePartition {
+    pub inventory: Option<f64>,
+    pub lost: f64,
+    pub decarbonated: f64,
+    pub initial: f64,
+}
+
+/// The carbonate of the last step and so far (#200).
+pub struct CarbonateFields {
+    /// Carbonate precipitated per cell in the last step (rock-equivalent m/Myr).
+    pub deposit: Vec<f64>,
+    /// Saturation level `S` of the last step, and the highest Ω of a sample that took carbonate.
+    pub level: f64,
+    pub max_omega: f64,
+    pub stats: CarbonateStats,
+}
+
+impl CarbonateFields {
+    fn new(cell_count: usize) -> Self {
+        Self {
+            deposit: vec![0.0; cell_count],
+            level: f64::NAN,
+            max_omega: f64::NAN,
+            stats: CarbonateStats::default(),
+        }
+    }
+}
+
+impl RegolithFields {
+    fn new(cell_count: usize) -> Self {
+        Self {
+            thickness: vec![0.0; cell_count],
+            bare: vec![0.0; cell_count],
+            production: vec![0.0; cell_count],
+            bedrock_erosion: vec![0.0; cell_count],
+            stats: RegolithStats::default(),
+        }
+    }
+}
+
 pub struct PlanetStatistics {
     pub tectonics: Statistics,
     /// Mean precipitation over land in m/yr.
@@ -310,8 +466,14 @@ pub struct PlanetStatistics {
     pub carbon: CarbonState,
     /// The escape after the last step (#210); `None` when it is off.
     pub escape: Option<EscapeState>,
-    /// Fraction of the surface covered by permanent ice (sea ice, ice sheets).
+    /// Fraction of the surface covered by permanent ice (sea ice, ice sheets, perennial snow).
     pub frozen_fraction: f64,
+    /// The seasonal snow on land (#207).
+    pub snow: SnowStatistics,
+    /// Global planetary (Bond) albedo of the last climate update.
+    pub planetary_albedo: f64,
+    /// The cloud nuclei of the last climate update (#204).
+    pub aerosol: crate::aerosol::AerosolDiagnostics,
     /// Where the sediment sits and how much of the sea level it makes up.
     pub sediment_reservoirs: SedimentReservoirs,
     /// Sediment moved by waves so far, in Gt.
@@ -415,7 +577,7 @@ impl LakeClimateContrast {
 
 impl Planet {
     pub fn new(
-        tectonics: Simulation,
+        mut tectonics: Simulation,
         climate: ClimateParams,
         temperature: TemperatureParams,
         carbon: CarbonParams,
@@ -423,6 +585,8 @@ impl Planet {
         erosion: Option<ErosionParams>,
         planet_radius: f64,
     ) -> Self {
+        // Marble (#233) needs the carbonate sediment it forms from.
+        tectonics.set_marble(carbon.marble && carbon.carbonate_sediment);
         let climate = Climate::new(tectonics.mesh(), planet_radius, climate);
         let deep_water_latitude = carbon.deep_water_latitude.to_radians();
         let deep_water_cells = (0..tectonics.mesh().len() as u32)
@@ -437,10 +601,19 @@ impl Planet {
                 math::asin(tectonics.mesh().vertex(cell).z.clamp(-1.0, 1.0)).abs() <= tropics
             })
             .collect();
-        let escape = Escape::new(escape, tectonics.water_volume());
+        let mut escape = Escape::new(escape, tectonics.water_volume());
+        escape.start(tectonics.new_crust_by_rate());
+        // The start's forcing is that of all gases: the CO₂ makes up what the reduced gases
+        // (#202) do not give.
+        let start_forcing = temperature.greenhouse_forcing;
+        let start_gas_forcing = escape.gases().map_or(0.0, |gases| gases.initial_forcing());
         let mut carbon = CarbonCycle::new(
             carbon,
-            temperature.greenhouse_forcing,
+            if escape.gases().is_some() {
+                start_forcing - start_gas_forcing
+            } else {
+                start_forcing
+            },
             crate::carbon::ocean_mass(tectonics.ocean_volume()),
             4.0 * std::f64::consts::PI * planet_radius * planet_radius,
         );
@@ -455,7 +628,7 @@ impl Planet {
         );
         let open = open_sills(&erosion);
         let view = climate_elevations(tectonics.mesh(), &elevation, &seeds, open, None);
-        temperature.update(&view, None, None, tectonics.time());
+        temperature.update(&view, None, &[], None, tectonics.time());
         let cell_count = tectonics.mesh().len();
         let water = SurfaceWater::ocean_only(crate::sea::ocean_from(
             tectonics.mesh(),
@@ -471,6 +644,7 @@ impl Planet {
             deep_water_cells,
             escape,
             tropical_cells,
+            fixed_co2_forcing: start_forcing - start_gas_forcing,
             erosion,
             planet_radius,
             precipitation: vec![0.0; cell_count],
@@ -487,8 +661,12 @@ impl Planet {
             cover_export: CoverExport::default(),
             cover_cohort_time: f64::INFINITY,
             cover_cohort: None,
+            altered_initialized: false,
+            altered_placed: 0.0,
             inland_change: 0.0,
             ocean_mismatch: 0,
+            regolith: RegolithFields::new(cell_count),
+            carbonate: CarbonateFields::new(cell_count),
         };
         planet.update_water_cycle(&view);
         planet
@@ -500,12 +678,166 @@ impl Planet {
         self.cover_cohort_time = time;
     }
 
+    /// Whether the carbon cycle has taken a step (its state has fluxes).
+    pub fn carbon_has_stepped(&self) -> bool {
+        self.carbon.years() > 0.0
+    }
+
+    /// The parameters of the carbon cycle.
+    pub fn carbon_params(&self) -> &CarbonParams {
+        self.carbon.params()
+    }
+
+    /// The carbon cycle after the last step: CO₂ and its forcing (#154).
+    pub fn carbon_state(&self) -> &CarbonState {
+        self.carbon.state()
+    }
+
+    /// Whether the carbon cycle runs (else the CO₂ of the start stays).
+    pub fn carbon_cycle_enabled(&self) -> bool {
+        self.carbon.params().enabled
+    }
+
+    /// The escape after the last step (#210); `None` when it is off.
+    pub fn escape_state(&self) -> Option<&crate::escape::EscapeState> {
+        self.escape.params().enabled.then(|| self.escape.state())
+    }
+
+    /// The radius of the planet in m.
+    pub fn radius(&self) -> f64 {
+        self.planet_radius
+    }
+
     pub fn tectonics(&self) -> &Simulation {
         &self.tectonics
     }
 
     pub fn temperature(&self) -> &TemperatureFields {
         self.temperature.fields()
+    }
+
+    /// The regolith of the last erosion step (#197).
+    pub fn regolith(&self) -> &RegolithFields {
+        &self.regolith
+    }
+
+    /// The carbonate precipitated in the last step and so far (#200).
+    pub fn carbonate(&self) -> &CarbonateFields {
+        &self.carbonate
+    }
+
+    /// The carbon cycle's reservoirs and cumulative flows (#200, #234).
+    pub fn carbon_budget(&self) -> &crate::carbon::CarbonBudget {
+        self.carbon.budget()
+    }
+
+    /// The carbon the seafloor sink put into the crust samples so far (mol, #234).
+    pub fn altered_placed(&self) -> f64 {
+        self.altered_placed
+    }
+
+    /// The carbon reservoirs and their closure (#200, see `notes/issue-200/plan.md` §4).
+    pub fn carbon_partition(&self) -> CarbonPartition {
+        use crate::carbonate::{CARBONATE_MOLAR_MASS as M, CO2_MOLAR_MASS};
+        let state = self.carbon.state();
+        let budget = *self.carbon.budget();
+        let inventory = self.tectonics.carbonate_inventory();
+        let (flows, [subducted, accreted, stacked, collided]) = self.tectonics.carbonate_flows();
+        // In the crust: accreted, and metamorphosed or stacked without decarbonating; with the
+        // marble tracer (#233) what the samples hold, and the marble that left them by no
+        // counted process (the thickness cap, merges, removed plates) went into the mantle.
+        let marble = self.marble_partition();
+        let crust = marble.inventory.unwrap_or(
+            (accreted + stacked - collided - flows.metamorphosed - flows.decarbonated) / M,
+        );
+        // Carbonate that left the sediment by no counted process (lost with removed crust).
+        let counted = flows.initial + flows.deposited + flows.surface + flows.metamorphosed
+            - subducted
+            - accreted
+            - stacked;
+        let lost = (counted - inventory) / M;
+        // The altered crust (#234): carried by the samples, or #196's booked reservoir. Carbon
+        // that left the samples by no counted process (merges, removed plates, the thickness
+        // cap) went into the mantle; eroded carbon became sediment carbonate (without the
+        // carbonate sediment, it is booked to the mantle as well).
+        let altered = self.altered_partition();
+        let partition = CarbonPartition {
+            exogenic: state.carbon,
+            sediment: inventory / M,
+            altered_crust: altered.inventory.unwrap_or(budget.altered_crust),
+            buffers: budget.buffers.iter().sum(),
+            crust,
+            to_mantle: budget.carbonate_to_mantle
+                + budget.altered_crust_to_mantle
+                + budget.altered_to_mantle
+                + budget.before_start
+                + lost
+                + altered.lost
+                + altered.eroded_to_mantle
+                + marble.lost,
+            lost: lost + altered.lost + marble.lost,
+            mantle_degassing: budget.mantle_degassing,
+            initial: budget.initial + flows.initial / M + altered.initial + marble.initial,
+            reduced_gases: budget.reduced_gases,
+            residual: 0.0,
+            decarbonated_co2: (flows.decarbonated + collided) * CO2_MOLAR_MASS / M
+                + marble.decarbonated * CO2_MOLAR_MASS,
+        };
+        CarbonPartition {
+            residual: partition.exogenic
+                + partition.sediment
+                + partition.altered_crust
+                + partition.buffers
+                + partition.crust
+                + partition.to_mantle
+                - partition.mantle_degassing
+                - partition.initial
+                - partition.reduced_gases,
+            ..partition
+        }
+    }
+
+    /// The marble carried by the samples (#233), in mol: the inventory (`None` without the
+    /// tracer), what left the samples by no counted process (into the mantle), and the part
+    /// decarbonated in collisions.
+    pub fn marble_partition(&self) -> MarblePartition {
+        if !self.tectonics.params().marble {
+            return MarblePartition::default();
+        }
+        let inventory = self.tectonics.marble_inventory();
+        let flows = self.tectonics.marble_flows();
+        MarblePartition {
+            inventory: Some(inventory),
+            lost: flows.initial + flows.formed()
+                - flows.subducted
+                - flows.decarbonated
+                - flows.eroded
+                - inventory,
+            decarbonated: flows.decarbonated,
+            initial: flows.initial,
+        }
+    }
+
+    /// The carbon of the altered crust carried by the samples (#234), in mol: the inventory
+    /// (`None` without the tracking), the initial carbon, what left the samples by no counted
+    /// process, and eroded carbon booked to the mantle (without carbonate sediment).
+    pub fn altered_partition(&self) -> AlteredPartition {
+        if !self.carbon.params().altered_crust_samples {
+            return AlteredPartition::default();
+        }
+        let inventory = self.tectonics.altered_carbon_inventory();
+        let (flows, subducted, _) = self.tectonics.altered_carbon_flows();
+        let eroded_to_mantle = if self.carbon.params().carbonate_sediment {
+            0.0
+        } else {
+            flows.eroded
+        };
+        AlteredPartition {
+            inventory: Some(inventory),
+            initial: flows.initial,
+            lost: flows.initial + flows.deposited - subducted - flows.eroded - inventory,
+            eroded_to_mantle,
+        }
     }
 
     pub fn precipitation(&self) -> &[f64] {
@@ -645,6 +977,8 @@ impl Planet {
             }
         };
         let simulation = &self.tectonics;
+        let carbonate = self.carbon.params().carbonate_sediment;
+        let altered = self.carbon.params().altered_crust_samples;
         add(simulation.time().to_bits());
         let elevation = simulation.surface_elevations();
         let temperature = &self.temperature().annual_mean;
@@ -667,6 +1001,19 @@ impl Planet {
                 add(if value.is_nan() { f64::NAN } else { value }.to_bits());
             }
             add(u64::from(owner.plate) << 32 | u64::from(owner.local));
+            // The carbonate (#200) only when it is on, so that off the hash stays that of the
+            // model without it.
+            if carbonate {
+                add(crust.cohort.carbonate.to_bits());
+            }
+            // Likewise the altered crust's carbon (#234).
+            if altered {
+                add(crust.carbon.altered.to_bits());
+            }
+            // And the marble (#233).
+            if simulation.params().marble {
+                add(crust.carbon.marble.to_bits());
+            }
         }
         hash
     }
@@ -718,7 +1065,7 @@ impl Planet {
             }
             StepPart::Temperature => {
                 let elevation = self.tectonics.surface_elevations();
-                // Ice sheets depend on last step's snowfall.
+                // Ice sheets and snow depend on last step's snowfall.
                 // The seas of this topography, for the climate and the erosion.
                 let seeds = crate::sea::ocean_seeds(
                     self.tectonics.mesh(),
@@ -735,10 +1082,13 @@ impl Planet {
                     .then_some(&self.water);
                 let view =
                     climate_elevations(self.tectonics.mesh(), &elevation, &seeds, open, lakes);
+                let open_lakes = lakes.is_some();
+                self.update_aerosol_sources(&view, step.dt);
                 self.temperature.update(
                     &view,
                     Some(&self.precipitation),
-                    lakes.map(|water| &water.lake_depth[..]),
+                    &self.climate.water_cycle().monthly_precipitation,
+                    open_lakes.then_some(&self.water.lake_depth[..]),
                     self.tectonics.time(),
                 );
                 (
@@ -806,8 +1156,13 @@ impl Planet {
         view: &[f64],
     ) -> Duration {
         let open = open_sills(&self.erosion);
-        // Bedrock and sediment eroded per cell in the step (m/yr), for the weathering.
-        let mut eroded = vec![(0.0, 0.0); elevation.len()];
+        // Bedrock and sediment eroded per cell in the step (m/yr), and the fraction of the step
+        // its rock was bare, for the weathering.
+        let mut eroded = vec![(0.0, 0.0, 0.0, 0.0); elevation.len()];
+        // Sediment deposited per cell (rock-equivalent m) and the carbonate the surface
+        // processes removed (kg), for the carbonate (#200).
+        let mut deposits = Vec::new();
+        let mut recycled = 0.0;
         if let Some(params) = &self.erosion {
             let dt_years = dt * 1e6;
             let (plate, class) = self.plates_and_classes();
@@ -847,16 +1202,38 @@ impl Planet {
                     } else {
                         Vec::new()
                     },
+                    temperature: &self.temperature.fields().annual_mean,
+                    ice: &self.temperature.fields().ice,
+                    mafic: &(0..elevation.len() as u32)
+                        .map(|cell| 1.0 - self.tectonics.surface_crust(cell).felsic)
+                        .collect::<Vec<_>>(),
+                    regolith: &self.regolith.thickness,
                 },
                 params,
                 dt_years,
             );
             for (cell, eroded) in eroded.iter_mut().enumerate() {
+                // The regolith was counted as fresh rock when it was made (the bedrock lowering),
+                // so its removal is not counted again as eroded sediment.
+                let regolith_removed = result.regolith_start[cell] - result.regolith[cell];
                 *eroded = (
                     (-result.bedrock_delta[cell]).max(0.0) / dt_years,
-                    (-result.sediment_delta[cell]).max(0.0) / dt_years,
+                    (-result.sediment_delta[cell] - regolith_removed).max(0.0) / dt_years,
+                    result.bare[cell],
+                    self.tectonics.surface_crust(cell as u32).cohort.carbonate,
                 );
             }
+            self.regolith = RegolithFields {
+                bedrock_erosion: result
+                    .bedrock_delta
+                    .iter()
+                    .map(|d| (-d).max(0.0) / dt_years)
+                    .collect(),
+                thickness: result.regolith,
+                bare: result.bare,
+                production: result.production,
+                stats: result.regolith_stats,
+            };
             for (delta, class) in result.sediment_delta.iter().zip(&class) {
                 if *class == CrustClass::Continental {
                     if *delta < 0.0 {
@@ -899,12 +1276,33 @@ impl Planet {
                 cell_area / 1e12,
             );
             let cohort_before = self.tectonics.cover_cohort_eroded();
+            let carbonate_before = self.tectonics.carbonate_flows().0.surface;
+            let altered_before = self.tectonics.altered_carbon_flows().0.eroded;
+            let marble_before = self.tectonics.marble_flows().eroded;
             self.tectonics.apply_surface_changes(
                 &result.bedrock_delta,
                 &result.sediment_delta,
                 result.sea_level_change,
             );
             let cohort_after = self.tectonics.cover_cohort_eroded();
+            recycled = carbonate_before - self.tectonics.carbonate_flows().0.surface;
+            // The carbonate of eroded altered crust (#234) dissolves and precipitates again
+            // like eroded carbonate sediment.
+            recycled += (self.tectonics.altered_carbon_flows().0.eroded - altered_before)
+                * crate::carbonate::CARBONATE_MOLAR_MASS;
+            // Eroded marble (#233) weathers like limestone: it dissolves and precipitates again
+            // (zero when off).
+            if self.tectonics.params().marble {
+                recycled += (self.tectonics.marble_flows().eroded - marble_before)
+                    * crate::carbonate::CARBONATE_MOLAR_MASS;
+            }
+            if self.carbon.params().carbonate_sediment {
+                deposits = result
+                    .sediment_delta
+                    .iter()
+                    .map(|delta| delta.max(0.0))
+                    .collect();
+            }
             self.cover_export.add_cohort(
                 [
                     cohort_after[0] - cohort_before[0],
@@ -955,7 +1353,11 @@ impl Planet {
         }
         let start_carbon = Instant::now();
         let land = self.update_carbon(view, &eroded, dt);
+        if self.carbon.params().carbonate_sediment {
+            self.precipitate_carbonate(dt, &deposits, recycled);
+        }
         self.update_escape(dt, &land);
+        self.log_climate();
         let carbon_time = start_carbon.elapsed();
         if self.cover_cohort.is_none() && self.tectonics.time() >= self.cover_cohort_time - 1e-9 {
             let mass = self.tectonics.start_cover_cohort();
@@ -975,7 +1377,7 @@ impl Planet {
     fn update_carbon(
         &mut self,
         elevation: &[f64],
-        eroded: &[(f64, f64)],
+        eroded: &[(f64, f64, f64, f64)],
         dt: f64,
     ) -> Vec<LandCell> {
         let fields = self.temperature.fields();
@@ -986,12 +1388,17 @@ impl Planet {
             .filter(|&cell| elevation[cell] >= 0.0)
             .map(|cell| LandCell {
                 mafic: 1.0 - self.tectonics.surface_crust(cell as u32).felsic,
+                // Marble (#233) is carbonate, not silicate (zero when off).
+                bedrock_carbonate: self.tectonics.surface_crust(cell as u32).carbon.marble
+                    * crate::carbonate::CARBONATE_MOLAR_MASS,
                 area,
                 temperature: fields.annual_mean[cell],
                 runoff: runoff[cell],
                 ice: fields.ice[cell],
                 bedrock_erosion: eroded[cell].0,
                 sediment_erosion: eroded[cell].1,
+                bare: eroded[cell].2,
+                carbonate: eroded[cell].3,
                 bedrock_density: bedrock_density[cell],
             })
             .collect();
@@ -1025,7 +1432,292 @@ impl Planet {
             self.temperature.params_mut().greenhouse_forcing = forcing;
         }
         info!(time = %format_args!("{time:.1}"), "{}", self.carbon.state().summary());
+        self.alter_sea_floor(dt);
         land
+    }
+
+    /// Logs the climate of the step every step (#232), for the trajectory between the
+    /// snapshots: the global (area) mean temperature and permanent ice that the step's carbon
+    /// cycle saw, and the reduced gases' forcing and the volcanic aerosol source after the step.
+    fn log_climate(&self) {
+        let fields = self.temperature.fields();
+        // The cells have nearly equal areas.
+        let cells = fields.annual_mean.len().max(1) as f64;
+        info!(
+            time = %format_args!("{:.1}", self.tectonics.time()),
+            "climate: mean {:.2} °C, permanent ice {:.1}% of the surface | forcing of the reduced \
+             gases {:+.2} W/m², volcanic aerosol source {:.2} × Earth",
+            fields.annual_mean.iter().sum::<f64>() / cells,
+            100.0 * fields.ice.iter().filter(|&&ice| ice > 0.5).count() as f64 / cells,
+            self.escape
+                .gases()
+                .map_or(0.0, |gases| gases.state().forcing()),
+            self.temperature.aerosol_sources().volcanic,
+        );
+    }
+
+    /// Puts the carbon the carbon cycle buried in the sea floor in the step into the crust
+    /// samples (#234, see [`crate::tectonics::Simulation::alter_sea_floor`]). In the first step,
+    /// the sea floor of the start first gets the carbon of its alteration: the seafloor law's
+    /// uptake (at the run's φ) at that step's CO₂ and bottom water, over its age, the same law
+    /// that alters later crust. Does nothing unless the samples carry the altered crust's
+    /// carbon.
+    fn alter_sea_floor(&mut self, dt: f64) {
+        let params = self.carbon.params();
+        if !params.altered_crust_samples {
+            return;
+        }
+        let tau = params.alteration_time;
+        let state = *self.carbon.state();
+        if !self.altered_initialized {
+            self.altered_initialized = true;
+            let uptake = state.seafloor_uptake;
+            let carbon = self.tectonics.initialize_altered_carbon(uptake, tau);
+            info!(
+                uptake = %format_args!("{uptake:.4} mol/kg"),
+                carbon = %format_args!("{carbon:.3e} mol"),
+                "The sea floor of the start holds the carbon of its alteration"
+            );
+        }
+        let carbon = state.seafloor_burial.max(0.0) * dt * 1e6;
+        self.altered_placed += self.tectonics.alter_sea_floor(carbon, tau);
+    }
+
+    /// Precipitates the carbonate of the step (#200): the carbon cycle's land burial and the
+    /// carbonate the surface processes removed (`recycled`, kg, dissolved), on the sea floor by
+    /// its saturation (see [`crate::carbonate`]); the same mass of dissolved load (the cation
+    /// oxide of the burial and the recycled carbonate, which the erosion routed as clastic
+    /// sediment) is taken back from the step's clastic `deposits` (rock-equivalent m per
+    /// cell), in the sea first. Everything per crust sample, so the masses are exact.
+    fn precipitate_carbonate(&mut self, dt: f64, deposits: &[f64], recycled: f64) {
+        use crate::carbonate::{self, CARBONATE_MOLAR_MASS, CO2_MOLAR_MASS};
+        use crate::isostasy::SEDIMENT_ROCK_DENSITY;
+        let years = dt * 1e6;
+        let new = self.carbon.state().land_burial.max(0.0) * years;
+        let recycled = recycled.max(0.0);
+        let total = new + recycled / CARBONATE_MOLAR_MASS;
+        self.carbonate.deposit.fill(0.0);
+        self.carbonate.level = f64::NAN;
+        self.carbonate.max_omega = f64::NAN;
+        if total <= 0.0 {
+            return;
+        }
+        let cell_area = self.cell_area();
+        // mol per rock-equivalent m on one sample.
+        let per_metre = SEDIMENT_ROCK_DENSITY * cell_area / CARBONATE_MOLAR_MASS;
+        let simulation = &self.tectonics;
+        let mesh = simulation.mesh();
+        let elevation = simulation.surface_elevations();
+        let ocean = &self.water.ocean;
+        let ids = simulation.sample_ids();
+        let groups = ids.iter().copied().max().map_or(0, |max| max as usize + 1);
+        let mut cells: Vec<Vec<u32>> = vec![Vec::new(); groups];
+        for (cell, &id) in ids.iter().enumerate() {
+            cells[id as usize].push(cell as u32);
+        }
+        let params = &self.carbon.params().precipitation;
+        let wave_base = self
+            .erosion
+            .as_ref()
+            .filter(|erosion| erosion.waves)
+            .map(|erosion| {
+                crate::erosion::wave_bases(mesh, &elevation, simulation.min_sea_fraction(), erosion)
+            });
+        let temperature = &self.temperature.fields().annual_mean;
+        let deep_water = self.carbon.state().deep_water_temperature;
+        let deep_water = if deep_water.is_finite() {
+            deep_water
+        } else {
+            2.0
+        };
+        // The sea-floor units: samples with cells in the ocean, their sea cells and room.
+        let mut units = Vec::new();
+        let mut unit_group = Vec::new();
+        for (group, group_cells) in cells.iter().enumerate() {
+            let sea: Vec<u32> = group_cells
+                .iter()
+                .copied()
+                .filter(|&cell| ocean[cell as usize] && elevation[cell as usize] < 0.0)
+                .collect();
+            if sea.is_empty() {
+                continue;
+            }
+            let sediment = simulation.surface_crust(sea[0]).sediment;
+            let room = sea
+                .iter()
+                .map(|&cell| {
+                    let top = wave_base.as_ref().map_or(params.platform_top, |bases| {
+                        bases[cell as usize].min(params.platform_top)
+                    });
+                    crate::isostasy::sediment_for_rise(elevation[cell as usize], top, sediment)
+                        .max(0.0)
+                })
+                .sum::<f64>()
+                / sea.len() as f64;
+            units.push(carbonate::Unit {
+                cells: sea
+                    .iter()
+                    .map(|&cell| carbonate::SeaCell {
+                        depth: -elevation[cell as usize],
+                        surface_temperature: temperature[cell as usize],
+                    })
+                    .collect(),
+                room: room * per_metre,
+            });
+            unit_group.push(group);
+        }
+        let distribution =
+            carbonate::distribute(params, &units, deep_water, cell_area, years, total);
+
+        // The dissolved load, from the step's deposits: in the sea first, then on land, then
+        // from the clastic sediment of the sea floor.
+        let clastic_mass = new * (CARBONATE_MOLAR_MASS - CO2_MOLAR_MASS) + recycled;
+        let target = clastic_mass / (SEDIMENT_ROCK_DENSITY * cell_area);
+        let mean = |group: usize, value: &dyn Fn(usize) -> f64| -> f64 {
+            let group_cells = &cells[group];
+            group_cells.iter().map(|&c| value(c as usize)).sum::<f64>()
+                / group_cells.len().max(1) as f64
+        };
+        let clastic: Vec<f64> = (0..groups)
+            .map(|group| simulation.surface_crust(cells[group][0]).clastic())
+            .collect();
+        let mut caps = clastic.clone();
+        let mut removal = vec![0.0; groups];
+        let mut left = target;
+        for pass in 0..3 {
+            if left <= 0.0 || (deposits.is_empty() && pass < 2) {
+                continue;
+            }
+            let weights: Vec<f64> = (0..groups)
+                .map(|group| match pass {
+                    0 => mean(group, &|cell| {
+                        if ocean[cell] { deposits[cell] } else { 0.0 }
+                    }),
+                    1 => mean(group, &|cell| deposits[cell]),
+                    _ => mean(group, &|cell| f64::from(u8::from(ocean[cell]))) * clastic[group],
+                })
+                .collect();
+            let taken = carbonate::capped_fill(&weights, &caps, left);
+            for ((removal, cap), taken) in removal.iter_mut().zip(&mut caps).zip(taken) {
+                *removal += taken;
+                *cap -= taken;
+                left -= taken;
+            }
+        }
+
+        // Apply, with the diagnostics.
+        let mut deposit = vec![0.0; groups];
+        let mut max_omega = f64::NAN;
+        let stats = &mut self.carbonate.stats;
+        for (unit, (&group, &amount)) in unit_group.iter().zip(&distribution.amounts).enumerate() {
+            deposit[group] = amount / per_metre;
+            if amount <= 0.0 {
+                continue;
+            }
+            let mass = amount * CARBONATE_MOLAR_MASS;
+            let omega = distribution.omega[unit];
+            stats.omega_mass += mass * omega;
+            max_omega = if max_omega.is_nan() {
+                omega
+            } else {
+                max_omega.max(omega)
+            };
+            let cell = cells[group][0];
+            let depth = units[unit].cells.iter().map(|c| c.depth).sum::<f64>()
+                / units[unit].cells.len() as f64;
+            let bin = [20.0, 200.0, 1000.0, 3000.0]
+                .iter()
+                .filter(|&&limit| depth >= limit)
+                .count();
+            stats.by_depth[bin] += mass;
+            let latitude = math::asin(mesh.vertex(cell).z.clamp(-1.0, 1.0))
+                .to_degrees()
+                .abs();
+            let bin = [20.0, 40.0, 60.0]
+                .iter()
+                .filter(|&&limit| latitude >= limit)
+                .count();
+            stats.by_latitude[bin] += mass;
+            if simulation.surface_crust(cell).is_continental_origin() {
+                stats.on_continental += mass;
+            }
+        }
+        stats.new += new * CARBONATE_MOLAR_MASS;
+        stats.recycled += recycled;
+        stats.overflow += distribution.overflow * CARBONATE_MOLAR_MASS;
+        let changes: Vec<CarbonateExchange> = (0..groups)
+            .filter(|&group| deposit[group] > 0.0 || removal[group] > 0.0)
+            .map(|group| CarbonateExchange {
+                cell: cells[group][0],
+                clastic: removal[group],
+                carbonate: deposit[group],
+            })
+            .collect();
+        for (group, group_cells) in cells.iter().enumerate() {
+            for &cell in group_cells {
+                self.carbonate.deposit[cell as usize] = deposit[group] / dt;
+            }
+        }
+        let removed = self.tectonics.exchange_carbonate(&changes);
+        let stats = &mut self.carbonate.stats;
+        stats.clastic_removed += removed * SEDIMENT_ROCK_DENSITY * cell_area;
+        stats.unmatched += clastic_mass - removed * SEDIMENT_ROCK_DENSITY * cell_area;
+        self.carbonate.level = distribution.level;
+        self.carbonate.max_omega = max_omega;
+        let state = self.carbon.state();
+        info!(
+            time = %format_args!("{:.1}", self.tectonics.time()),
+            "carbonate: burial land {:.3} Tmol/yr, sea floor {:.3} | precipitated {:.3} Gt/yr \
+             (recycled {:.3}), saturation level {:.3}, max Ω {:.2}, overflow {:.2e} Gt/yr",
+            state.land_burial / 1e12,
+            state.seafloor_burial / 1e12,
+            total * CARBONATE_MOLAR_MASS / 1e12 / years,
+            recycled / 1e12 / years,
+            distribution.level,
+            max_omega,
+            distribution.overflow * CARBONATE_MOLAR_MASS / 1e12 / years,
+        );
+    }
+
+    /// The volcanic and dust sources of cloud nuclei for the step's climate (#204), from the
+    /// carbon cycle's degassing and the climate of the previous step on the climate's view of
+    /// the surface `elevation`: its land without lakes.
+    fn update_aerosol_sources(&mut self, elevation: &[f64], dt: f64) {
+        let params = &self.temperature.params().aerosol;
+        let fields = self.temperature.fields();
+        let state = self.carbon.state();
+        // None before the carbon cycle's first step (its state has no fluxes yet).
+        let degassing = self
+            .carbon_has_stepped()
+            .then_some(state.arc_plume_mantle_degassing);
+        let lake = |cell: usize| {
+            self.water
+                .lake_depth
+                .get(cell)
+                .is_some_and(|&depth| depth >= crate::temperature::LAKE_DEPTH)
+        };
+        let dust = (fields.annual_mean.len() == elevation.len()
+            && self.precipitation.len() == elevation.len())
+        .then(|| {
+            crate::aerosol::dust_source(
+                params,
+                (0..elevation.len())
+                    .filter(|&cell| elevation[cell] >= 0.0 && !lake(cell))
+                    .map(|cell| {
+                        (
+                            fields.annual_mean[cell],
+                            self.precipitation[cell],
+                            fields.ice[cell],
+                        )
+                    }),
+                elevation.len(),
+            )
+        });
+        let sources = self
+            .temperature
+            .aerosol_sources()
+            .advance(params, degassing, dust, dt);
+        self.temperature.set_aerosol_sources(sources);
     }
 
     /// One step of the escape (#210) on the step's climate and CO₂: the water it loses is taken
@@ -1058,10 +1750,23 @@ impl Planet {
             ocean_volume: self.tectonics.ocean_volume(),
             volcanic_degassing: self.carbon.state().arc_plume_mantle_degassing,
             new_crust: self.carbon.state().new_crust,
+            new_crust_by_rate: self.tectonics.new_crust_by_rate(),
             land,
         });
-        if volume > 0.0 {
+        if volume != 0.0 {
             self.tectonics.remove_water(volume);
+        }
+        if let Some(gases) = self.escape.gases() {
+            // The carbon of the CH₄ made and destroyed, and the forcing of the gases on top of
+            // the CO₂'s (the carbon cycle's, or without it the start's).
+            self.carbon.exchange(gases.carbon_returned());
+            let gas_forcing = gases.state().forcing();
+            let co2_forcing = if self.carbon.params().enabled {
+                self.carbon.forcing()
+            } else {
+                self.fixed_co2_forcing
+            };
+            self.temperature.params_mut().greenhouse_forcing = co2_forcing + gas_forcing;
         }
         debug!(time = %format_args!("{time:.1}"), "{}", self.escape.state().summary());
     }
@@ -1078,7 +1783,8 @@ impl Planet {
             .unzip()
     }
 
-    fn cell_area(&self) -> f64 {
+    /// Area of a cell in m² (the cells of the mesh have nearly equal areas).
+    pub fn cell_area(&self) -> f64 {
         4.0 * std::f64::consts::PI * self.planet_radius.powi(2) / self.tectonics.mesh().len() as f64
     }
 
@@ -1125,6 +1831,7 @@ impl Planet {
                 model.update(
                     &view,
                     Some(&self.precipitation),
+                    &self.climate.water_cycle().monthly_precipitation,
                     lakes.map(|water| &water.lake_depth[..]),
                     self.tectonics.time(),
                 );
@@ -1208,6 +1915,66 @@ impl Planet {
     /// [`crate::sea::ocean_from`]).
     pub fn open_sills(&self) -> bool {
         open_sills(&self.erosion)
+    }
+
+    fn snow_statistics(&self, ocean: &[bool], latitude: &dyn Fn(usize) -> f64) -> SnowStatistics {
+        let fields = self.temperature.fields();
+        let land: Vec<usize> = (0..ocean.len())
+            .filter(|&c| !ocean[c] && self.water.lake_depth[c] < crate::temperature::LAKE_DEPTH)
+            .collect();
+        let share = |cells: &[usize], test: &dyn Fn(usize) -> bool| {
+            cells.iter().filter(|&&c| test(c)).count() as f64 / cells.len().max(1) as f64
+        };
+        let mut stats = SnowStatistics::default();
+        let north: Vec<usize> = land
+            .iter()
+            .copied()
+            .filter(|&c| latitude(c) >= 0.0)
+            .collect();
+        let south: Vec<usize> = land
+            .iter()
+            .copied()
+            .filter(|&c| latitude(c) < 0.0)
+            .collect();
+        if fields.monthly_snow.len() == 12 {
+            let mean = |cells: &[usize], month: usize| {
+                cells
+                    .iter()
+                    .map(|&c| fields.monthly_snow[month][c])
+                    .sum::<f64>()
+                    / cells.len().max(1) as f64
+            };
+            for (slot, month) in [0, 3, 6, 9].into_iter().enumerate() {
+                stats.cover_north[slot] = mean(&north, month);
+                stats.cover_south[slot] = mean(&south, month);
+            }
+        }
+        let perennial = |c: usize| fields.perennial_snow.get(c).is_some_and(|&p| p > 0.5);
+        let sheet = |c: usize| fields.ice_sheet.get(c).is_some_and(|&i| i > 0.5);
+        stats.perennial = share(&land, &perennial);
+        stats.ice_sheet_only = share(&land, &|c| sheet(c) && !perennial(c));
+        stats.perennial_only = share(&land, &|c| perennial(c) && !sheet(c));
+        stats.radiative_effect = fields.snow_radiative_effect;
+        let cell_area = self.cell_area();
+        let to_km3 = cell_area / 1e9;
+        stats.storage = fields.snow.iter().sum::<f64>() * to_km3;
+        let ocean_area = ocean.iter().filter(|&&o| o).count() as f64 * cell_area;
+        stats.storage_sea_level = stats.storage * 1e9 / ocean_area.max(1.0);
+        let budget = &fields.snow_budget;
+        let years = budget.years.max(1) as f64;
+        stats.snowfall = budget.snowfall * to_km3 / years;
+        stats.melt = budget.melt * to_km3 / years;
+        stats.overflow = budget.overflow * to_km3 / years;
+        if fields.monthly.len() == 12 {
+            let frozen: Vec<usize> = land
+                .iter()
+                .copied()
+                .filter(|&c| fields.monthly.iter().all(|month| month[c] < 0.0))
+                .collect();
+            stats.frozen_summer_land = frozen.len() as f64 / land.len().max(1) as f64;
+            stats.frozen_summer_without_ice = share(&frozen, &|c| fields.ice[c] < 0.5);
+        }
+        stats
     }
 
     pub fn statistics(&self) -> PlanetStatistics {
@@ -1295,6 +2062,9 @@ impl Planet {
             },
             frozen_fraction: all().filter(|&c| fields.ice[c] > 0.5).count() as f64
                 / elevation.len() as f64,
+            snow: self.snow_statistics(&ocean, &latitude),
+            planetary_albedo: fields.planetary_albedo,
+            aerosol: fields.aerosol,
             tectonics: self.tectonics.statistics(),
             mean_land_precipitation,
             midlatitude_land_precipitation,
@@ -1487,6 +2257,197 @@ mod tests {
             }),
             RADIUS,
         )
+    }
+
+    fn carbonate_planet(carbon: CarbonParams, carbonate: bool) -> Planet {
+        let mut params = TectonicParams::default();
+        params.initial_sediment.carbonate = carbonate;
+        let simulation = Simulation::new(SphereMesh::icosphere(4), 8, params, 5);
+        Planet::new(
+            simulation,
+            ClimateParams::default(),
+            TemperatureParams::default(),
+            carbon,
+            EscapeParams::default(),
+            Some(ErosionParams {
+                planet_radius: RADIUS,
+                ..ErosionParams::default()
+            }),
+            RADIUS,
+        )
+    }
+
+    /// The carbonate sediment (#200) closes the carbon books, with the cycle off and when
+    /// the cycle is active: the reservoirs and what went into the mantle equal the start and
+    /// what came out of it. The burial precipitates, and the dissolved load is fully taken from
+    /// the clastic sediment.
+    #[test]
+    fn carbonate_sediment_closes_the_carbon_books() {
+        for enabled in [false, true] {
+            let carbon = CarbonParams {
+                enabled,
+                ..CarbonParams::default()
+            };
+            let mut planet = carbonate_planet(carbon, true);
+            let start = planet.carbon_partition();
+            assert!(start.sediment > 0.0);
+            assert!(start.residual.abs() <= 1e-9 * start.sediment, "{start:?}");
+            for _ in 0..8 {
+                planet.step(1.0);
+            }
+            let p = planet.carbon_partition();
+            let scale = p.exogenic + p.sediment;
+            assert!(p.residual.abs() <= 1e-9 * scale, "{enabled}: {p:?}");
+            assert!(p.lost.abs() <= 1e-3 * p.sediment, "{enabled}: {p:?}");
+            let stats = planet.carbonate().stats;
+            assert!(stats.new > 0.0, "{enabled}: {stats:?}");
+            assert!(
+                stats.unmatched.abs() <= 1e-9 * stats.clastic_removed,
+                "{enabled}: {stats:?}"
+            );
+            let deposited: f64 = stats.by_depth.iter().sum();
+            assert!(
+                (deposited / (stats.new + stats.recycled) - 1.0).abs() < 1e-9,
+                "{enabled}: {stats:?}"
+            );
+        }
+    }
+
+    /// Switched off, no sediment carries carbonate and nothing precipitates.
+    #[test]
+    fn carbonate_sediment_off_leaves_no_carbonate() {
+        let carbon = CarbonParams {
+            carbonate_sediment: false,
+            ..CarbonParams::default()
+        };
+        let mut planet = carbonate_planet(carbon, false);
+        for _ in 0..3 {
+            planet.step(1.0);
+        }
+        assert_eq!(planet.tectonics().carbonate_inventory(), 0.0);
+        assert_eq!(planet.carbonate().stats.new, 0.0);
+        assert!(planet.carbonate().deposit.iter().all(|&d| d == 0.0));
+    }
+
+    /// The altered crust carried by the samples (#234) closes the carbon books, off and
+    /// active, with and without the carbonate sediment: the sea floor of the start gets carbon,
+    /// the seafloor burial is put into the crust exactly, nothing goes negative, and what left
+    /// the samples by no counted process is small and never negative (no carbon is created).
+    #[test]
+    fn altered_crust_samples_close_the_carbon_books() {
+        for (enabled, carbonate) in [(false, true), (true, true), (true, false)] {
+            let carbon = CarbonParams {
+                enabled,
+                carbonate_sediment: carbonate,
+                ..CarbonParams::default()
+            };
+            let mut planet = carbonate_planet(carbon, carbonate);
+            let mut buried = 0.0;
+            for step in 0..8 {
+                planet.step(1.0);
+                buried += planet.carbon_state().seafloor_burial * 1e6;
+                let p = planet.carbon_partition();
+                let scale = p.exogenic + p.sediment + p.altered_crust;
+                // Without the carbonate sediment the land burial is not booked (#200).
+                if carbonate {
+                    assert!(p.residual.abs() <= 1e-9 * scale, "{enabled} {step}: {p:?}");
+                }
+                assert!(p.altered_crust >= 0.0, "{enabled} {step}: {p:?}");
+                let altered = planet.altered_partition();
+                assert!(altered.lost >= -1e-9 * scale, "{altered:?}");
+                assert!(
+                    altered.lost <= 0.05 * p.altered_crust.max(1.0),
+                    "{altered:?}"
+                );
+            }
+            let altered = planet.altered_partition();
+            assert!(altered.initial > 0.0, "{enabled}: {altered:?}");
+            assert!(planet.carbon_partition().altered_crust > 0.0);
+            assert!(
+                (planet.altered_placed() / buried - 1.0).abs() < 1e-9,
+                "{} vs {buried}",
+                planet.altered_placed()
+            );
+            assert!(
+                planet
+                    .tectonics()
+                    .crust_samples()
+                    .all(|crust| crust.carbon.is_valid())
+            );
+            let budget = planet.carbon_budget();
+            assert_eq!(budget.altered_crust, 0.0);
+            assert!(budget.altered_arcs > 0.0, "{budget:?}");
+        }
+    }
+
+    /// Switched off (#234), no crust carries the altered crust's carbon, and the booked
+    /// reservoir of #196 is used.
+    #[test]
+    fn altered_crust_samples_off_leaves_no_carbon_in_the_crust() {
+        let carbon = CarbonParams {
+            altered_crust_samples: false,
+            ..CarbonParams::default()
+        };
+        let mut planet = carbonate_planet(carbon, true);
+        for _ in 0..3 {
+            planet.step(1.0);
+        }
+        assert_eq!(planet.tectonics().altered_carbon_inventory(), 0.0);
+        assert_eq!(planet.altered_placed(), 0.0);
+        assert_eq!(planet.carbon_budget().buffers[2], 0.0);
+        assert_eq!(planet.carbon_budget().altered_arcs, 0.0);
+    }
+
+    /// The marble (#233) closes the carbon books, off and active: the samples hold it, eroded
+    /// marble dissolves, nothing is created, and what left the samples by no counted process
+    /// is small.
+    #[test]
+    fn marble_closes_the_carbon_books() {
+        for enabled in [false, true] {
+            let carbon = CarbonParams {
+                enabled,
+                ..CarbonParams::default()
+            };
+            let mut planet = carbonate_planet(carbon, true);
+            planet.tectonics.seed_marble(0.05);
+            let start = planet.carbon_partition();
+            assert!(start.crust > 0.0);
+            assert!(start.residual.abs() <= 1e-9 * start.crust, "{start:?}");
+            for step in 0..8 {
+                planet.step(1.0);
+                let p = planet.carbon_partition();
+                let scale = p.exogenic + p.sediment + p.altered_crust + p.crust;
+                assert!(p.residual.abs() <= 1e-9 * scale, "{enabled} {step}: {p:?}");
+                let marble = planet.marble_partition();
+                assert!(marble.lost >= -1e-9 * scale, "{marble:?}");
+                assert!(marble.lost <= 0.02 * p.crust, "{marble:?} {p:?}");
+            }
+            let flows = planet.tectonics().marble_flows();
+            assert!(flows.eroded > 0.0, "{flows:?}");
+            assert!(
+                planet
+                    .tectonics()
+                    .crust_samples()
+                    .all(|crust| crust.carbon.is_valid())
+            );
+        }
+    }
+
+    /// Switched off (#233), no crust carries marble and the booked sink of #200 is used.
+    #[test]
+    fn marble_off_leaves_no_marble_in_the_crust() {
+        let carbon = CarbonParams {
+            marble: false,
+            ..CarbonParams::default()
+        };
+        let mut planet = carbonate_planet(carbon, true);
+        for _ in 0..4 {
+            planet.step(1.0);
+        }
+        assert_eq!(planet.tectonics().marble_inventory(), 0.0);
+        assert!(planet.marble_partition().inventory.is_none());
+        let flows = planet.tectonics().marble_flows();
+        assert_eq!(flows.formed(), 0.0);
     }
 
     /// A step taken part by part with reads in between (as by a simulation paused inside a

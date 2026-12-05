@@ -1961,7 +1961,10 @@ mod tests {
     fn the_lake_ice_drawn_is_the_temperature_models() {
         use crate::viewer::history::codec::Planes;
         use clap::Parser;
-        let cli = crate::Cli::parse_from(["world-simulator", "--subdivisions", "4", "--seed", "0"]);
+        // Seed 1: lakes on the model's lake ice after STEPS, frozen in January and open in July
+        // (seed 0 has no lakes yet with #213's start; the seed and STEPS change when the climate
+        // of the first steps does, e.g. with #207's snow or #232's active carbon cycle).
+        let cli = crate::Cli::parse_from(["world-simulator", "--subdivisions", "4", "--seed", "1"]);
         let mut planet = crate::build_planet(&cli).unwrap();
         for _ in 0..STEPS {
             planet.step(cli.dt);
@@ -2024,7 +2027,7 @@ mod tests {
 
     /// Steps of the planet in [`the_lake_ice_drawn_is_the_temperature_models`]: enough for lakes
     /// to form with this seed, some of them frozen in January.
-    const STEPS: usize = 20;
+    const STEPS: usize = 30;
 
     #[test]
     fn dry_basins_have_salt_flats_at_their_sink() {

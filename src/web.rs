@@ -18,7 +18,9 @@
 //! with the buffers transferred rather than copied, or `{ error }` if the simulation fails. A restart from the
 //! parameter panel terminates the worker and starts a new one with the new query string, which
 //! also replaces the query of the page URL, so that the setting can be shared as a link. Each
-//! update after the first also carries `step_seconds`, the time of the step in the worker.
+//! update after the first also carries `step_seconds`, the time of the step in the worker, and
+//! every update `global`, the global state of the planet ([`viewer::GlobalStatus`], its bytes
+//! as a `Uint8Array`, the same record the frames of the history carry).
 //!
 //! Updates also carry the extra fields of the render mode ([`viewer::Layer`]s, each as a
 //! transferred `Float32Array` buffer under its key): at first those of the mode in the
@@ -621,6 +623,14 @@ fn start_worker(
                     error!("Field from the simulation worker refused: {message}");
                 }
             }
+            let Some(global) = get(&data, "global")
+                .dyn_into::<js_sys::Uint8Array>()
+                .ok()
+                .and_then(|bytes| viewer::GlobalStatus::from_bytes(&bytes.to_vec()))
+            else {
+                error!("Surface update without its global state");
+                return;
+            };
             let frame = get(&data, "frame")
                 .dyn_into::<js_sys::ArrayBuffer>()
                 .ok()
@@ -638,6 +648,7 @@ fn start_worker(
                 mesh,
                 step_seconds,
                 fields,
+                global,
             }));
         });
     worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
@@ -722,10 +733,16 @@ impl WorkerState {
         put_words("cells", bytemuck::cast_slice(&cells));
         let plates = viewer::plate_infos(planet);
         put_words("plates", bytemuck::cast_slice(&plates));
+        let global = viewer::GlobalStatus::of(planet, &cells, &plates);
+        set(
+            &message,
+            "global",
+            &js_sys::Uint8Array::from(&global.to_bytes()[..]).into(),
+        );
         // The frame of the history, here rather than on the page (#174); none for a state
         // sent again.
         let time = planet.tectonics().time();
-        if let Some(frame) = self.encoder.encode(time, &cells, &plates) {
+        if let Some(frame) = self.encoder.encode(time, global, &cells, &plates) {
             let array = js_sys::Uint8Array::new_with_length(frame.len() as u32);
             array.copy_from(&frame);
             let buffer = array.buffer();

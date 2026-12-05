@@ -20,6 +20,11 @@ pub struct MassLedger {
     pub new_sea_floor: f64,
     /// New arc crust above subducting slabs (+).
     pub arcs: f64,
+    /// Crust of large igneous provinces emplaced by arriving plume heads (+; see
+    /// `volcanism`).
+    pub lips: f64,
+    /// Crust added by plume tails (hotspot tracks, +).
+    pub plume_tails: f64,
     /// Subducted oceanic crust (−).
     pub subducted_oceanic: f64,
     /// Subducted transitional crust: thickened arc crust or thinned continental crust (−).
@@ -53,8 +58,12 @@ pub struct MassLedger {
     pub splits: f64,
     /// Hidden crust of plates removed because they no longer cover any cell (−).
     pub removed_plates: f64,
-    /// Net change caused by erosion and sedimentation (should be ~0: erosion conserves mass).
+    /// Net change caused by erosion and sedimentation (should be ~0: erosion conserves mass;
+    /// the carbonate of #200 adds the CO₂ it took from the exogenic carbon).
     pub surface_processes: f64,
+    /// CO₂ released by the decarbonation of carbonate sediment in burial metamorphism and
+    /// collisions (−, #200).
+    pub decarbonation: f64,
     /// Total change not accounted for by the terms above.
     pub residual: f64,
     /// Total mass at the last check.
@@ -68,6 +77,8 @@ pub struct MassLedger {
 pub(super) enum Term {
     NewSeaFloor,
     Arcs,
+    Lips,
+    PlumeTails,
     SubductedOceanic,
     SubductedTransitional,
     SubductedSediment,
@@ -84,6 +95,7 @@ pub(super) enum Term {
     Splits,
     RemovedPlates,
     SurfaceProcesses,
+    Decarbonation,
 }
 
 impl MassLedger {
@@ -99,6 +111,8 @@ impl MassLedger {
         let field = match term {
             Term::NewSeaFloor => &mut self.new_sea_floor,
             Term::Arcs => &mut self.arcs,
+            Term::Lips => &mut self.lips,
+            Term::PlumeTails => &mut self.plume_tails,
             Term::SubductedOceanic => &mut self.subducted_oceanic,
             Term::SubductedTransitional => &mut self.subducted_transitional,
             Term::SubductedSediment => &mut self.subducted_sediment,
@@ -115,6 +129,7 @@ impl MassLedger {
             Term::Splits => &mut self.splits,
             Term::RemovedPlates => &mut self.removed_plates,
             Term::SurfaceProcesses => &mut self.surface_processes,
+            Term::Decarbonation => &mut self.decarbonation,
         };
         *field += mass;
         self.recorded_since_check += mass;
@@ -136,10 +151,12 @@ impl MassLedger {
     }
 
     /// The terms with their names, for reporting.
-    pub fn terms(&self) -> [(&'static str, f64); 19] {
+    pub fn terms(&self) -> [(&'static str, f64); 22] {
         [
             ("new sea floor", self.new_sea_floor),
             ("arcs", self.arcs),
+            ("LIPs", self.lips),
+            ("plume tails", self.plume_tails),
             ("subducted oceanic", self.subducted_oceanic),
             ("subducted transitional", self.subducted_transitional),
             ("subducted sediment", self.subducted_sediment),
@@ -155,6 +172,7 @@ impl MassLedger {
             ("splits", self.splits),
             ("removed plates", self.removed_plates),
             ("surface processes", self.surface_processes),
+            ("decarbonation", self.decarbonation),
             ("residual", self.residual),
             ("total", self.last_total),
         ]
@@ -167,5 +185,95 @@ pub(super) fn plates_mass(plates: &[Plate]) -> f64 {
         .iter()
         .flat_map(|plate| plate.crust.iter().flatten())
         .map(Crust::mass)
+        .sum()
+}
+
+/// Carbonate in the sediment (#200, see [`Crust::carbonate`]) gained and lost so far by
+/// process, in kg/m² summed over samples (multiply by the cell area for kg). The trench terms
+/// are in [`super::TrenchSediment`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CarbonateFlows {
+    /// In the sediment of all samples (hidden ones included) at the start.
+    pub initial: f64,
+    /// Precipitated (+, see [`Simulation::exchange_carbonate`]).
+    pub deposited: f64,
+    /// Removed by the surface processes (−: erosion, waves, diffusion; dissolved and
+    /// precipitated again).
+    pub surface: f64,
+    /// Turned into crust by burial metamorphism (−), and the part of it that decarbonated.
+    pub metamorphosed: f64,
+    pub decarbonated: f64,
+}
+
+/// Carbonate (kg/m² summed over samples) in the sediment of all samples of the given plates,
+/// hidden ones included.
+pub(super) fn plates_carbonate(plates: &[Plate]) -> f64 {
+    plates
+        .iter()
+        .flat_map(|plate| plate.crust.iter().flatten())
+        .map(|crust| crust.carbonate() * SEDIMENT_ROCK_DENSITY)
+        .sum()
+}
+
+/// Carbon of the altered oceanic crust (#234, see [`Crust::carbon`]) gained and lost so far by
+/// process, in mol/m² summed over samples (multiply by the cell area for mol). Subduction and
+/// stacking are in [`super::TrenchSediment`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AlteredCarbonFlows {
+    /// Put into the sea floor that existed when the tracking started (all samples, hidden ones
+    /// included).
+    pub initial: f64,
+    /// Taken up by seafloor weathering (+, see [`Simulation::alter_sea_floor`]).
+    pub deposited: f64,
+    /// Removed with crystalline crust by the surface processes (+: erosion of the bedrock).
+    pub eroded: f64,
+}
+
+/// Carbon of the altered oceanic crust (mol/m² summed over samples) in the crust of all
+/// samples of the given plates, hidden ones included.
+pub(super) fn plates_altered_carbon(plates: &[Plate]) -> f64 {
+    plates
+        .iter()
+        .flat_map(|plate| plate.crust.iter().flatten())
+        .map(Crust::altered_carbon)
+        .sum()
+}
+
+/// Marble (#233, see [`Crust::carbon`]) formed and lost so far by process, in mol/m² summed over
+/// samples (in mol from [`super::Simulation::marble_flows`]). The trench terms are kept in
+/// [`super::TrenchSediment`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MarbleFlows {
+    /// Held by the crust at the start (0: the start has no marble).
+    pub initial: f64,
+    /// Formed from sediment carbonate that did not decarbonate: by burial metamorphism, stacked
+    /// in collisions and terrane accretion, and scraped off into accretionary wedges.
+    pub burial: f64,
+    pub collision: f64,
+    pub accretion: f64,
+    /// Held by the lower plate's crust stacked in collisions (heated again), and the part of it
+    /// that decarbonated.
+    pub stacked: f64,
+    pub decarbonated: f64,
+    /// Subducted with the slab and by subduction erosion of the overriding plate.
+    pub subducted: f64,
+    /// Removed with crystalline crust by the surface processes (+: erosion of the bedrock).
+    pub eroded: f64,
+}
+
+impl MarbleFlows {
+    /// All marble formed from sediment carbonate.
+    pub fn formed(&self) -> f64 {
+        self.burial + self.collision + self.accretion
+    }
+}
+
+/// Marble (mol/m² summed over samples) in the crust of all samples of the given plates, hidden
+/// ones included.
+pub(super) fn plates_marble(plates: &[Plate]) -> f64 {
+    plates
+        .iter()
+        .flat_map(|plate| plate.crust.iter().flatten())
+        .map(Crust::marble_carbon)
         .sum()
 }

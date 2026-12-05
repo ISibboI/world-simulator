@@ -106,6 +106,77 @@ pub struct Crust {
     /// Diagnostic tracers of the tracked cohort of continental cover (see
     /// `Simulation::start_cover_cohort` and [`Cohort`]). Nothing in the simulation reads them.
     pub cohort: Cohort,
+    /// Carbon held in the crystalline crust (#234, see [`CrustCarbon`]).
+    pub carbon: CrustCarbon,
+}
+
+/// Carbon held in the crystalline crust of a sample (#234), in mol C per kg of crystalline
+/// crust (`thickness · density`): the carbonate that seafloor weathering put into the altered
+/// oceanic crust (veins, breccias, amygdales). A tracer like [`Crust::felsic`]: mixed by mass
+/// where crystalline crust is added or mixed, kept as a concentration where crust is removed
+/// (the carbon leaves with the mass), none in new crust. Marble (#233) follows the same rules.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CrustCarbon {
+    /// Carbon of the altered oceanic crust (mol/kg).
+    pub altered: f64,
+    /// Carbonate carbon that became part of the crystalline crust (#233, mol/kg): marble of
+    /// burial metamorphism and orogens and the carbonate of accretionary wedges. It weathers
+    /// like limestone when eroded, decarbonates in later orogenies and subducts as carbonate.
+    pub marble: f64,
+}
+
+impl CrustCarbon {
+    /// No carbon (new crust).
+    pub const NONE: Self = Self {
+        altered: 0.0,
+        marble: 0.0,
+    };
+
+    /// The mass-weighted mean of `a` in `mass_a` and `b` in `mass_b` (kg or kg/m²); `a` if both
+    /// masses are zero.
+    pub fn mix(mass_a: f64, a: Self, mass_b: f64, b: Self) -> Self {
+        let total = mass_a + mass_b;
+        if total > 0.0 {
+            (a * mass_a + b * mass_b) * (1.0 / total)
+        } else {
+            a
+        }
+    }
+
+    /// Whether every field is finite and not negative.
+    #[cfg(test)]
+    pub fn is_valid(self) -> bool {
+        self.altered.is_finite()
+            && self.altered >= 0.0
+            && self.marble.is_finite()
+            && self.marble >= 0.0
+    }
+}
+
+impl std::ops::Add for CrustCarbon {
+    type Output = Self;
+    fn add(self, other: Self) -> Self {
+        Self {
+            altered: self.altered + other.altered,
+            marble: self.marble + other.marble,
+        }
+    }
+}
+
+impl std::ops::AddAssign for CrustCarbon {
+    fn add_assign(&mut self, other: Self) {
+        *self = *self + other;
+    }
+}
+
+impl std::ops::Mul<f64> for CrustCarbon {
+    type Output = Self;
+    fn mul(self, factor: f64) -> Self {
+        Self {
+            altered: self.altered * factor,
+            marble: self.marble * factor,
+        }
+    }
 }
 
 /// Diagnostic tracers of the cover cohort (#34, #35): the mass fraction of a sample's sediment
@@ -128,10 +199,17 @@ pub struct Crust {
 /// layered column is the cohort, faster than in proportion. Where metamorphism removes much of
 /// the cohort, the well-mixed half-life is therefore not strictly a lower bound (the cohort's
 /// fate in the log shows the metamorphosed share).
+///
+/// The struct also carries the **carbonate** fraction of the sediment (#200, not a diagnostic:
+/// the carbon cycle reads it), which travels through the same paths: it mixes by mass where
+/// sediment is added or moved sideways and keeps its fraction where sediment is removed, like
+/// [`Cohort::mixed`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Cohort {
     pub mixed: f64,
     pub lifo: f64,
+    /// Mass fraction of the sediment that is carbonate (0 to 1).
+    pub carbonate: f64,
 }
 
 impl Cohort {
@@ -139,18 +217,32 @@ impl Cohort {
     pub const NONE: Self = Self {
         mixed: 0.0,
         lifo: 0.0,
+        carbonate: 0.0,
+    };
+
+    /// New carbonate sediment: all carbonate, outside the cohort.
+    pub const CARBONATE: Self = Self {
+        mixed: 0.0,
+        lifo: 0.0,
+        carbonate: 1.0,
     };
 
     /// Sediment that all belongs to the cohort.
     pub const ALL: Self = Self {
         mixed: 1.0,
         lifo: 1.0,
+        carbonate: 0.0,
     };
 
     /// Both fractions times `sediment`: the cohort's rock-equivalent thickness in a column of
     /// `sediment` metres, as `[mixed, lifo]`.
     pub fn amounts(self, sediment: f64) -> [f64; 2] {
         [sediment * self.mixed, sediment * self.lifo]
+    }
+
+    /// The carbonate (rock-equivalent m) in a column of `sediment` metres.
+    pub fn carbonate_amount(self, sediment: f64) -> f64 {
+        sediment * self.carbonate
     }
 }
 
@@ -365,7 +457,25 @@ impl Crust {
         &mut self,
         thickness: f64,
         density: f64,
+        tracers: (f64, f64),
+        max_thickness: f64,
+    ) {
+        self.add_crust_with_carbon(
+            thickness,
+            density,
+            tracers,
+            CrustCarbon::NONE,
+            max_thickness,
+        );
+    }
+
+    /// [`Crust::add_crust`] of crust that carries the carbon `carbon` (#234, mol/kg).
+    pub(super) fn add_crust_with_carbon(
+        &mut self,
+        thickness: f64,
+        density: f64,
         (felsic, metasediment): (f64, f64),
+        carbon: CrustCarbon,
         max_thickness: f64,
     ) {
         let total = self.thickness + thickness;
@@ -373,6 +483,7 @@ impl Crust {
         if mass + added > 0.0 {
             self.felsic = (mass * self.felsic + added * felsic) / (mass + added);
             self.metasediment = (mass * self.metasediment + added * metasediment) / (mass + added);
+            self.carbon = CrustCarbon::mix(mass, self.carbon, added, carbon);
         }
         if total > 0.0 {
             self.density = (mass + added) / total;
@@ -393,11 +504,21 @@ impl Crust {
 
     /// Thins the crystalline crust to `thickness` (not thicker than now) from below (thickness
     /// caps, subduction erosion of the underside): the basement goes first.
+    /// Marble (#233), which lies in the upper crust, stays in the column (up to pure carbonate).
     pub(super) fn thin_from_below(&mut self, thickness: f64) {
         let thickness = thickness.clamp(0.0, self.thickness);
         let meta = self.metasediment_mass();
+        let marble = self.marble_carbon();
         self.thickness = thickness;
         self.set_metasediment_mass(meta);
+        if marble > 0.0 {
+            let mass = self.thickness * self.density;
+            self.carbon.marble = if mass > 0.0 {
+                (marble / mass).min(1.0 / crate::carbonate::CARBONATE_MOLAR_MASS)
+            } else {
+                0.0
+            };
+        }
     }
 
     fn set_metasediment_mass(&mut self, meta: f64) {
@@ -417,6 +538,9 @@ impl Crust {
             self.cohort = Cohort {
                 mixed: (self.sediment * self.cohort.mixed + sediment * cohort.mixed) / total,
                 lifo: (self.sediment * self.cohort.lifo + sediment * cohort.lifo) / total,
+                carbonate: ((self.sediment * self.cohort.carbonate + sediment * cohort.carbonate)
+                    / total)
+                    .clamp(0.0, 1.0),
             };
         }
         self.sediment = total;
@@ -437,6 +561,45 @@ impl Crust {
         };
         let after = self.cohort.amounts(self.sediment.max(0.0));
         [before[0] - after[0], before[1] - after[1]]
+    }
+
+    /// Carbonate in the sediment (rock-equivalent m, see [`Cohort::carbonate`]).
+    pub fn carbonate(&self) -> f64 {
+        self.cohort.carbonate_amount(self.sediment)
+    }
+
+    /// Non-carbonate (clastic) sediment (rock-equivalent m).
+    pub fn clastic(&self) -> f64 {
+        (self.sediment - self.carbonate()).max(0.0)
+    }
+
+    /// Removes `amount` (rock-equivalent m, at most [`Crust::clastic`]) of non-carbonate
+    /// sediment: the carbonate stays, the cohort tracers change as for any removal. Returns the
+    /// amount removed.
+    pub(crate) fn remove_clastic(&mut self, amount: f64) -> f64 {
+        let amount = amount.clamp(0.0, self.clastic());
+        if amount <= 0.0 {
+            return 0.0;
+        }
+        let carbonate = self.carbonate();
+        let sediment = self.sediment - amount;
+        self.remove_sediment_to(sediment);
+        self.cohort.carbonate = if sediment > 0.0 {
+            (carbonate / sediment).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        amount
+    }
+
+    /// Carbon (mol/m², #234) of the altered oceanic crust held in the crystalline crust.
+    pub fn altered_carbon(&self) -> f64 {
+        self.thickness * self.density * self.carbon.altered
+    }
+
+    /// Carbon (mol/m², #233) of the marble held in the crystalline crust.
+    pub fn marble_carbon(&self) -> f64 {
+        self.thickness * self.density * self.carbon.marble
     }
 
     /// Areal mass (kg/m²) of the felsic part of the crystalline crust.
@@ -540,6 +703,7 @@ pub fn oceanic_depth(age: f64) -> f64 {
 /// New oceanic crust formed at the simulated time `time` (Myr).
 pub(super) fn new_oceanic_crust(time: f64) -> Crust {
     Crust {
+        carbon: CrustCarbon::NONE,
         thickness: OCEANIC_THICKNESS,
         density: OCEANIC_DENSITY,
         birth: time,
@@ -558,6 +722,36 @@ pub(super) fn new_oceanic_crust(time: f64) -> Crust {
 mod tests {
     use super::*;
 
+    /// The carbonate (#200) mixes by mass where sediment is added, keeps its fraction where
+    /// sediment is removed, and stays where clastic sediment is taken: its amount is conserved.
+    #[test]
+    fn carbonate_is_conserved_by_the_sediment_operations() {
+        let mut crust = Crust {
+            sediment: 100.0,
+            cohort: Cohort {
+                carbonate: 0.2,
+                ..Cohort::NONE
+            },
+            ..new_oceanic_crust(0.0)
+        };
+        crust.add_sediment(50.0, Cohort::CARBONATE);
+        assert!((crust.carbonate() - 70.0).abs() < 1e-12);
+        crust.add_sediment(30.0, Cohort::NONE);
+        assert!((crust.carbonate() - 70.0).abs() < 1e-12);
+        assert!((crust.clastic() - 110.0).abs() < 1e-12);
+        // Removal of a well-mixed slice takes carbonate in proportion.
+        crust.remove_sediment_to(90.0);
+        assert!((crust.carbonate() - 35.0).abs() < 1e-12);
+        // Clastic removal leaves the carbonate, at most all the clastic sediment.
+        assert!((crust.remove_clastic(20.0) - 20.0).abs() < 1e-12);
+        assert!((crust.carbonate() - 35.0).abs() < 1e-12);
+        assert!((crust.sediment - 70.0).abs() < 1e-12);
+        assert!((crust.remove_clastic(1000.0) - 35.0).abs() < 1e-9);
+        assert!((crust.sediment - 35.0).abs() < 1e-9);
+        assert!((crust.cohort.carbonate - 1.0).abs() < 1e-12);
+        assert_eq!(crust.remove_clastic(1.0), 0.0);
+    }
+
     #[test]
     fn thermal_fraction_inverts() {
         for age in [0.0, 1.0, 10.0, 19.9, 20.0, 20.1, 50.0, 150.0] {
@@ -570,6 +764,7 @@ mod tests {
     #[test]
     fn a_new_orogeny_deforms_the_whole_sample() {
         let mut crust = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 35_000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
@@ -634,6 +829,7 @@ mod tests {
         assert!((eroded.basement().thickness - OCEANIC_THICKNESS).abs() < 200.0);
         // A thinned continental margin with a metasediment wedge still jams a trench.
         let mut margin = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 9000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
@@ -663,6 +859,7 @@ mod tests {
     #[test]
     fn only_continental_lithosphere_keeps_the_orogeny_mark() {
         let belt = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 35_000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
@@ -692,6 +889,7 @@ mod tests {
     #[test]
     fn sediment_wedges_on_stretched_margins_resist_subduction() {
         let margin = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 11_000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,

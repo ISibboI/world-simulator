@@ -494,7 +494,7 @@ impl Simulation {
     }
 
     /// Area of each plate as a fraction of the surface.
-    fn plate_area_fractions(&self) -> Vec<f64> {
+    pub(super) fn plate_area_fractions(&self) -> Vec<f64> {
         let mut area = vec![0.0; self.plates.len()];
         for owner in &self.owners {
             area[owner.plate as usize] += 1.0;
@@ -1998,6 +1998,7 @@ mod tests {
             let x = simulation.mesh.vertex(local as u32).x;
             *crust = Some(if x > 0.3 {
                 Crust {
+                    carbon: CrustCarbon::NONE,
                     thickness: 35_000.0,
                     density: CONTINENTAL_DENSITY,
                     birth: -1000.0,
@@ -2211,6 +2212,7 @@ mod tests {
             let r = simulation.mesh.vertex(local as u32);
             *crust = Some(if r.x > 0.75 || r.y > 0.75 {
                 Crust {
+                    carbon: CrustCarbon::NONE,
                     thickness: 35_000.0,
                     density: CONTINENTAL_DENSITY,
                     birth: -1000.0,
@@ -2275,6 +2277,7 @@ mod tests {
                 new_oceanic_crust(-250.0)
             } else {
                 Crust {
+                    carbon: CrustCarbon::NONE,
                     thickness: 35_000.0,
                     density: CONTINENTAL_DENSITY,
                     birth: -1000.0,
@@ -2479,6 +2482,7 @@ mod tests {
         params.events.terrane_max_area = terrane_max_area;
         let mut simulation = Simulation::new(SphereMesh::icosphere(5), 1, params, 4);
         let continental = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 35_000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
@@ -2620,6 +2624,7 @@ mod tests {
         for plate in &mut simulation.plates {
             for crust in plate.crust.iter_mut().flatten() {
                 *crust = Crust {
+                    carbon: CrustCarbon::NONE,
                     thickness: 35_000.0,
                     density: CONTINENTAL_DENSITY,
                     birth: -1000.0,

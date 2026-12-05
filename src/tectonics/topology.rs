@@ -64,6 +64,12 @@ fn add_crystalline(receiver: &mut Crust, thickness: f64, crust: &Crust) {
     receiver.metasediment = (receiver.metasediment_mass()
         + thickness * crust.density * crust.metasediment)
         / mass.max(1e-9);
+    receiver.carbon = CrustCarbon::mix(
+        receiver.thickness * receiver.density,
+        receiver.carbon,
+        thickness * crust.density,
+        crust.carbon,
+    );
     receiver.thickness += thickness;
     receiver.density = mass / receiver.thickness.max(1e-9);
     receiver.mix_orogeny(crust.orogeny, orogenic, rifted);
@@ -502,6 +508,7 @@ mod tests {
             *crust = new_oceanic_crust(-50.0);
         }
         let suture = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 35_000.0,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,

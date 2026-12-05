@@ -811,6 +811,7 @@ mod tests {
 
     fn continent() -> Crust {
         Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 35_000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
@@ -996,6 +997,7 @@ mod tests {
         // Where buoyant crust of the would-be lower plate arrives, the new segment takes the
         // opposite polarity and does not inherit the thrust.
         let continent = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 35_000.0,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
@@ -1040,6 +1042,7 @@ mod tests {
         polarities.set((0, 1), sub(1, 600e3), DVec3::X, 0.0, &rotations);
         // Continental crust of plate 0 keeps arriving below oceanic plate 1.
         let continent = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 35_000.0,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
