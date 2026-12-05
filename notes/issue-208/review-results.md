@@ -122,3 +122,52 @@ runs4/{barren,modern}, runs3/barren, #238's runs and analysis4-*.txt.
 **Presentation.** Fair overall: the water-world start, the decision about the dropped carbon and
 the comparison with both #238 and the cover start are clearly shown. With corrections 1, 3 and 4
 it does not overstate the recovery or the climate equivalence.
+
+## Check of the cover's carbon as start CO₂
+
+Independent check (2026-12-05) of "The cover's carbon as start CO₂" in `results.md` against
+`git show 37d092b`, the run logs in `~/tasks/issue-208/runs5/barren`, `runs4/barren`,
+`~/tasks/issue-232/runs/barren` and `analysis5-barren.txt` / `analysis5-vs4.txt`.
+
+**Holds**
+- Cover carbonate 3.164–3.469 × 10²⁰ mol, start pCO₂ 1.658–1.768 bar, forcing +75.9 to +76.7
+  W/m² (start log lines of the 8 seeds).
+- Drawdown 1.70 / 1.54 / 1.37 / 1.10 / 0.90 / 0.71 bar and T 24.9 / 23.6 / 22.0 / 20.3 / 19.1 °C;
+  0.633 vs 0.612 bar over 300–400 Myr; the excess over the bare start falls with τ ≈ 60–85 Myr
+  (computed from 1→50/100/200 Myr), so "~70–80 Myr" is fair.
+- Long-term table: pCO₂, T, frozen %, land and sea-floor sinks, land %, sediment carbonate,
+  exogenic/altered, closure (new 1.4–3.9 × 10⁻¹⁴, max 3.9e-14) all match the analysis files.
+  "0.7 K warmer" = 19.0 − 18.3. Coldest steps of the new run 16.34–18.59 °C match; those of #238
+  and the bare start are not in the analysis files (only snapshot minima, 11.3–14.2 and
+  15.6–16.9 °C, which agree with the step minima being a bit lower), so not checked.
+- Seeded altered crust: 9.09 × 10²⁰ mol (mean of 8.15–9.74) vs 3.65 × 10²⁰ in the bare start;
+  ledger "initial" equals the seeded value, so the books start from the seeded state, as stated.
+- Code: `add_start_carbon` solves `exogenic_carbon(r) = old + added` and sets ratio, pressure,
+  forcing, carbon, atmosphere and `budget.initial` consistently with `CarbonCycle::new`;
+  `temperature.greenhouse_forcing` (CO₂ + reduced gases when present) is set before
+  `TemperatureModel::new`, and `fixed_co2_forcing` follows. Measure-and-restore: the generator
+  only writes the plates' crust (cloned and restored wholesale) and `sea_level` (restored);
+  it is deterministic in `seed`, so no RNG drift; the test checks crust thickness, sediment and
+  sea level bit for bit. Epoch-0-only via the preset.
+
+**Wrong / imprecise (corrections)**
+1. "~2/3 of it in the air (the ocean's DIC grows only with the cube root of the CO₂)": the air
+   holds ~3.0 × 10²⁰ of ~5.2 × 10²⁰ mol, i.e. **~60 %**. The ocean term in `exogenic_carbon` is
+   `ocean_dic·r^⅓ + co2_solubility·p`: at 1.7 bar the linear dissolved-CO₂ part (0.068 mol/kg)
+   is already about twice the DIC part (0.036 mol/kg), so the ocean's carbon grows much faster
+   than r^⅓. Same nuance for "DIC ∝ r^⅓" in the decision paragraph (the partition has a
+   cube-root and a linear term).
+2. "uptake 0.166 instead of 0.060 mol/kg": these are single seeds (seed 0 of the new run, seed 0
+   of #238). 8-seed means: **0.162 vs 0.065 mol/kg** (bare start runs4), 2.5× — consistent with
+   the 9.1 vs 3.6 × 10²⁰ mol quoted next to it.
+3. #238's start altered crust is 2.88 × 10²⁰ mol (mean of the seeding lines), not 3.0, so #238's
+   surface carbon is ~8.1 rather than 8.2 × 10²⁰; the extra from the seeding rule is ~6.2 × 10²⁰
+   vs #238, ~5.5 × 10²⁰ vs the bare start (runs4). Conclusion unchanged.
+4. Long-term table, continental sediment at 1000 Myr for #238: the analysis gives **5.6**
+   (5.62 × 10⁸ Gt), not ~5.9.
+5. Nits: t = 0 snapshot global mean is 25.6 °C (25.4–25.8), text says 25.5; "the sinks run ahead
+   of the sources early (14.1 vs 18.2 Tmol/yr)" lists sources first — write "sinks 18.2 vs
+   sources 14.1". "mostly the sea floor" was not checked against a split at 20 Myr.
+
+Verdict: the numbers, the conservation claim and the code hold; the side-effect claim holds in
+substance (seeding at the start's CO₂ adds ~6 × 10²⁰ mol to the crust). Fix items 1–4 in the text.
