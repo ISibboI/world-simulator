@@ -979,6 +979,97 @@ impl Simulation {
             total.boundary[k] += tally.boundary[k];
             total.plates[k] += tally.plates[k];
         }
+        if tracing::enabled!(target: "split_boundary", tracing::Level::DEBUG) {
+            self.log_split_boundary(a, b, cause);
+        }
+    }
+
+    /// Diagnostic for #144 (enabled with `RUST_LOG=…,split_boundary=debug`; changes nothing):
+    /// the cells along the new boundary between plates `a` and `b` and over both plates by the
+    /// kind of lithosphere and its weakest strength term, with the sum of their strengths.
+    /// Categories: oceanic crust by thermal age (`oc<50`, `oc50-100`, `oc>100`), transitional
+    /// crust not of continental origin (`arc`), and continental-origin crust at full strength
+    /// (`c_full`, ≥ 0.95) or by its weakest term (`c_thermal`, `c_thin`, `c_orog`, `c_fabric`);
+    /// `plume` counts cells whose thermal age a plume reset (overlapping the others).
+    fn log_split_boundary(&self, a: u32, b: u32, cause: SplitCause) {
+        const NAMES: [&str; 9] = [
+            "oc<50",
+            "oc50-100",
+            "oc>100",
+            "arc",
+            "c_full",
+            "c_thermal",
+            "c_thin",
+            "c_orog",
+            "c_fabric",
+        ];
+        let mut boundary = [0usize; 10];
+        let mut plates = [0usize; 10];
+        let mut strength = [0.0f64; 10];
+        for cell in 0..self.mesh.len() as u32 {
+            let plate = self.owners[cell as usize].plate;
+            if plate != a && plate != b {
+                continue;
+            }
+            let other = if plate == a { b } else { a };
+            let on_boundary = self
+                .mesh
+                .neighbors(cell)
+                .iter()
+                .any(|&neighbor| self.owners[neighbor as usize].plate == other);
+            let crust = self.surface_crust(cell);
+            let s = weak_zones::lithosphere_strength(&crust, self.time);
+            let terms = self.lithosphere_strength_terms(cell);
+            let age = crust.strength_age(self.time);
+            let category = if !crust.is_continental_origin() {
+                if !crust.is_oceanic() {
+                    3
+                } else if age < 50.0 {
+                    0
+                } else if age < 100.0 {
+                    1
+                } else {
+                    2
+                }
+            } else if s >= 0.95 {
+                4
+            } else {
+                let candidates = [
+                    (terms.thermal, 5),
+                    (terms.thinning, 6),
+                    (weak_zones::orogenic_strength(crust.orogenic), 7),
+                    (weak_zones::fabric_strength(crust.rifted), 8),
+                ];
+                candidates
+                    .into_iter()
+                    .min_by(|x, y| x.0.total_cmp(&y.0))
+                    .map_or(5, |(_, k)| k)
+            };
+            let reheated = usize::from(crust.reheated > crust.birth);
+            plates[category] += 1;
+            plates[9] += reheated;
+            if on_boundary {
+                boundary[category] += 1;
+                boundary[9] += reheated;
+                strength[category] += s;
+            }
+        }
+        let counts: Vec<String> = NAMES
+            .iter()
+            .enumerate()
+            .map(|(k, name)| format!("{name}={}/{}/{:.2}", boundary[k], plates[k], strength[k]))
+            .collect();
+        debug!(
+            target: "split_boundary",
+            a,
+            b,
+            ?cause,
+            time = self.time,
+            "Split boundary (boundary cells/plate cells/boundary strength sum): {} plume={}/{}",
+            counts.join(" "),
+            boundary[9],
+            plates[9],
+        );
     }
 
     /// Diagnostics of a new boundary between plates `a` and `b` (cells of `b` next to `a`): the
