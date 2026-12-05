@@ -13,7 +13,8 @@
 //! - [`Start`]: the planet right after its oceans condensed. The Sun is that of epoch 0 (Gough,
 //!   1981; it then brightens with the simulated time, #149); the ocean is 1.5 times today's
 //!   ([`EARLY_OCEAN_FACTOR`]), there is no sediment yet, the sea floor is unaltered, and the
-//!   exogenic carbon is a prescribed inventory ([`START_CARBON`]: 10 bar of CO₂), or the CO₂ of
+//!   exogenic carbon is a prescribed inventory ([`START_CARBON`]: 10 bar of CO₂ by its own
+//!   molar mass, ~7 bar as the model counts it), or the CO₂ of
 //!   `--co2`.
 //!
 //! The CO₂ of the start and its forcing are the start of the carbon cycle ([`crate::carbon`],
@@ -49,7 +50,7 @@ pub const CO2_FORCING_CURVATURE: f64 = 0.39;
 /// it: Myhre et al. (1998), `5.35 ln r`, below today's CO₂, and with the quadratic term of Byrne
 /// & Goldblatt (2014) above it, where the logarithmic fit underestimates the forcing (by a
 /// quarter at 10 000 ppmv). Their fit reaches 10 000 ppmv (r ≈ 36); beyond, e.g. the ~0.5 bar
-/// that a forcing of +61.8 W/m² needs, or the 10 bar of the start, it is an extrapolation:
+/// that a forcing of +61.8 W/m² needs, or the ~7 bar of the start, it is an extrapolation:
 /// radiative–convective models with pressure broadening reach +61.8 W/m² with ~0.1–0.3 bar, so
 /// the CO₂ of thick atmospheres is indicative. Smooth at `r = 1`.
 ///
@@ -167,13 +168,27 @@ pub fn barren(
 }
 
 /// The exogenic carbon (mol) of the start, in the atmosphere and the ocean (#245; Sebastian's
-/// decision on #250: one explicit number, 10 bar of CO₂; [`CarbonParams::start_carbon`],
-/// `--set carbon.start_carbon=`): 2.75 × 10²¹ mol. By the model's atmosphere–ocean partition
-/// ([`crate::carbon::exogenic_carbon`]) with the start's 1.5× ocean it gives 10.0 bar of CO₂
-/// (1.79 × 10²¹ mol in the air, the rest dissolved) and a forcing of +99.0 W/m², far beyond the
-/// fit of [`co2_forcing`] (valid to 36 times today's CO₂; this is ~36 000 times). The other
-/// gases keep their background; #247 is to set their start explicitly. The climate model itself
-/// keeps a 1 atm atmosphere (#243, #247).
+/// decision on #250: one explicit number of moles; [`CarbonParams::start_carbon`],
+/// `--set carbon.start_carbon=`): 1.97 × 10²¹ mol, the carbon of 10 bar of CO₂ at sea level at
+/// 20 °C, counted with CO₂'s own molar mass:
+///
+/// - atmosphere: `n = p A / (g M_CO₂)` with p = 10⁶ Pa, A = 4π (6371 km)² = 5.1006 × 10¹⁴ m²,
+///   g = 9.81 m/s² and M_CO₂ = 44.01 g/mol: 1.181 × 10²¹ mol;
+/// - ocean (the start's 1.5× ocean, 2.053 × 10²¹ kg), by the model's partition
+///   ([`crate::carbon::exogenic_carbon`]): the carbonate buffer's DIC, `2 × 10⁻³ mol/kg ·
+///   (p/280 ppm)^(1/3)` = 0.0659 mol/kg, plus the dissolved CO₂ at the solubility of 20 °C
+///   instead of the model's fixed 0.04 mol/(kg bar): K₀ = 0.0324 mol/(kg atm) = 0.0320 mol/(kg
+///   bar) for sea water of salinity 35 (Weiss, 1974), 0.320 mol/kg at 10 bar: 0.386 mol/kg,
+///   7.92 × 10²⁰ mol;
+/// - together 1.973 × 10²¹ mol.
+///
+/// The model itself converts the atmosphere's moles to pCO₂ with the molar mass of air
+/// (29 g/mol) and partitions with its fixed K₀, so it reads this inventory as **7.08 bar** of CO₂
+/// (1.27 × 10²¹ mol in the air), with a forcing of +94.3 W/m², far beyond the fit of
+/// [`co2_forcing`] (valid to 36 times today's CO₂; this is ~25 000 times; #243 is to derive the
+/// greenhouse effect from the atmosphere's composition and pressure). The other gases keep their
+/// background; #247 is to set their start explicitly. The climate model itself keeps a 1 atm
+/// atmosphere (#243, #247).
 ///
 /// Right after the oceans rained out, the carbon that a planet with a history keeps in
 /// sedimentary carbonate and altered sea floor is still CO₂ of the atmosphere and the ocean
@@ -185,7 +200,7 @@ pub fn barren(
 /// unaltered sea floor, then reduces. Before #245 the start's CO₂ was derived (the forcing that
 /// offsets the faint Sun, the carbonate of a generated sediment cover and the seafloor law's
 /// alteration of the start's sea floor: ~1.7 bar, 5.2 × 10²⁰ mol plus the sea floor's share).
-pub const START_CARBON: f64 = 2.75e21;
+pub const START_CARBON: f64 = 1.97e21;
 
 /// The ocean volume at the start relative to today's (#208, #239): 1.5. A hotter mantle stores
 /// less water in its minerals (Dong et al., 2021, AGU Adv. 2: 2.3 ocean masses today, 0.7 for a
@@ -506,10 +521,10 @@ mod tests {
         assert_eq!(parameters.temperature.solar_constant(500.0), 1300.0);
     }
 
-    /// The start's inventory gives 10 bar of CO₂ by the model's
-    /// atmosphere–ocean partition, with the start's ocean; its forcing is far beyond the fit.
+    /// The start's inventory is that of 10 bar of CO₂ at 20 °C by CO₂'s molar mass; the model
+    /// counts it as ~7.1 bar, with a forcing far beyond the fit.
     #[test]
-    fn the_start_carbon_gives_about_ten_bar() {
+    fn the_start_carbon_is_ten_bar_of_co2() {
         let parameters = Parameters::new(RADIUS, Start::default());
         let ocean = crate::carbon::ocean_mass(parameters.tectonics.ocean_volume);
         let area = 4.0 * std::f64::consts::PI * RADIUS * RADIUS;
@@ -521,9 +536,17 @@ mod tests {
                 area,
             )
         };
-        assert!(carbon(9.95) < START_CARBON && START_CARBON < carbon(10.05));
-        let forcing = co2_forcing(10.0 / crate::carbon::REFERENCE_PRESSURE);
-        assert!((98.5..99.5).contains(&forcing), "{forcing}");
+        // The derivation of the constant: the atmosphere by CO₂'s molar mass, the ocean by the
+        // buffer and the solubility of 20 °C.
+        let atmosphere = 1e6 * area / (9.81 * 0.04401);
+        let ratio = 10.0 / crate::carbon::REFERENCE_PRESSURE;
+        let dissolved = ocean * (2e-3 * math::cbrt(ratio) + 0.0324 / 1.01325 * 10.0);
+        let derived = atmosphere + dissolved;
+        assert!((derived / START_CARBON - 1.0).abs() < 2e-3, "{derived:e}");
+        // As the model counts it.
+        assert!(carbon(7.0) < START_CARBON && START_CARBON < carbon(7.15));
+        let forcing = co2_forcing(7.08 / crate::carbon::REFERENCE_PRESSURE);
+        assert!((93.8..94.8).contains(&forcing), "{forcing}");
     }
 
     #[test]

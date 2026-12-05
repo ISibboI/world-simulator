@@ -14,12 +14,11 @@ Every run starts with a **barren planet right after its oceans rained out** (epo
 (~1% per 100 Myr), and a planet without life (bare land, no transpiration, braided rivers, no
 biogenic pelagic sediment). The ocean holds 1.5 times today's water (a hotter mantle held less;
 the continents, ~40% of the surface, start largely under water), there is no sediment yet, the
-sea floor is unaltered, and the exogenic carbon is one prescribed inventory, 2.75 × 10²¹ mol:
-10 bar of CO₂ (#250; `--set carbon.start_carbon=` or `--co2` change
-it; `src/presets.rs`, `notes/issue-245/`). The start's CO₂ sets its greenhouse forcing (far
-beyond the range of the forcing fit, and the climate model keeps a 1 atm atmosphere, #243);
-then a **carbon cycle** (#154)
-changes the CO₂ in every step: tectonic degassing (ridges, arcs, plumes, metamorphism) against silicate weathering on
+sea floor is unaltered, and the exogenic carbon is one prescribed inventory, 1.97 × 10²¹ mol:
+10 bar of CO₂ at 20 °C by CO₂'s molar mass, which the model counts as ~7 bar (#250;
+`--set carbon.start_carbon=` or `--co2` change it; `src/presets.rs`, `notes/issue-245/`). The
+start's CO₂ sets its greenhouse forcing (far beyond the range of the forcing fit, #243; the
+climate model keeps a 1 atm atmosphere); then a **carbon cycle** (#154) changes the CO₂ in every step: tectonic degassing (ridges, arcs, plumes, metamorphism) against silicate weathering on
 land and seafloor weathering, the carbonate–silicate feedback that counters the brightening sun.
 Each step logs the CO₂, the forcing and the fluxes (`carbon:` lines); `--no-carbon-cycle` keeps
 the forcing of the start for the whole run, and `--set carbon.NAME=VALUE` changes its parameters
