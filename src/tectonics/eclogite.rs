@@ -229,8 +229,9 @@ pub fn foundering_rate(
 ///   plume reheating), `T_s + (T_m − T_s) erf(h / 2√(κt))`, for young oceanic and reheated
 ///   lithosphere,
 ///
-/// plus the radiogenic heat of the crust, felsic crust on top of the mafic crust:
-/// `(A_f h_f² + A_m (h² − h_f²)) / 2k`; at most the mantle temperature. It rises with the
+/// plus the radiogenic heat of the crust, felsic crust on top of the mafic crust: the felsic
+/// heat concentrated towards the top ([`felsic_radiogenic_heating`]) and the mafic heat
+/// uniform, `A_m (h² − h_f²) / 2k`; at most the mantle temperature. It rises with the
 /// thickness and the mantle temperature and falls with the age. The transient warming of
 /// freshly thickened crust (~h²/κ, tens of Myr) is left out.
 pub fn moho_temperature(
@@ -246,10 +247,32 @@ pub fn moho_temperature(
     let age = crust.strength_age(time).max(1.0) * SECONDS_PER_MYR;
     let cooling = excess * (1.0 - math::erfc(h / (2.0 * (THERMAL_DIFFUSIVITY * age).sqrt())));
     let felsic = h * crust.felsic.clamp(0.0, 1.0);
-    let radiogenic = (params.felsic_heat_production * felsic * felsic
-        + params.mafic_heat_production * (h * h - felsic * felsic))
-        / (2.0 * CRUST_CONDUCTIVITY);
+    let radiogenic = (felsic_radiogenic_heating(params.felsic_heat_production, felsic)
+        + params.mafic_heat_production * (h * h - felsic * felsic) / 2.0)
+        / CRUST_CONDUCTIVITY;
     (SURFACE_TEMPERATURE + steady.max(cooling) + radiogenic).min(mantle_temperature)
+}
+
+/// Share of the felsic layer's thickness over which its heat production decays by `e`:
+/// 10 km for 35 km of continental crust (exponential model, h_r ≈ 10 km; Lachenbruch 1970,
+/// *mem.*), scaled with the layer so that thickened crust carries its heat-producing layer
+/// along.
+const RADIOGENIC_DECAY_SHARE: f64 = 10.0 / 35.0;
+
+/// `∫₀^h A(z) z dz` (W/m) over a felsic layer `thickness` m thick of bulk heat production
+/// `production` (W/m³), with `A(z) = A₀ e^(−z/h_r)`, `h_r` = [`RADIOGENIC_DECAY_SHARE`] times
+/// the thickness, and `A₀` such that the layer produces `production · thickness` in all
+/// (upper crust ~1.6, lower crust ~0.2 µW/m³ for a bulk 0.9; Rudnick & Gao 2003, *mem.*).
+/// Divided by the conductivity, it is the layer's radiogenic warming of the Moho: about half
+/// of what the same heat spread uniformly would give.
+fn felsic_radiogenic_heating(production: f64, thickness: f64) -> f64 {
+    if thickness <= 0.0 || production <= 0.0 {
+        return 0.0;
+    }
+    let decay = RADIOGENIC_DECAY_SHARE * thickness;
+    let x = thickness / decay;
+    let surface = production * thickness / (decay * -math::exp_m1(-x));
+    surface * decay * decay * (1.0 - math::exp(-x) * (1.0 + x))
 }
 
 /// Depth (m below the top of the crystalline crust) of the eclogite transition in `crust` at
@@ -400,6 +423,17 @@ mod tests {
         young.reheated = time - 5.0;
         assert!(moho_temperature(&params, &young, time, mantle) > t40 + 100.0);
         assert!(moho_temperature(&params, &mafic_column(200e3, time), time, mantle) <= mantle);
+    }
+
+    /// The felsic heat concentrated towards the top warms the Moho about half as much as the
+    /// same heat spread uniformly.
+    #[test]
+    fn felsic_heat_is_concentrated_towards_the_top() {
+        let (production, thickness) = (0.9e-6, 40e3);
+        let ratio = felsic_radiogenic_heating(production, thickness)
+            / (production * thickness * thickness / 2.0);
+        assert!((0.45..0.55).contains(&ratio), "{ratio}");
+        assert_eq!(felsic_radiogenic_heating(production, 0.0), 0.0);
     }
 
     /// The Moho temperature rises with the thickness at every age and with the mantle

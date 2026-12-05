@@ -10,7 +10,12 @@ def moho(h, felsic, age, Tm=1350.0):
     steady = scale * 0.030 * h / 2.5
     cooling = (Tm - 10) * math.erf(h / (2 * math.sqrt(1e-6 * max(age, 1) * MYR)))
     hf = h * felsic
-    rad = (0.9e-6 * hf * hf + 0.2e-6 * (h * h - hf * hf)) / 5
+    if hf > 0:
+        d = hf * 10 / 35; x = hf / d; a0 = 0.9e-6 * hf / (d * (1 - math.exp(-x)))
+        rf = a0 * d * d * (1 - math.exp(-x) * (1 + x))
+    else:
+        rf = 0
+    rad = (rf + 0.2e-6 * (h * h - hf * hf) / 2) / 2.5
     return min(Tm, 10 + max(steady, cooling) + rad)
 print("h_km felsic age  T_moho  z_ecl_km  ecl_km  tau_r  tau_d  tau_Myr")
 for felsic in (0.0, 0.3, 0.6):
