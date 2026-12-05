@@ -1,4 +1,9 @@
-# #240 results: the seafloor cap from a CO₂-dependent alteration depth
+# #240 results, round 1: the seafloor cap from a CO₂-dependent alteration depth
+
+> **Superseded** by [results.md](results.md) (round 2, 2026-12-05: uptake per m², placed by
+> area with a per-sample capacity, stacked on #239). Kept for the record. The caveat "thick
+> oceanic samples" below was wrongly called a coarse approximation: it was a modelling
+> simplification (no per-sample cap), not a grid effect, and round 2 removes it.
 
 Model: [plan.md](plan.md), with the changes after the [plan review](review-plan.md).
 Code `f22567b` (branch `agent/issue-240`; the later commits only guard a non-positive minimum pressure and add tests, with no change at the defaults), against #236's merged code `cb6ecbc` (`main` at
@@ -81,10 +86,12 @@ clamped at 3 nothing re-balances.
   (`alteration_depth_anchors_clamping_and_cap`, `seafloor_uptake_follows_the_cap`,
   `conservation_with_the_pressure_dependent_cap`, which takes the cycle from 0.5 to > 2 bar).
   No preset puts the planet at several bar.
-- **Thick oceanic samples:** the crust samples get their carbon by mass and are not capped
-  one by one (#234). The cap is on the law's mean per kg of new 7 km crust. A thickened
-  oceanic sample (up to 12 km) can therefore hold more per m² than `ρ X_cat d_alt`. This is a
-  coarse approximation; it does not bind today (max sample 0.16 mol/kg against 0.42).
+- **Thick oceanic samples:** the crust samples got their carbon by mass and were not capped
+  one by one (#234). The cap was on the law's mean per kg of new 7 km crust, so a thickened
+  oceanic sample (up to 12 km) could hold more per m² than `ρ X_cat d_alt`. This was a
+  modelling simplification, not a grid effect (an earlier version of this note wrongly called
+  it a coarse-grid approximation); round 2 caps every sample. It did not bind (max sample
+  0.16 mol/kg against 0.42).
 - **Fixed H.** H is the fixed 7 km of new crust (`tectonics::OCEANIC_THICKNESS`). Once #208
   phase 3 makes new crust thicker on a hotter mantle, H should follow it in the same formula
   (research §0).

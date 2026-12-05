@@ -36,8 +36,17 @@ ALT = re.compile(
     + r" Tmol/yr; altered crust to the mantle " + NUM + r" \| oceanic crust mol/kg: < 20 Myr "
     + NUM + r", 20–60 " + NUM + r", ≥ 60 " + NUM + r", max sample " + NUM
 )
-CAP = re.compile(r"seafloor cap: alteration depth " + NUM + r" m, " + NUM + r" mol/kg.*time=" + NUM)
-INIT = re.compile(r"uptake=" + NUM + r" mol/kg carbon=" + NUM + r" mol")
+CAP = re.compile(r"seafloor cap: alteration depth " + NUM + r" m, " + NUM + r" mol/m² \(" + NUM
+                 + r" mol/kg\), uptake " + NUM + r" mol/m², unplaced " + NUM + r" Tmol/yr.*time=" + NUM)
+PERM2 = re.compile(
+    r"altered sea floor per m² \(#240\): oceanic crust 10⁶ mol/m²: < 20 Myr " + NUM + r", 20–60 "
+    + NUM + r", ≥ 60 " + NUM + r", max sample " + NUM + r"; fullest sample " + NUM
+    + r" of its capacity \(alteration depth " + NUM + r" m\) \| since the last snapshot: spilled "
+    + NUM + r" mol in " + NUM + r" of " + NUM + r" steps, left in the reservoir " + NUM
+    + r" mol in " + NUM + r" steps, samples thinner than the alteration depth in " + NUM + r" steps"
+)
+WARN_THIN = re.compile(r"WARN.*seafloor alteration: ")
+INIT = re.compile(r"uptake=" + NUM + r" mol/(?:kg|m²) carbon=" + NUM + r" mol")
 FINISHED = re.compile(r"Finished in " + NUM + "s")
 ALT_NAMES = ["reservoir", "initial", "lost", "uptake", "eroded", "subducted", "conc_subducted",
              "crust_subducted", "stacked", "arc_wedge", "arc_carbonate", "arc_altered",
@@ -51,13 +60,18 @@ def mean(values):
 
 def seed(path):
     out = {}
-    carbon, res, temps, alts, caps = [], [], [], [], []
+    carbon, res, temps, alts, caps, perm2 = [], [], [], [], [], []
+    out["thin_warnings"] = 0
     time = 0.0
     for line in path.read_text().splitlines():
         if m := CARBON.search(line):
             carbon.append([f(x) for x in m.groups()])
             if c := CAP.search(line):
                 caps.append([f(x) for x in c.groups()])
+        elif m := PERM2.search(line):
+            perm2.append((time, [f(x) for x in m.groups()]))
+        elif WARN_THIN.search(line):
+            out["thin_warnings"] += 1
         elif m := SNAP.search(line):
             time = f(m.group(1))
         elif m := TEMP.search(line):
@@ -78,11 +92,26 @@ def seed(path):
     late_caps = [c for c in caps if 200 <= c[-1] <= 1000]
     if late_caps:
         out["d_alt"] = mean([c[0] for c in late_caps])
-        out["c_max"] = mean([c[1] for c in late_caps])
+        out["u_max"] = mean([c[1] for c in late_caps])
+        out["c_max"] = mean([c[2] for c in late_caps])
+        out["u_law"] = mean([c[3] for c in late_caps])
+        out["unplaced_rate"] = mean([c[4] for c in late_caps])
         out["d_alt_min"] = min(c[0] for c in caps if c[-1] > 0)
         out["d_alt_max"] = max(c[0] for c in caps if c[-1] > 0)
-        out["c_max_min"] = min(c[1] for c in caps if c[-1] > 0)
-        out["c_max_max"] = max(c[1] for c in caps if c[-1] > 0)
+        out["c_max_min"] = min(c[2] for c in caps if c[-1] > 0)
+        out["c_max_max"] = max(c[2] for c in caps if c[-1] > 0)
+    late_p = [v for t, v in perm2 if t >= 200]
+    if perm2:
+        for i, name in enumerate(["m2_young", "m2_mid", "m2_old", "m2_max", "fullest"]):
+            out[name] = mean([v[i] for v in late_p])
+        out["m2_max_run"] = max(v[3] for t, v in perm2)
+        out["fullest_run"] = max(v[4] for t, v in perm2)
+        out["spilled_total"] = sum(v[6] for t, v in perm2)
+        out["spill_steps"] = sum(v[7] for t, v in perm2)
+        out["steps"] = sum(v[8] for t, v in perm2)
+        out["unplaced_total"] = sum(v[9] for t, v in perm2)
+        out["unplaced_steps"] = sum(v[10] for t, v in perm2)
+        out["thin_steps"] = sum(v[11] for t, v in perm2)
     out["seafloor_share"] = out["seafloor"] / out["sinks"] if out["sinks"] else float("nan")
     if carbon:
         out["pco2_1000"] = carbon[-1][0]
@@ -136,14 +165,17 @@ def main():
     print("|---|---|---|")
     for key in ["pco2", "pco2_1000", "pco2_min", "pco2_max", "temperature", "phi", "sources",
                 "ridges", "arcs", "plumes", "metamorphic", "sinks", "land", "seafloor",
-                "seafloor_share", "d_alt", "d_alt_min", "d_alt_max", "c_max", "c_max_min",
-                "c_max_max", "init_uptake", "init_carbon", "uptake", "subducted",
+                "seafloor_share", "d_alt", "d_alt_min", "d_alt_max", "u_max", "c_max", "c_max_min",
+                "c_max_max", "u_law", "unplaced_rate", "m2_young", "m2_mid", "m2_old", "m2_max",
+                "m2_max_run", "fullest", "fullest_run", "spilled_total", "spill_steps", "steps",
+                "unplaced_total", "unplaced_steps", "thin_steps", "thin_warnings", "init_uptake", "init_carbon", "uptake", "subducted",
                 "conc_subducted", "conc_young", "conc_mid", "conc_old", "conc_max",
                 "arc_altered", "reservoir_min",
                 "altered_min", "altered_1000", "exogenic_1000", "sediment_1000",
                 "from_mantle_rate", "to_mantle_rate", "lost_1000", "max_residual_rel",
                 "seconds"]:
-        fmt = "{:.3g}" if key in ("max_residual_rel", "init_carbon") else "{:.3f}"
+        fmt = "{:.3g}" if key in ("max_residual_rel", "init_carbon", "u_max", "u_law",
+                                 "spilled_total", "unplaced_total") else "{:.3f}"
         print(f"| {key} | {show(base, key, fmt)} | {show(new, key, fmt)} |")
     print()
     print("| altered crust (new, 200–1000 Myr) | value |")

@@ -1,4 +1,6 @@
-# #240 plan: the seafloor uptake's cap from a CO₂-dependent alteration depth
+# #240 plan, round 1: the seafloor uptake's cap from a CO₂-dependent alteration depth
+
+> Round 2 (per m², per-sample cap): [plan-2.md](plan-2.md).
 
 Decided by Sebastian on #240; this plan only fixes the implementation. Background:
 [research.md](research.md). Project goal: an Earth-like planet, not Earth.
@@ -82,5 +84,5 @@ percent, so the sink is slightly stronger and the CO₂ settles somewhat lower. 
   while the CO₂ crosses the range. No extra simulation runs.
 - **Thick samples (finding 6):** the crust samples get their carbon by mass and are not capped
   individually (#234), so a thickened oceanic sample (up to 12 km) can hold more per m² than
-  `ρ X_cat d_alt`. This is a coarse approximation, and the cap applies to the uptake law's
-  mean per kg of new 7 km crust.
+  `ρ X_cat d_alt`. This is a modelling simplification (not a grid effect). Round 2
+  ([plan-2.md](plan-2.md)) removes it with a per-sample cap.
