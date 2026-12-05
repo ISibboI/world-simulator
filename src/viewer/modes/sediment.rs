@@ -331,8 +331,12 @@ mod tests {
         use super::super::super::plate_colors::PlateColors;
         use super::super::super::{Fields, arrows, cell_infos, surface_vertices};
         // Land at t = 0: under the start's larger ocean the continents start flooded (#208).
+        // Every run starts without sediment (#245): the first steps of erosion deposit some.
         let cli = crate::today_like_cli(&["--subdivisions", "3"]);
-        let planet = crate::build_planet(&cli).unwrap();
+        let mut planet = crate::build_planet(&cli).unwrap();
+        for _ in 0..10 {
+            planet.step(cli.dt);
+        }
         let cells = cell_infos(&planet);
         assert!(cells.iter().any(|cell| cell.sediment > 100.0));
         let mesh = planet.tectonics().mesh();

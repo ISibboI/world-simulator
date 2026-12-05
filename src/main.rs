@@ -205,13 +205,12 @@ struct Cli {
     #[arg(long)]
     lake_climate_contrast: bool,
 
-    /// CO₂ relative to the pre-industrial 280 ppm at the start; the greenhouse forcing becomes
-    /// 5.35 ln(ratio) W/m², plus 0.39 ln²(ratio) above 1 (at least −30 W/m², no CO₂), instead of
-    /// the default, which offsets the faint Sun of the start (~0.5 bar of CO₂, the atmosphere
-    /// after the early drawdown into the sea floor). The carbon of the sediment and the
-    /// sea-floor alteration that have not formed yet is added as CO₂ on top (#208, #239). The
-    /// planet is barren and starts right after its oceans rained out (1.5 times today's ocean, no
-    /// sediment, unaltered sea floor); see `presets`.
+    /// CO₂ relative to the pre-industrial 280 ppm at the start, instead of the start's exogenic
+    /// carbon inventory (2.5e21 mol, ~9 bar of CO₂ and ~10 bar at the surface; `--set
+    /// carbon.start_carbon=` changes it); the greenhouse forcing becomes 5.35 ln(ratio) W/m²,
+    /// plus 0.39 ln²(ratio) above 1 (at least −30 W/m², no CO₂). The planet is barren and starts
+    /// right after its oceans rained out (1.5 times today's ocean, no sediment, unaltered sea
+    /// floor); see `presets`.
     #[arg(long)]
     co2: Option<f64>,
 
@@ -671,7 +670,7 @@ fn build_planet(cli: &Cli) -> anyhow::Result<Planet> {
         greenhouse_forcing = parameters.temperature.greenhouse_forcing,
         continental_fraction = parameters.tectonics.continental_fraction,
         ocean_volume = parameters.tectonics.ocean_volume,
-        cover_carbonate = parameters.tectonics.initial_sediment.platform_carbonate,
+        start_carbon = parameters.carbon.start_carbon,
         "Planet presets (after the overrides; `--set temperature.solar_constant` does not \
          change the greenhouse forcing)"
     );
@@ -683,9 +682,6 @@ fn build_planet(cli: &Cli) -> anyhow::Result<Planet> {
         carbon,
         escape,
     } = parameters;
-    let mut params = params;
-    // Without the carbonate sediment (#200) the initial sediment carries no carbonate either.
-    params.initial_sediment.carbonate &= carbon.carbonate_sediment;
     let simulation = Simulation::new(mesh, cli.plates(), params, cli.seed);
     let erosion = (!cli.no_erosion).then_some(erosion);
     let mut planet = Planet::new(
@@ -2633,18 +2629,19 @@ fn log_sediment_reservoirs(statistics: &PlanetStatistics) {
 }
 
 /// Test-only overrides for a start with land at t = 0 (#245): today's ocean instead of the
-/// start's 1.5 times as much, under which the continents start mostly flooded, and the generated
-/// sediment cover on an altered sea floor instead of their carbon as CO₂, as the removed
-/// `--present-day-start` gave. For tests of the view that need land, lakes or sediment at once;
-/// not a start of the simulation.
+/// start's 1.5 times as much, under which the continents start mostly flooded, on an altered sea
+/// floor, with the CO₂ of the forcing that offsets the faint Sun (+61.8 W/m², ~0.5 bar) instead
+/// of the start's inventory, as the removed `--present-day-start` gave (without its generated
+/// sediment cover). For tests of the view that need land or lakes at once; not a start of the
+/// simulation.
 #[cfg(test)]
 pub(crate) const TODAY_LIKE_START: [&str; 8] = [
     "--set",
     "ocean_volume=1.335e18",
     "--set",
-    "initial_sediment.enabled=1",
+    "carbon.start_carbon=0",
     "--set",
-    "initial_sediment.dissolved=0",
+    "temperature.greenhouse_forcing=61.76337115072935",
     "--set",
     "carbon.unaltered_start=0",
 ];
@@ -2674,9 +2671,9 @@ mod tests {
         assert_eq!(long.run_duration(), 5904.0);
     }
 
-    /// The start has 1.5 times today's ocean (#208) and 40% continental crust, and no sediment;
-    /// `--continental-fraction` and `--set` override them, e.g. the test-only start with
-    /// today's ocean and sediment cover ([`TODAY_LIKE_START`]).
+    /// The start has 1.5 times today's ocean (#208), 40% continental crust and its exogenic
+    /// carbon (~9 bar of CO₂); `--continental-fraction` and `--set` override them, e.g. the
+    /// test-only start with today's ocean ([`TODAY_LIKE_START`]).
     #[test]
     fn the_start_and_its_overrides() {
         let start = |args: &[&str]| {
@@ -2690,23 +2687,14 @@ mod tests {
         let close =
             |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() < 1e-12 && (b - d).abs() < 1e-12;
         assert!(close(start(&[]), (0.4, 1.5)));
-        // The start has no sediment; the test-only start has its generated cover.
-        let cover = |args: &[&str]| {
-            let cli = Cli::parse_from([&["world-simulator"], args].concat());
-            cli.parameters()
-                .unwrap()
-                .0
-                .tectonics
-                .initial_sediment
-                .enabled
-        };
-        assert!(!cover(&[]));
-        assert!(cover(&TODAY_LIKE_START));
+        let (parameters, _) = Cli::parse_from(["world-simulator"]).parameters().unwrap();
+        assert_eq!(parameters.carbon.start_carbon, presets::START_CARBON);
+        assert!(parameters.carbon.unaltered_start);
         assert!(close(start(&TODAY_LIKE_START), (0.4, 1.0)));
         let today_like = today_like_cli(&[]);
         let (parameters, _) = today_like.parameters().unwrap();
         assert!(!parameters.carbon.unaltered_start);
-        assert!(!parameters.tectonics.initial_sediment.dissolved);
+        assert_eq!(parameters.carbon.start_carbon, 0.0);
         assert!(close(start(&["--continental-fraction", "0.3"]), (0.3, 1.5)));
         assert!(close(
             start(&["--set", "ocean_volume=1.335e18"]),
