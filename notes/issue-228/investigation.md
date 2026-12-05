@@ -127,7 +127,7 @@ eclogite counts at crust density, so the transient isostatic sign is wrong (Eart
 eclogitisation, uplift on removal); the end state is right. Crust thinner than the transition depth is never
 affected, so normal oceanic, arc and continental crust are unchanged.
 
-## 4. Draft result (v1, before the review fixes)
+## 4. Draft result (v1, before the review fixes; final numbers in `results.md`)
 
 8 seeds × 1000 Myr (`agent-scratch/runs/v1`):
 
