@@ -1782,7 +1782,7 @@ impl Planet {
             years: dt * 1e6,
             tropical_temperatures: &temperatures,
             co2_pressure: self.carbon.state().pressure,
-            sun_age: crate::sun::age_of_run(self.temperature.params().epoch, time),
+            sun_age: crate::sun::age_of_run(time),
             planet_radius: self.planet_radius,
             ocean_volume: self.tectonics.ocean_volume(),
             volcanic_degassing: self.carbon.state().arc_plume_mantle_degassing,

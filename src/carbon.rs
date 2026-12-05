@@ -52,7 +52,7 @@ const ZERO_CELSIUS: f64 = 273.15;
 const SEA_WATER_FREEZING: f64 = -1.8;
 
 /// Parameters of the carbon cycle; the defaults describe today's Earth (with plants, see
-/// [`crate::presets::Biosphere`] for a barren planet). Rates in mol C per year.
+/// [`crate::presets::barren`] for the barren planet of every run). Rates in mol C per year.
 #[derive(Clone, Debug)]
 pub struct CarbonParams {
     /// Whether the CO₂ follows the carbon cycle (`--no-carbon-cycle` turns it off): otherwise

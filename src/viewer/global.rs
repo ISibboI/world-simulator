@@ -256,12 +256,11 @@ pub const SPARKLINE_POINTS: usize = 160;
 /// Size of a sparkline in points.
 const SPARKLINE_SIZE: egui::Vec2 = egui::vec2(64.0, 16.0);
 
-/// What the planet panel shows: the global state of the displayed state, when that is (Myr)
-/// and the run's epoch, and the series of the sparklines.
+/// What the planet panel shows: the global state of the displayed state, when that is (Myr),
+/// and the series of the sparklines.
 pub struct PlanetView<'a> {
     pub global: &'a GlobalStatus,
     pub time: f64,
-    pub epoch: f64,
     pub series: &'a Series,
 }
 
@@ -420,8 +419,8 @@ fn value(value: f32, format: impl FnOnce(f32) -> String) -> String {
 /// On a `narrow` panel the sparklines get rows of their own, under their values.
 fn planet_rows(ui: &mut egui::Ui, view: &PlanetView, narrow: bool) {
     let global = view.global;
-    let sun = crate::sun::Sun::of_run(view.epoch, view.time);
-    let epoch = view.epoch + view.time / 1000.0;
+    let sun = crate::sun::Sun::of_run(view.time);
+    let epoch = view.time / 1000.0;
     // Beside the value, or on a narrow screen under it, so that the panel fits.
     let spark = |ui: &mut egui::Ui, of: fn(&GlobalStatus) -> f32| {
         if narrow {
@@ -443,8 +442,8 @@ fn planet_rows(ui: &mut egui::Ui, view: &PlanetView, narrow: bool) {
                 ui,
                 "Epoch",
                 format!("{epoch:.3} Gyr"),
-                "Gyr after the earliest start of a run (epoch 4 is the present day of the solar \
-                 model; --epoch sets the start).",
+                "Gyr after the start of the run, right after the oceans rained out (4.0 Ga; \
+                 epoch 4 is the present day of the solar model).",
             );
             ui.end_row();
             row(

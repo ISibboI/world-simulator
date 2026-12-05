@@ -1,7 +1,15 @@
-//! The sediment cover of the initial planet.
+//! The sediment cover of an initial planet with a history.
+//!
+//! Every run starts right after the oceans rained out, without sediment (#239, #245; see
+//! [`crate::presets::Start`]), so the cover is off at the start (`enabled` false). The generator
+//! still runs there to measure the carbonate such a cover would hold
+//! ([`InitialSedimentParams::dissolved`]): that carbon starts as CO₂ of the atmosphere and the
+//! ocean, so the surface carbon of the start is about that of a planet with a history. `--set initial_sediment.enabled=1` puts the cover
+//! on the planet instead (tests and diagnostics; the struct default, which the tectonic unit
+//! tests use).
 //!
 //! A planet with an ocean and continents has a sedimentary shell from its earlier history; the
-//! initial conditions place one where the processes that build it on Earth would have put it:
+//! generator places one where the processes that build it on Earth would have put it:
 //!
 //! * **Pelagic sediment** on oceanic crust accumulates while the crust ages: carbonate ooze while
 //!   the sea floor lies above the carbonate compensation depth (CCD), then only red clay and
@@ -50,7 +58,8 @@ pub enum PlatformEmplacement {
 /// [`SEDIMENT_ROCK_DENSITY`]) per Myr: 1 m/Myr ≈ 0.2 g/cm²/kyr of mass accumulation.
 #[derive(Clone, Debug)]
 pub struct InitialSedimentParams {
-    /// Whether the initial planet has a sediment cover (otherwise it starts bare).
+    /// Whether the initial planet has a sediment cover (otherwise it starts bare, as every run
+    /// does, see [`crate::presets::Start::apply_state`]).
     pub enabled: bool,
     /// Depth (m) of the carbonate compensation depth: ~4.5 km in today's oceans (Pacific
     /// ~4.2–4.5, Atlantic ~5 km).

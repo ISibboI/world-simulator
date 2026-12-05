@@ -75,7 +75,7 @@ pub const SOURCES: [&str; 5] = [
 ];
 
 /// Parameters of the cloud nuclei; the defaults are pre-industrial Earth with life (see
-/// [`crate::presets::Biosphere`] for a barren planet).
+/// [`crate::presets::barren`] for the barren planet of every run).
 #[derive(Clone, Debug)]
 pub struct AerosolParams {
     /// Whether the cloud nuclei change the albedos; otherwise the calibrated albedos apply.

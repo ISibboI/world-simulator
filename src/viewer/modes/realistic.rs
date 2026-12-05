@@ -14,7 +14,7 @@
 //!   with the moisture index (precipitation over potential evaporation) and the warmth of the
 //!   warmest month, from steppe and grassland to forest; tundra where the summers are cold;
 //!   bare rock above the tree line of high mountains;
-//! - **A barren planet** (`--biosphere abiotic`): no vegetation or tundra; bare ground by the
+//! - **A barren planet** (every run since #245): no vegetation or tundra; bare ground by the
 //!   crust's rock type (basalt, andesite, granite, metasediment; fresh rock on high land), under
 //!   sediment plains and pale, unoxidised sand where arid ([`barren_ground`]); water without
 //!   plankton, blue rather than turquoise or green ([`Waters::BARREN`]). See
@@ -1960,19 +1960,11 @@ mod tests {
     #[test]
     fn the_lake_ice_drawn_is_the_temperature_models() {
         use crate::viewer::history::codec::Planes;
-        use clap::Parser;
         // Seed 1: lakes on the model's lake ice after STEPS, frozen in January and open in July
         // (seed 0 has no lakes yet with #213's start; the seed and STEPS change when the climate
         // of the first steps does, e.g. with #207's snow or #232's active carbon cycle; today's
         // continents, #208, for land enough to hold lakes).
-        let cli = crate::Cli::parse_from([
-            "world-simulator",
-            "--subdivisions",
-            "4",
-            "--seed",
-            "1",
-            "--present-day-start",
-        ]);
+        let cli = crate::today_like_cli(&["--subdivisions", "4", "--seed", "1"]);
         let mut planet = crate::build_planet(&cli).unwrap();
         for _ in 0..STEPS {
             planet.step(cli.dt);
@@ -2318,14 +2310,8 @@ mod tests {
     fn the_detail_mesh_carries_the_layers_of_its_corners() {
         use super::super::super::plate_colors::PlateColors;
         use super::super::super::{Fields, plate_infos, surface_vertices};
-        use clap::Parser;
-        // Today's ocean: under the young planet's larger ocean the continents start flooded (#208).
-        let cli = crate::Cli::parse_from([
-            "world-simulator",
-            "--subdivisions",
-            "3",
-            "--present-day-start",
-        ]);
+        // Land at t = 0: under the start's larger ocean the continents start flooded (#208).
+        let cli = crate::today_like_cli(&["--subdivisions", "3"]);
         let planet = crate::build_planet(&cli).unwrap();
         let cells = super::super::super::cell_infos(&planet);
         let plates = plate_infos(&planet);

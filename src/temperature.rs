@@ -133,10 +133,6 @@ pub struct TemperatureParams {
     /// The orbit; its solar constant is the one at the start of the run (time 0), which the sun's
     /// brightening raises during the run.
     pub orbit: OrbitParams,
-    /// The epoch of the run's start (`--epoch`, see [`crate::presets::Epoch`]), from which
-    /// [`crate::sun::age_of_run`] gives the age of the sun; today ([`crate::sun::PRESENT_EPOCH`])
-    /// in the struct default; a run starts at epoch 0 unless `--epoch` says otherwise (#190).
-    pub epoch: f64,
     /// Scales the ageing of the sun during the run (the simulated time it sees): 1 follows the
     /// sun model ([`crate::sun::brightening`], ~1% per 100 Myr), 0 keeps the solar constant of
     /// the start. The view always shows the unscaled sun model.
@@ -319,7 +315,6 @@ impl Default for TemperatureParams {
     fn default() -> Self {
         Self {
             orbit: OrbitParams::default(),
-            epoch: crate::sun::PRESENT_EPOCH,
             solar_brightening: 1.0,
             radiation_a: 203.3,
             radiation_b: 2.09,
@@ -383,8 +378,9 @@ impl TemperatureParams {
     /// sun's brightening since then (scaled by [`Self::solar_brightening`]). Exactly the start's
     /// at time 0.
     pub fn solar_constant(&self, time: f64) -> f64 {
-        let start = crate::sun::age_of_run(self.epoch, 0.0);
-        let now = crate::sun::age_of_run(self.epoch, self.solar_brightening * time);
+        let start = crate::sun::age_of_run(0.0);
+        let now = crate::sun::age_of_run(self.solar_brightening * time);
+
         self.orbit.solar_constant * crate::sun::brightening(start, now)
     }
 
