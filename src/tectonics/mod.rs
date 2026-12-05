@@ -3236,6 +3236,8 @@ mod tests {
     #[test]
     fn cover_budget_records_surface_changes_and_metamorphism() {
         let mut simulation = simulation(3);
+        // Every run starts bare (#245): a cover for the cohort to track.
+        simulation.seed_carbonate_cover(1000.0, 0.0);
         simulation.step(1.0);
         simulation.start_cover_cohort();
         let cells = simulation.mesh.len();
