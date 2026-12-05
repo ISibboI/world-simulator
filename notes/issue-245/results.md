@@ -1,5 +1,9 @@
 # Issue #245: results
 
+**Superseded in part (PR #250, Sebastian's decisions):** the start's carbon is now one explicit
+inventory (10 bar of CO₂) and `initial_sediment.rs` is removed; see
+[results-start-carbon.md](results-start-carbon.md). The rest below still holds.
+
 Every run now starts at epoch 0, right after the oceans rained out, with a barren planet.
 
 ## Removed

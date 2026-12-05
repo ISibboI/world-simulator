@@ -44,7 +44,7 @@ Means of 8 seeds (per-seed table: `analyse.py` on the run directories, all seeds
 | sediment carbonate at 1000 Myr | 1.33 × 10²¹ mol | 1.45 × 10²¹ mol |
 | global mean T, 200–1000 Myr | 18.4 °C | 18.5 °C |
 | permanent ice, 200–1000 Myr | 0.68% | 0.70% (0% in the first ~100 Myr) |
-| land, 50–1000 Myr | 19.9% | 21.9% (scatter between seeds 13–28%) |
+| land, 200–1000 Myr | 19.9% | 21.9% (scatter between seeds 13–28%) |
 | carbon closure residual (end) | 6.3 × 10⁻¹⁴ | 6.8 × 10⁻¹⁴ of the reservoirs |
 | water lost to space in 1000 Myr | 2.63 × 10¹⁷ kg | 2.47 × 10¹⁷ kg (0.012% of the ocean) |
 | max stratospheric H₂O | 2.7 × 10⁻⁶ | 2.6 × 10⁻⁶ |
