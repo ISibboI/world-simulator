@@ -13,8 +13,8 @@
 //! - [`Start`]: the planet right after its oceans condensed. The Sun is that of epoch 0 (Gough,
 //!   1981; it then brightens with the simulated time, #149); the ocean is 1.5 times today's
 //!   ([`EARLY_OCEAN_FACTOR`]), there is no sediment yet, the sea floor is unaltered, and the
-//!   exogenic carbon is a prescribed inventory ([`START_CARBON`]: ~9 bar of CO₂, ~10 bar at the
-//!   surface), or the CO₂ of `--co2`.
+//!   exogenic carbon is a prescribed inventory ([`START_CARBON`]: 10 bar of CO₂), or the CO₂ of
+//!   `--co2`.
 //!
 //! The CO₂ of the start and its forcing are the start of the carbon cycle ([`crate::carbon`],
 //! #154), which then changes them during the run (`--no-carbon-cycle` keeps the forcing).
@@ -167,13 +167,13 @@ pub fn barren(
 }
 
 /// The exogenic carbon (mol) of the start, in the atmosphere and the ocean (#245; Sebastian's
-/// decision on #250: one explicit number, ~10 bar at the surface; [`CarbonParams::start_carbon`],
-/// `--set carbon.start_carbon=`): 2.5 × 10²¹ mol. By the model's atmosphere–ocean partition
-/// ([`crate::carbon::exogenic_carbon`]) with the start's 1.5× ocean it gives 9.06 bar of CO₂
-/// (1.61 × 10²¹ mol in the air, the rest dissolved), ~10 bar at the surface with the ~1 bar of
-/// N₂ background, and a forcing of +97.6 W/m², far beyond the fit of [`co2_forcing`] (valid to
-/// 36 times today's CO₂; this is ~32 000 times). The climate model itself keeps a 1 atm
-/// atmosphere (#243, #247).
+/// decision on #250: one explicit number, 10 bar of CO₂; [`CarbonParams::start_carbon`],
+/// `--set carbon.start_carbon=`): 2.75 × 10²¹ mol. By the model's atmosphere–ocean partition
+/// ([`crate::carbon::exogenic_carbon`]) with the start's 1.5× ocean it gives 10.0 bar of CO₂
+/// (1.79 × 10²¹ mol in the air, the rest dissolved) and a forcing of +99.0 W/m², far beyond the
+/// fit of [`co2_forcing`] (valid to 36 times today's CO₂; this is ~36 000 times). The other
+/// gases keep their background; #247 is to set their start explicitly. The climate model itself
+/// keeps a 1 atm atmosphere (#243, #247).
 ///
 /// Right after the oceans rained out, the carbon that a planet with a history keeps in
 /// sedimentary carbonate and altered sea floor is still CO₂ of the atmosphere and the ocean
@@ -185,7 +185,7 @@ pub fn barren(
 /// unaltered sea floor, then reduces. Before #245 the start's CO₂ was derived (the forcing that
 /// offsets the faint Sun, the carbonate of a generated sediment cover and the seafloor law's
 /// alteration of the start's sea floor: ~1.7 bar, 5.2 × 10²⁰ mol plus the sea floor's share).
-pub const START_CARBON: f64 = 2.5e21;
+pub const START_CARBON: f64 = 2.75e21;
 
 /// The ocean volume at the start relative to today's (#208, #239): 1.5. A hotter mantle stores
 /// less water in its minerals (Dong et al., 2021, AGU Adv. 2: 2.3 ocean masses today, 0.7 for a
@@ -503,7 +503,7 @@ mod tests {
         assert_eq!(parameters.temperature.solar_constant(500.0), 1300.0);
     }
 
-    /// The start's inventory gives ~9 bar of CO₂ (~10 bar at the surface) by the model's
+    /// The start's inventory gives 10 bar of CO₂ by the model's
     /// atmosphere–ocean partition, with the start's ocean; its forcing is far beyond the fit.
     #[test]
     fn the_start_carbon_gives_about_ten_bar() {
@@ -518,9 +518,9 @@ mod tests {
                 area,
             )
         };
-        assert!(carbon(9.0) < START_CARBON && START_CARBON < carbon(9.2));
-        let forcing = co2_forcing(9.06 / crate::carbon::REFERENCE_PRESSURE);
-        assert!((97.0..98.5).contains(&forcing), "{forcing}");
+        assert!(carbon(9.95) < START_CARBON && START_CARBON < carbon(10.05));
+        let forcing = co2_forcing(10.0 / crate::carbon::REFERENCE_PRESSURE);
+        assert!((98.5..99.5).contains(&forcing), "{forcing}");
     }
 
     #[test]
