@@ -598,9 +598,15 @@ fn layers(cell: &CellInfo, season: Period, abiotic: bool, closed_lake: bool) -> 
         cover *= 1.0 - playa;
     }
     // Bump relief: high land and young orogens are rugged; an ice sheet buries most of it.
+    // Only crust that went through an orogeny counts: the thermotectonic deficit of the start's
+    // belts and of a collision's lower plate (#214) leaves no mountains.
+    let orogen = if cell.since_orogeny.is_finite() {
+        cell.orogenic.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let relief = if land {
-        (smoothstep(300.0, 3000.0, cell.elevation) * 0.7 + 0.3 * cell.orogenic.clamp(0.0, 1.0))
-            .clamp(0.0, 1.0)
+        (smoothstep(300.0, 3000.0, cell.elevation) * 0.7 + 0.3 * orogen).clamp(0.0, 1.0)
             * (1.0 - 0.6 * permanent)
     } else {
         0.0
@@ -2099,6 +2105,7 @@ mod tests {
                 CellInfo {
                     drainage: CellInfo::drainage_bits(Some(0), false, false, 0.0),
                     orogenic: 1.0,
+                    since_orogeny: 10.0,
                     ..cell_at(200.0 + 4000.0 * (-x * x).exp())
                 }
             })

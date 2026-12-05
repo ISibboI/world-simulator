@@ -89,8 +89,12 @@ pub struct Crust {
     /// and passed on in mixtures only as continental lithosphere (see [`Crust::mix_orogeny`]);
     /// the lithosphere keeps it when it is thinned later.
     pub orogeny: f64,
-    /// Remaining orogenic weakening of the sample's lithosphere (0 to 1): 1 where a collision,
-    /// suture or accretion marks the sample ([`Crust::orogeny`]); the crust-mass-weighted mean
+    /// Remaining thermotectonic deficit of the sample's continental lithosphere (0 to 1), the
+    /// normalised shortfall of its thickness against cratonic lithosphere (#214, see
+    /// `weak_zones::continental_strength`): 1 where a collision, suture or accretion marks the
+    /// sample ([`Crust::orogeny`]) and in proportion to the shortening of deforming plates;
+    /// at the start it follows the thermotectonic age of the initial continents (old craton
+    /// nuclei, young belts; `weak_zones::initial_thermotectonic_deficit`); the crust-mass-weighted mean
     /// of the contributors where samples are merged or split (merging plates, stretching
     /// rifts, healing gaps), so that a mixing does not turn a little orogenic lithosphere into
     /// a whole sample of it; and decaying as the deformed lithosphere cools and re-thickens
@@ -107,6 +111,15 @@ pub struct Crust {
     /// lithosphere) and heals like it. Rifts that opened (rifted margins) and arms that did
     /// not (failed rifts, aulacogens) keep it as an inherited weak zone (see `weak_zones`).
     pub rifted: f64,
+    /// Mass fraction of the sample's continental lithosphere that rests on a depleted cratonic
+    /// keel (0 to 1, #214): the chemically depleted, buoyant, dry mantle root of Archean
+    /// lithosphere (Jordan 1978; Lee, Luffi & Chin 2011), which lets the lithosphere re-thicken
+    /// to cratonic thickness after a thermotectonic event; fertile lithosphere is held at the
+    /// plate thickness by small-scale convection, like the sea floor (see
+    /// `weak_zones::continental_strength`). Set at the start for the craton nuclei; mixed by mass
+    /// like [`Crust::orogenic`] (only on continental lithosphere), never formed or destroyed
+    /// otherwise.
+    pub craton: f64,
     /// Simulated time in Myr to which a plume last reset the thermal age of the lithosphere,
     /// or [`NO_REHEATING`]: a plume heats and thins the lithosphere above it as if it had
     /// formed at this time (thermal rejuvenation), and it cools again from there. Carried with
@@ -484,18 +497,27 @@ impl Crust {
     /// `orogenic` is the mass fraction of the mixture that stands on orogenic lithosphere (see
     /// [`Crust::orogenic`]).
     ///
-    /// `rifted` is the mass-weighted extension fabric of the mixture ([`Crust::rifted`]),
-    /// passed on in the same way.
-    pub(super) fn mix_orogeny(&mut self, orogeny: f64, orogenic: f64, rifted: f64) {
+    /// `rifted` is the mass-weighted extension fabric of the mixture ([`Crust::rifted`]) and
+    /// `craton` its mass-weighted cratonic keel ([`Crust::craton`]), passed on in the same way.
+    pub(super) fn mix_orogeny(&mut self, orogeny: f64, orogenic: f64, rifted: f64, craton: f64) {
         if self.is_continental_origin() {
             self.orogeny = self.orogeny.max(orogeny);
             self.orogenic = orogenic.clamp(0.0, 1.0);
             self.rifted = rifted.clamp(0.0, 1.0);
+            self.craton = craton.clamp(0.0, 1.0);
         } else {
             self.orogeny = NO_OROGENY;
             self.orogenic = 0.0;
             self.rifted = 0.0;
+            self.craton = 0.0;
         }
+    }
+
+    /// Marks the sample's lithosphere as freshly reworked (thermotectonic deficit 1, see
+    /// [`Crust::orogenic`]) without recording an orogeny of its crust ([`Crust::orogeny`]): the
+    /// lower plate's leading edge in a collision.
+    pub(super) fn mark_reworked(&mut self) {
+        self.orogenic = 1.0;
     }
 
     /// Marks the sample as deformed in an orogeny at `time` (Myr).
@@ -785,6 +807,7 @@ pub(super) fn new_oceanic_crust(time: f64) -> Crust {
         metasediment: 0.0,
         orogeny: NO_OROGENY,
         orogenic: 0.0,
+        craton: 0.0,
         rifted: 0.0,
         reheated: NO_REHEATING,
         cohort: Cohort::NONE,
@@ -847,23 +870,27 @@ mod tests {
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
         };
         // A share of an old belt mixed in: the latest orogeny, a part of the lithosphere.
-        crust.mix_orogeny(-500.0, 0.2, 0.0);
+        crust.mix_orogeny(-500.0, 0.2, 0.0, 0.0);
         assert_eq!((crust.orogeny, crust.orogenic), (-500.0, 0.2));
         // An older mark does not replace the time.
-        crust.mix_orogeny(-800.0, 0.3, 0.0);
+        crust.mix_orogeny(-800.0, 0.3, 0.0, 0.6);
         assert_eq!((crust.orogeny, crust.orogenic), (-500.0, 0.3));
+        // The cratonic keel is passed on in the same way.
+        assert_eq!(crust.craton, 0.6);
         // A collision at the sample deforms all of it.
         crust.mark_orogeny(-100.0);
         assert_eq!((crust.orogeny, crust.orogenic), (-100.0, 1.0));
         // Oceanic lithosphere carries no mark.
         let mut ocean = new_oceanic_crust(-50.0);
-        ocean.mix_orogeny(-100.0, 0.5, 0.0);
+        ocean.mix_orogeny(-100.0, 0.5, 0.0, 0.8);
         assert_eq!((ocean.orogeny, ocean.orogenic), (NO_OROGENY, 0.0));
+        assert_eq!(ocean.craton, 0.0);
     }
 
     #[test]
@@ -913,6 +940,7 @@ mod tests {
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -944,12 +972,13 @@ mod tests {
             metasediment: 0.0,
             orogeny: 200.0,
             orogenic: 1.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
         };
         let mut mixed = belt;
-        mixed.mix_orogeny(400.0, 0.3, 0.0);
+        mixed.mix_orogeny(400.0, 0.3, 0.0, 0.0);
         assert_eq!(mixed.orogeny, 400.0);
         assert_eq!(mixed.orogenic, 0.3);
         // A metamorphosed wedge on oceanic basement is felsic and buoyant as a whole, but its
@@ -957,7 +986,7 @@ mod tests {
         let mut wedge = new_oceanic_crust(-100.0);
         wedge.add_crust(15_000.0, METASEDIMENT_DENSITY, (1.0, 1.0), 75_000.0);
         assert!(wedge.is_continental_origin_column() && wedge.is_oceanic());
-        wedge.mix_orogeny(400.0, 0.3, 0.0);
+        wedge.mix_orogeny(400.0, 0.3, 0.0, 0.0);
         assert_eq!(wedge.orogeny, NO_OROGENY);
         assert_eq!(wedge.orogenic, 0.0);
     }
@@ -975,6 +1004,7 @@ mod tests {
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
