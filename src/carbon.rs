@@ -146,9 +146,11 @@ pub struct CarbonParams {
     pub seafloor_alteration_depth_max: f64,
     pub seafloor_alteration_pressure_min: f64,
     pub seafloor_alteration_pressure_max: f64,
-    /// Latitude (degrees) poleward of which the ocean's surface sets the bottom water
-    /// temperature.
+    /// Latitude (degrees) poleward of which the annual-mean sea-surface temperature was the
+    /// bottom water before the deep ocean's box model (#257); now only a diagnostic in the log.
     pub deep_water_latitude: f64,
+    /// The deep ocean's box model, which sets the bottom water (#257).
+    pub deep_ocean: crate::deep_ocean::DeepOceanParams,
     /// Dissolved inorganic carbon of the ocean at today's CO₂ (mol/kg) and the solubility of
     /// CO₂ (mol/(kg bar)).
     pub ocean_dic: f64,
@@ -255,6 +257,7 @@ impl Default for CarbonParams {
             seafloor_alteration_pressure_min: 0.1,
             seafloor_alteration_pressure_max: 100.0,
             deep_water_latitude: 55.0,
+            deep_ocean: crate::deep_ocean::DeepOceanParams::default(),
             ocean_dic: 2.0e-3,
             co2_solubility: 0.04,
             climate_sensitivity: 0.8,
@@ -341,6 +344,8 @@ impl CarbonParams {
             "seafloor_alteration_pressure_min" => &mut self.seafloor_alteration_pressure_min,
             "seafloor_alteration_pressure_max" => &mut self.seafloor_alteration_pressure_max,
             "deep_water_latitude" => &mut self.deep_water_latitude,
+            "deep_ocean_diffusivity" => &mut self.deep_ocean.diffusivity,
+            "deep_ocean_overturning" => &mut self.deep_ocean.overturning,
             "ocean_dic" => &mut self.ocean_dic,
             "co2_solubility" => &mut self.co2_solubility,
             "climate_sensitivity" => &mut self.climate_sensitivity,
@@ -661,6 +666,9 @@ pub struct StepInput<'a> {
     pub land: &'a [LandCell],
     /// Bottom water temperature in °C (before the predicted change).
     pub deep_water_temperature: f64,
+    /// Change of the bottom water per kelvin of the predicted surface warming (#257): 1 while
+    /// its source is above the freezing point, less once it is at it.
+    pub deep_water_sensitivity: f64,
     /// Mass of the ocean in kg.
     pub ocean_mass: f64,
     /// Area of the planet in m².
@@ -1002,7 +1010,7 @@ impl CarbonCycle {
                 params,
                 &cells,
                 rates.ridge_area,
-                input.deep_water_temperature,
+                (input.deep_water_temperature, input.deep_water_sensitivity),
                 phi,
                 x,
                 warming,
@@ -1071,8 +1079,13 @@ impl CarbonCycle {
         }
         // The law's uptake per m² of new sea floor at the step's CO₂ and bottom water, for the
         // sea floor of the start (#234).
-        let law_seafloor_uptake =
-            seafloor_uptake(params, phi, x_new, input.deep_water_temperature, predicted);
+        let law_seafloor_uptake = seafloor_uptake(
+            params,
+            phi,
+            x_new,
+            input.deep_water_temperature,
+            input.deep_water_sensitivity * predicted,
+        );
         if params.slab_age > 0.0 && ridge_crust > 0.0 {
             let uptake = sinks.seafloor / ridge_crust;
             let weight = 1.0 - math::exp(-input.years / (params.slab_age * 1e6));
@@ -1180,7 +1193,7 @@ fn sinks(
     params: &CarbonParams,
     cells: &[WeatheringCell],
     ridge_area: f64,
-    deep_water_temperature: f64,
+    (deep_water_temperature, deep_water_sensitivity): (f64, f64),
     phi: f64,
     x: f64,
     warming: f64,
@@ -1199,7 +1212,14 @@ fn sinks(
         supply += cell.area * cell.supply;
     }
     // New sea floor (m²/yr) times its uptake (mol/m²).
-    let seafloor = ridge_area * seafloor_uptake(params, phi, x, deep_water_temperature, warming);
+    let seafloor = ridge_area
+        * seafloor_uptake(
+            params,
+            phi,
+            x,
+            deep_water_temperature,
+            deep_water_sensitivity * warming,
+        );
     let intensity = if supply > 0.0 { land / supply } else { 0.0 };
     (Sinks { land, seafloor }, intensity)
 }
@@ -1357,6 +1377,7 @@ mod tests {
             drivers,
             land,
             deep_water_temperature: 2.0,
+            deep_water_sensitivity: 1.0,
             ocean_mass: OCEAN,
             planet_area: AREA,
             sunlight_change: 0.0,
@@ -1836,7 +1857,7 @@ mod tests {
                 &params,
                 &[],
                 ridge_crust / NEW_CRUST_AREAL_MASS,
-                deep,
+                (deep, 1.0),
                 1.0,
                 x,
                 0.0,
@@ -1851,7 +1872,7 @@ mod tests {
             &params,
             &[],
             65e12 / NEW_CRUST_AREAL_MASS,
-            2.0,
+            (2.0, 1.0),
             1.0,
             0.0,
             0.0,

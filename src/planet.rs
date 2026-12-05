@@ -9,6 +9,7 @@ use tracing::{debug, debug_span, info, warn};
 
 use crate::carbon::{CarbonCycle, CarbonParams, CarbonState, LandCell, StepInput};
 use crate::climate::{Climate, ClimateParams, WaterCycle};
+use crate::deep_ocean::{DeepOcean, OceanCell};
 use crate::erosion::{
     CrustClass, ErosionParams, Hydrology, RegolithStats, Surface, SurfaceWater, WaveErosion, erode,
 };
@@ -65,9 +66,13 @@ pub struct Planet {
     temperature: TemperatureModel,
     /// The carbon cycle, which sets the greenhouse forcing (#154).
     carbon: CarbonCycle,
-    /// Cells poleward of [`CarbonParams::deep_water_latitude`], whose ocean sets the bottom
-    /// water temperature.
+    /// Cells poleward of [`CarbonParams::deep_water_latitude`], whose ocean set the bottom
+    /// water before the box model (#257): the old diagnostic, only logged.
     deep_water_cells: Vec<bool>,
+    /// The deep ocean's box model of the last step (#257), whose deep temperature is the bottom
+    /// water of the carbon cycle, and the old diagnostic (°C) for comparison.
+    deep_ocean: DeepOcean,
+    old_deep_water_temperature: f64,
     /// The loss of water to space (#210).
     escape: Escape,
     /// Cells within [`EscapeParams::tropics_latitude`], whose ocean sets the cold trap.
@@ -527,6 +532,8 @@ pub struct PlanetStatistics {
     pub day_length: f64,
     /// The carbon cycle after the last step (#154): CO₂, forcing, sources and sinks.
     pub carbon: CarbonState,
+    /// The deep ocean's box model of the last step (#257).
+    pub deep_ocean: DeepOcean,
     /// The escape after the last step (#210); `None` when it is off.
     pub escape: Option<EscapeState>,
     /// Fraction of the surface covered by permanent ice (sea ice, ice sheets, perennial snow).
@@ -736,6 +743,8 @@ impl Planet {
             temperature,
             carbon,
             deep_water_cells,
+            deep_ocean: DeepOcean::default(),
+            old_deep_water_temperature: f64::NAN,
             escape,
             tropical_cells,
             fixed_co2_forcing,
@@ -786,6 +795,11 @@ impl Planet {
     /// The carbon cycle after the last step: CO₂ and its forcing (#154).
     pub fn carbon_state(&self) -> &CarbonState {
         self.carbon.state()
+    }
+
+    /// The deep ocean's box model of the last step (#257); NaN before the first.
+    pub fn deep_ocean(&self) -> &DeepOcean {
+        &self.deep_ocean
     }
 
     /// Whether the carbon cycle runs (else the CO₂ of the start stays).
@@ -1510,9 +1524,42 @@ impl Planet {
                 });
             (count > 0).then_some(sum / count as f64)
         };
-        let deep_water_temperature = deep_water(&|cell| self.deep_water_cells[cell])
+        self.old_deep_water_temperature = deep_water(&|cell| self.deep_water_cells[cell])
             .or_else(|| deep_water(&|_| true))
             .unwrap_or(0.0);
+        let mesh = self.tectonics.mesh();
+        let ocean_cells: Vec<OceanCell> = (0..elevation.len())
+            .filter(|&cell| elevation[cell] < 0.0)
+            .map(|cell| OceanCell {
+                latitude: math::asin(mesh.vertex(cell as u32).z.clamp(-1.0, 1.0)).to_degrees(),
+                annual: fields.annual_mean[cell],
+                winter: fields
+                    .monthly
+                    .iter()
+                    .map(|month| month[cell])
+                    .fold(fields.annual_mean[cell], f64::min),
+                // NaN on lakes below sea level: no sea ice.
+                winter_ice: fields
+                    .monthly_sea_ice
+                    .iter()
+                    .map(|month| month[cell])
+                    .filter(|ice| ice.is_finite())
+                    .fold(0.0, f64::max),
+                depth: -elevation[cell],
+            })
+            .collect();
+        self.deep_ocean = DeepOcean::solve(
+            &self.carbon.params().deep_ocean,
+            &ocean_cells,
+            area,
+            &self.temperature.rotation(),
+        )
+        .unwrap_or_default();
+        let deep_water_temperature = if self.deep_ocean.temperature.is_finite() {
+            self.deep_ocean.temperature
+        } else {
+            0.0
+        };
         let params = self.temperature.params();
         let time = self.tectonics.time();
         let sunlight_change = (params.solar_constant(time + dt) - params.solar_constant(time))
@@ -1523,6 +1570,11 @@ impl Planet {
             drivers: self.tectonics.carbon_drivers(),
             land: &land,
             deep_water_temperature,
+            deep_water_sensitivity: if self.deep_ocean.sensitivity.is_finite() {
+                self.deep_ocean.sensitivity
+            } else {
+                1.0
+            },
             ocean_mass: crate::carbon::ocean_mass(self.tectonics.ocean_volume()),
             planet_area: 4.0 * std::f64::consts::PI * self.planet_radius * self.planet_radius,
             sunlight_change,
@@ -1532,6 +1584,32 @@ impl Planet {
             self.temperature.params_mut().greenhouse_forcing = forcing;
         }
         info!(time = %format_args!("{time:.1}"), "{}", self.carbon.state().summary());
+        let deep = &self.deep_ocean;
+        info!(
+            time = %format_args!("{time:.1}"),
+            "deep ocean: bottom water {:.2} °C (old diagnostic, SST poleward of {:.0}°: {:.2} °C) \
+             | overturning {:.1} Sv (north {:.1}, south {:.1}) | formation {:.2} / {:.2} °C on \
+             {:.1} / {:.1}% of the ocean, source {:.2} °C, low latitudes {:.2} °C, their weight \
+             {:.4} | thermocline {:.0} m, mean depth {:.0} m, ocean area {:.3e} m² | sensitivity \
+             {:.3} K/K",
+            deep.temperature,
+            self.carbon.params().deep_water_latitude,
+            self.old_deep_water_temperature,
+            deep.total_overturning(),
+            deep.overturning[0],
+            deep.overturning[1],
+            deep.formation[0],
+            deep.formation[1],
+            100.0 * deep.formation_area[0],
+            100.0 * deep.formation_area[1],
+            deep.source,
+            deep.low_latitudes,
+            deep.profile_weight,
+            deep.thermocline,
+            deep.depth,
+            deep.area,
+            deep.sensitivity,
+        );
         self.alter_sea_floor(dt);
         land
     }
@@ -2162,6 +2240,7 @@ impl Planet {
             solar_constant: fields.solar_constant,
             day_length: fields.day_length,
             carbon: *self.carbon.state(),
+            deep_ocean: self.deep_ocean,
             // Once it has taken a step.
             escape: (self.escape.params().enabled && self.escape.state().xuv > 0.0)
                 .then_some(*self.escape.state()),
