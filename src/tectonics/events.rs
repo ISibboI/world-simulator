@@ -350,7 +350,7 @@ enum Merge {
 
 /// What a split of a plate is anchored to (see [`Simulation::split_locally`]).
 #[derive(Clone, Copy, Debug)]
-enum SplitAnchor {
+pub(super) enum SplitAnchor {
     /// Subduction initiation at the passive margin next to the oceanic `cell`.
     Margin { cell: u32 },
     /// Subduction initiation at an age step inside a plate: the old oceanic `cell` next to the
@@ -394,6 +394,9 @@ impl Simulation {
         } else {
             let boundaries = self.boundary_cells();
             self.initiate_subduction(dt, first_new_plate, &boundaries);
+        }
+        if let Some(forces) = self.basin_forces.take() {
+            self.close_trapped_basins(&forces, first_new_plate);
         }
         self.separate_detached_pieces();
         self.remove_dead_plates();
@@ -1245,6 +1248,13 @@ impl Simulation {
             }
         };
 
+        self.start_margin_subduction(cell, anchor);
+    }
+
+    /// Splits the plate of `cell` at a passive margin or fracture zone (`anchor`) and starts
+    /// subduction of its old oceanic side below the new (continental or younger) side. Returns
+    /// whether the split happened.
+    pub(super) fn start_margin_subduction(&mut self, cell: u32, anchor: SplitAnchor) -> bool {
         // The margin (or the age step) runs perpendicular to the direction from the old ocean
         // towards the continent (or the younger ocean).
         let position = self.mesh.vertex(cell);
@@ -1279,7 +1289,7 @@ impl Simulation {
         };
         let normal = (towards - position * towards.dot(position)).normalize_or_zero();
         if normal == DVec3::ZERO {
-            return;
+            return false;
         }
         // The new plate is the continental (younger) side; the old oceanic side subducts below
         // it.
@@ -1302,8 +1312,10 @@ impl Simulation {
                 time = self.time,
                 "Subduction started inside a plate"
             );
+            true
         } else {
             self.event_counts.failed_initiations += 1;
+            false
         }
     }
 

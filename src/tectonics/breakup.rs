@@ -326,13 +326,13 @@ fn dyked(s: f64, magma: f64) -> f64 {
 /// dissipation `weight · |ω · p| + a · |ω · q| + b · ω · q` of a relative rotation: `weight` in
 /// sliding, `a + b` in opening, `a − b` in closing.
 #[derive(Clone, Copy)]
-struct SectionEdge {
+pub(super) struct SectionEdge {
     p: DVec3,
     q: DVec3,
     weight: f64,
     a: f64,
     b: f64,
-    length: f64,
+    pub(super) length: f64,
     /// Where it is (unit vector).
     r: DVec3,
 }
@@ -342,7 +342,7 @@ impl SectionEdge {
     /// face length `face`, relative strength `strength` in sliding, `tension` in opening and
     /// `compression · strength` in closing, as its two halves (so that a section of one edge
     /// also carries a moment about its middle).
-    fn halves(
+    pub(super) fn halves(
         r: DVec3,
         other: DVec3,
         face: f64,
@@ -374,7 +374,7 @@ impl SectionEdge {
 /// Most iterations of the limit analysis of a section (see [`limit_overload`]); the sweep over
 /// the level sections estimates them quickly ([`quick_overload`]) and analyses the [`REFINED`]
 /// most overloaded per distance field fully.
-const ITERATIONS: usize = 30;
+pub(super) const ITERATIONS: usize = 30;
 const REFINED: usize = 4;
 
 /// Directions (evenly spaced over 360°) of the arms of the sections through a plume searched
@@ -391,7 +391,7 @@ const PLUME_SECTION_ANGLES: [usize; 4] = [3, 4, 5, 6];
 
 /// The dissipation of the section `edges` at the yield traction (strength `force` of
 /// lithosphere of relative strength 1) in the relative rotation `omega`.
-fn dissipation(edges: &[SectionEdge], force: f64, omega: DVec3) -> f64 {
+pub(super) fn dissipation(edges: &[SectionEdge], force: f64, omega: DVec3) -> f64 {
     edges
         .iter()
         .map(|e| {
@@ -436,7 +436,7 @@ fn quick_overload(torque: DVec3, edges: &[SectionEdge], force: f64, warm: &mut D
 /// reweighted least squares, starting from `warm` (the last section's mechanism, if it fits)
 /// or `T / |T|²`; `warm` is updated. Returns (overload, opening), the opening as in
 /// [`SectionRecord::opening`].
-fn limit_overload(
+pub(super) fn limit_overload(
     torque: DVec3,
     edges: &[SectionEdge],
     force: f64,
@@ -564,6 +564,16 @@ impl Simulation {
             plate_cells[owner.plate as usize].push(cell);
         }
 
+        if self.params.basins.mode != 0 {
+            // The loads for the closure of trapped basins (see `basins`), analysed in this
+            // step's plate events.
+            self.basin_forces = Some(basins::BasinForces {
+                load: load.clone(),
+                drag: drag.clone(),
+                shear: strength.shear.clone(),
+                tension: strength.tension.clone(),
+            });
+        }
         let now = self.time;
         // Active plumes, whose sections are searched (#51).
         let plumes: Vec<PlumeSource> = self
@@ -833,7 +843,7 @@ impl Simulation {
 
     /// The strength (N per unit length on the unit sphere) of lithosphere of relative strength
     /// 1.
-    fn section_force(&self) -> f64 {
+    pub(super) fn section_force(&self) -> f64 {
         self.params.breakup.strength * self.params.planet_radius
     }
 

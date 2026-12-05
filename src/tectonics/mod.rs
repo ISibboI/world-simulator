@@ -36,6 +36,7 @@
 //! collisions, or capture of tiny plates by a neighbour ([`events`]).
 
 mod activity;
+mod basins;
 mod boundaries;
 mod breakup;
 mod cover;
@@ -58,6 +59,7 @@ mod volcanism;
 mod weak_zones;
 
 pub use activity::{SeismicSource, VolcanicSource};
+pub use basins::{BasinParams, BasinStatistics};
 pub use boundaries::{GapStatistics, SPREADING_RATE_BINS, TrenchSediment};
 pub use breakup::{BreakupParams, BreakupStatistics, SectionRecord};
 pub use cover::{CohortMasses, CoverBudget, CoverMasses, CoverTerm};
@@ -342,6 +344,8 @@ pub struct TectonicParams {
     pub sheet: SheetParams,
     /// Breakup of plates by their internal stress (see [`breakup`]).
     pub breakup: BreakupParams,
+    /// Closure of trapped basins (#14 prototype, see [`basins`]).
+    pub basins: BasinParams,
 }
 
 impl Default for TectonicParams {
@@ -418,6 +422,7 @@ impl Default for TectonicParams {
             max_substep_movement: 0.5,
             sheet: SheetParams::default(),
             breakup: BreakupParams::default(),
+            basins: BasinParams::default(),
         }
     }
 }
@@ -434,6 +439,9 @@ impl TectonicParams {
         }
         if let Some(name) = name.strip_prefix("breakup.") {
             return self.breakup.set(name, value);
+        }
+        if let Some(name) = name.strip_prefix("basin.") {
+            return self.basins.set(name, value);
         }
         if let Some(name) = name.strip_prefix("volcanism.") {
             return self.volcanism.set(name, value);
@@ -891,6 +899,13 @@ pub struct Simulation {
     /// Totals of the breakup by stress and the sections of the last step (see [`breakup`]).
     breakup_statistics: BreakupStatistics,
     section_records: Vec<SectionRecord>,
+    /// The loads of the last breakup analysis for the closure of trapped basins, and its totals.
+    basin_forces: Option<basins::BasinForces>,
+    basin_statistics: BasinStatistics,
+    /// Overload timers of trapped basins (by plate id and local vertex of their oldest sample)
+    /// and the time of the last basin analysis.
+    basin_timers: HashMap<(u32, u32), f64>,
+    last_basin_analysis: f64,
     /// When the sections were last analysed (NaN: never).
     last_section_analysis: f64,
 }
@@ -1094,6 +1109,10 @@ impl Simulation {
             sheet_statistics: SheetStatistics::default(),
             breakup_statistics: BreakupStatistics::default(),
             section_records: Vec::new(),
+            basin_forces: None,
+            basin_statistics: BasinStatistics::default(),
+            basin_timers: HashMap::default(),
+            last_basin_analysis: f64::NAN,
             last_section_analysis: f64::NAN,
         };
         simulation.sheet_geometry = sheet::SheetGeometry::new(&simulation.mesh);

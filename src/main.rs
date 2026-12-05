@@ -1475,6 +1475,38 @@ fn snapshot(
         breakup.rift_overloads,
         breakup.propagating,
     );
+    let basins = simulation.basin_statistics();
+    if simulation.params().basins.mode != 0 {
+        info!(
+            "    trapped basins (#14, mode {}): {} at the last analysis ({} cells, {} ≥ 300 Myr) | \
+             analysed {} ({} below the piece threshold), by overload (< 0.1, < 0.25, < 0.5, < 1, \
+             ≥ 1) {:?}, largest {:.3} | fired {} (mean overload {:.2}, margin-only ratio {:.2}, \
+             buoyancy share of the work {:.2}, age {:.0} Myr) | closed {} ({} cells, crust {:.3e} \
+             Gt, sediment {:.3e} Gt), initiations {} (failed {}), slabs {} (failed {}), {:.1} s",
+            simulation.params().basins.mode,
+            basins.last_regions,
+            basins.last_cells,
+            basins.last_old_cells,
+            basins.regions,
+            basins.small_regions,
+            basins.overloads,
+            basins.max_overload,
+            basins.fired,
+            basins.fired_overload / basins.fired.max(1) as f64,
+            basins.fired_margin_ratio / basins.fired.max(1) as f64,
+            basins.fired_buoyancy_share / basins.fired.max(1) as f64,
+            basins.fired_age / basins.fired.max(1) as f64,
+            basins.closures,
+            basins.closed_cells,
+            basins.crust_underthrust * cell_area_m2(simulation) / 1e12,
+            basins.sediment_stacked * cell_area_m2(simulation) / 1e12,
+            basins.initiations,
+            basins.failed_initiations,
+            basins.slabs,
+            basins.failed_slabs,
+            basins.seconds,
+        );
+    }
     info!(
         "    plate matching: {} incremental, {} full scans, {:.1} cells searched per plate and \
          cell, {} mismatches | distinct samples: {} cells shared a sample, {:.1}% of them got \
@@ -2600,4 +2632,10 @@ fn log_sediment_reservoirs(statistics: &PlanetStatistics) {
         100.0 * r.shelf_on_oceanic,
         100.0 * r.shelf_on_filled_basins,
     );
+}
+
+/// Area (m²) of one cell of the simulation's mesh.
+fn cell_area_m2(simulation: &tectonics::Simulation) -> f64 {
+    let radius = simulation.params().planet_radius;
+    4.0 * std::f64::consts::PI * radius * radius / simulation.mesh().len() as f64
 }

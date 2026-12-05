@@ -1767,6 +1767,44 @@ pub(super) struct CrustAddition {
     cohort: Cohort,
 }
 
+impl CrustAddition {
+    /// Arc crust of `thickness` (m over one cell) with the felsic fraction `felsic` added to
+    /// `plate` behind `cell`.
+    pub(super) fn arc(cell: u32, plate: u32, thickness: f64, felsic: f64) -> Self {
+        Self {
+            cell,
+            plate,
+            partner: plate,
+            thickness,
+            density: ARC_DENSITY,
+            felsic,
+            metasediment: 0.0,
+            carbon: CrustCarbon::NONE,
+            kind: AdditionKind::Arc,
+            sediment: 0.0,
+            cohort: Cohort::NONE,
+        }
+    }
+
+    /// Sediment of `mass` (kg/m² over one cell) scraped off and stacked onto `plate` at `cell`
+    /// as an accretionary wedge (metasediment) with the carbon `carbon` (mol/kg).
+    pub(super) fn accretion(cell: u32, plate: u32, mass: f64, carbon: CrustCarbon) -> Self {
+        Self {
+            cell,
+            plate,
+            partner: plate,
+            thickness: mass / METASEDIMENT_DENSITY,
+            density: METASEDIMENT_DENSITY,
+            felsic: 1.0,
+            metasediment: 0.0,
+            carbon,
+            kind: AdditionKind::Accretion,
+            sediment: 0.0,
+            cohort: Cohort::NONE,
+        }
+    }
+}
+
 /// Where added crust comes from; decides its distribution and its ledger term.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AdditionKind {
