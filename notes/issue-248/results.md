@@ -174,3 +174,82 @@ Corrections adopted above:
 4. Pooled versus per-seed shares are labelled; the metasediment mean of the mafic-basement
    subset is 5.3 km; the worst-snapshot label is fixed.
 5. The ~7% relative rise of the ≥ 500 Myr share is now a caveat.
+
+# Follow-up on #249: the lithosphere's heat mixed by area
+
+Plan and review: [plan-area.md](plan-area.md). Commit 8199474.
+- `sheet::Mixture` (crustal flow, front absorption) now mixes the thermal uplift fractions by
+  area (each contributor's share of a column), not by crust mass.
+- The fully cooled fallback to the oldest contributor's birth is kept: any value in that range
+  stands at the same depth.
+- Tests: `mixtures_mix_heat_by_area` checks the 10%-continent example against the closed form,
+  23.8 Myr, where crust-mass weighting gave ~35 Myr. It also checks the fallback and the cap.
+- **This changes the dynamics.** The state hashes differ from main.
+
+## Evaluation
+
+Barren default, **16 seeds** × 1000 Myr, cell dumps every 100 Myr, 500–1000 Myr; mean over seeds
+[bootstrap 95%].
+- **main** is a39313b: main 8561459 plus the diagnostic `floor_age`, with main's hashes.
+- **area** is 8199474.
+- The first 8 seeds suggested more ancient floor, so 8 more were run.
+
+Tables: [area_options16.md](area_options16.md) (#14's metrics, side effects from the log) and
+[area_side16.md](area_side16.md) (margins, strength, climate), from
+[`ancient.py`](ancient.py), [`options.py`](options.py) and [`area.py`](area.py).
+
+| metric | main | area | permutation p |
+|---|---|---|---|
+| ≥ 200 Myr, % of the sea floor | 4.23 [3.08, 5.35] | 4.45 [3.49, 5.64] | |
+| ≥ 300 Myr, % | 1.25 [0.86, 1.65] | 1.82 [1.24, 2.53] | 0.18 (higher in 11/16 seeds) |
+| ≥ 500 Myr, % | 0.27 [0.18, 0.38] | 0.46 [0.29, 0.69] | 0.10 (9/16) |
+| oldest trapped basin, region mean, Myr | 682 [621, 742] | 750 [714, 786] | 0.07 (9/16) |
+| oldest sea floor, Myr | 758 | 778 | |
+| sea-floor mean age (log), Myr | 61.7 | 61.5 | |
+| trapped water (any crust), % of the sea | 2.68 [1.91, 3.46] | 2.50 [1.96, 3.15] | |
+| young margin floor (< 30 Myr, next to its continent), depth m | 5240 [5030, 5500] | 5110 [4890, 5360] | |
+| transitional crust next to a continent, depth m | 4730 | 4590 | |
+| young open floor (< 30 Myr), depth m | 4794 | 4799 | |
+| rifted continental crust below sea level, depth m | 1280 [1130, 1450] | 1450 [1290, 1630] | |
+| oceanic cells thermally > 5 Myr younger than their crust, % | 1.49 | 1.87 | |
+| continental cells with strength age < 100 Myr, % | 34.3 [29.5, 39.1] | 29.9 [24.8, 34.7] | |
+| continental mean strength | 0.63 | 0.66 | |
+| plates (mean) | 16.7 [14.8, 18.3] | 18.6 [16.3, 21.0] | |
+| births / deaths, 500–1000 Myr | 29.9 / 35.3 | 34.3 / 37.7 | |
+| plate speed RMS / oceanic / continental, cm/yr | 5.64 / 5.86 / 1.50 | 5.67 / 5.78 / 1.45 | |
+| collision length, km | 30 100 | 29 200 | |
+| continental crust median thickness, km | 35.1 [34.0, 36.6] | 34.0 [33.5, 34.6] | |
+| felsic + sediment, Gt/yr | 1.43 [0.92, 1.85] | 1.75 [1.45, 2.05] | |
+| land, % | 22.7 [20.5, 24.7] | 20.3 [18.4, 22.3] | |
+| sea level (dry offset), m | 900 | 941 | |
+| global temperature, °C | 18.7 | 19.1 | |
+| pCO₂, bar | 0.446 | 0.435 | |
+| carbon closure residual at 1000 Myr, mol | 2.6 × 10⁷ | 3.1 × 10⁷ | |
+| run time, s (different runners) | 1190 | 1040 | |
+
+Findings:
+- **No metric changes beyond the seed scatter** (all permutation p > 0.05). The direct effect is
+  as intended: mixtures next to continents are thermally younger. More oceanic cells sit
+  thermally younger than their crust (1.5 → 1.9%), and young margins and transitional crust
+  stand 130–140 m shallower. Both are within the scatter.
+- **A tendency to more old sea floor:** ≥ 300 Myr +46% and ≥ 500 Myr +70%; the oldest trapped
+  basin is 70 Myr older by region mean. These are borderline (p 0.07–0.18).
+  - The first 8 seeds had more old passive margin (30 400 against 22 400 km) at about the same
+    initiation hazard per km. So the cause, if real, is more old ocean surviving next to
+    continents, not a weaker trigger.
+  - A plausible mechanism (not tested): thermally younger, more buoyant margin mixtures. This
+    moves away from #14's target (≥ 500 Myr ≤ 0.1%).
+- **Continental strength rises slightly, it does not fall:** fewer continental cells have
+  young strength ages (34 → 30%). The review expected weakening from young oceanic lithosphere
+  flowing in. Most mixing is among continental samples, whose crust-mass weights were nearly
+  equal anyway.
+- **Rifted continental crust sits ~170 m deeper** and continental crust is ~1 km thinner. This
+  is within the scatter, consistent with slightly more stretching.
+- Plates, speeds, collision length, the felsic balance, sea level, temperature, pCO₂ and carbon
+  closure are all within the scatter. The run time difference is runner variance.
+
+Caveats:
+- 16 seeds cannot resolve effects of ~20–50% on the ancient-floor shares, which scatter by a
+  factor of ~10 between seeds.
+- `stretch_rift` still weights its continental donors' heat by crust mass (small effect).
+- `reheated` takes the latest of all contributors.
