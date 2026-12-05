@@ -84,7 +84,9 @@ for sd in sorted(glob.glob(os.path.join(run, 'seed-*'))):
                         if plate[m] != plate[a]: per_other += 1
                         else: per_land += 1  # own plate, not sea floor: continent, arc, filled basin
                 regions.append(dict(n=len(cells), open=bool(boundary[cells].any()),
-                                    land=per_land / max(per_n, 1), plate=int(plate[cells[0]])))
+                                    land=per_land / max(per_n, 1), plate=int(plate[cells[0]]),
+                                    max_age=float(age[cells].max()), mean_age=float(age[cells].mean()),
+                                    cells=cells))
         anc = sf & (age >= 200); a180 = sf & (age >= 180)
         cat = {}; catx = {}; catsed = {}
         for c in np.nonzero(anc)[0]:
@@ -104,6 +106,19 @@ for sd in sorted(glob.glob(os.path.join(run, 'seed-*'))):
             catx[(k2, b, ab)] = catx.get((k2, b, ab), 0) + 1
             catsed[(k2, b, ab)] = catsed.get((k2, b, ab), 0.0) + float(sed[c])
         oc_sed = sed[oc].sum()
+        # Trapped seas (2026-12 options): enclosed basins and marginal/inland seas, as in the categories.
+        trapped = [R for R in regions if (not R['open']) or (R['land'] >= 0.5 and R['n'] < 2048)]
+        tcells = [c for R in trapped for c in R['cells']]
+        trapped_rec = dict(
+            n=len(trapped), cells=len(tcells),
+            small_cells=sum(R['n'] for R in trapped if R['n'] < 123),
+            mean_age=float(age[tcells].mean()) if tcells else float('nan'),
+            max_age=max((R['max_age'] for R in trapped), default=0.0),
+            max_mean_age=max((R['mean_age'] for R in trapped), default=0.0),
+            ge300=int((age[tcells] >= 300).sum()) if tcells else 0,
+            ge400=int((age[tcells] >= 400).sum()) if tcells else 0,
+            basins_over400=sum(1 for R in trapped if R['mean_age'] >= 400),
+            sed_share=float(sed[tcells].sum() / max(oc_sed, 1e-9)) if tcells else 0.0)
         rec = dict(seed=seed, t=t, sf=int(sf.sum()), anc=int(anc.sum()), a180=int(a180.sum()),
                    anc_basement=int((oc & (age >= 200)).sum()), oc=int(oc.sum()),
                    sed_share_anc_basement=float(sed[oc & (age >= 200)].sum() / oc_sed),
@@ -131,7 +146,8 @@ for sd in sorted(glob.glob(os.path.join(run, 'seed-*'))):
                    frac_blanket=float(np.mean((bulk[sf & (age > 100) & (d_cont >= 5)] >= 200) & (bulk[sf & (age > 100) & (d_cont >= 5)] <= 1500))) if (sf & (age > 100) & (d_cont >= 5)).any() else float('nan'),
                    young_abyssal_bulk=pct(bulk[sf & (age < 50) & (d_cont >= 5)]),
                    catx=[[list(k), v, catsed[k]] for k, v in catx.items()],
-                   sf_bulk_mean=float(bulk[sf].mean()))
+                   sf_bulk_mean=float(bulk[sf].mean()),
+                   trapped=trapped_rec)
         rows.append(rec)
         print(seed, t, f"anc {100*rec['anc']/rec['sf']:.2f}% sf, 180 {100*rec['a180']/rec['sf']:.2f}%, sedshare {100*rec['sed_share_anc_basement']:.0f}%", file=sys.stderr)
 
