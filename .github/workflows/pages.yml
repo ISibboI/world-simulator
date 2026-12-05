@@ -1,25 +1,25 @@
 name: Web version
 
-# Builds the web version (see Trunk.toml and web/) on every push and pull request, and deploys it
-# to GitHub Pages on pushes to main (including merged pull requests).
+# Builds the web version (see Trunk.toml and web/) on every pull request (any base) as a build
+# check: ci.yml checks and lints the wasm32 code, but only a trunk build catches breakage in
+# index.html, Trunk.toml and the web/ assets. Deploys it to GitHub Pages on pushes to main
+# (including merged pull requests) and when started by hand on main.
 
 on:
   push:
-    # runs/* are temporary branches the agents' run scheduler pushes only so that the sweep
-    # workflow can build a commit; they don't need CI or a pages build.
-    branches-ignore: ["runs/**"]
-    tags: ["**"]
+    branches: ["main"]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# One run per branch or pull request: a newer push cancels the older run, including a deployment
-# in progress (the newer run deploys the newer build anyway).
+# One run per branch or pull request. On a pull request a newer push cancels the older run; on
+# main a deployment in progress is never cancelled, a newer push waits for it (and replaces any
+# run still waiting).
 concurrency:
   group: pages-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   TRUNK_VERSION: v0.22.2
