@@ -87,6 +87,29 @@ for sd in sorted(glob.glob(os.path.join(run, 'seed-*'))):
                                     land=per_land / max(per_n, 1), plate=int(plate[cells[0]]),
                                     max_age=float(age[cells].max()), mean_age=float(age[cells].mean()),
                                     cells=cells))
+        # Trapped water (round 2): connected sea cells (ocean mask, any crust) of one plate, enclosed
+        # or with >= 50% of the rim the plate's own land, < 5% of the surface.
+        sea = ocean == 1
+        wreg = np.full(n, -1); w_cells = 0; w_n = 0; w_small = 0
+        for c in range(n):
+            if sea[c] and wreg[c] < 0:
+                wreg[c] = c; q = deque([c]); cells = []; per_n = per_land = 0; opn = False
+                while q:
+                    a_ = q.popleft(); cells.append(a_)
+                    for m in nb[a_]:
+                        if plate[m] != plate[a_]:
+                            opn = True; per_n += 1
+                        elif sea[m]:
+                            if wreg[m] < 0:
+                                wreg[m] = c; q.append(m)
+                        else:
+                            per_n += 1; per_land += 1
+                if len(cells) < 2048 and ((not opn) or per_land / max(per_n, 1) >= 0.5):
+                    w_cells += len(cells); w_n += 1
+                    if len(cells) < 123:
+                        w_small += len(cells)
+        water_rec = dict(cells=w_cells, n=w_n, small_cells=w_small, sea=int(sea.sum()),
+                         continental=int((cls == 0).sum()))
         anc = sf & (age >= 200); a180 = sf & (age >= 180)
         cat = {}; catx = {}; catsed = {}
         for c in np.nonzero(anc)[0]:
@@ -147,7 +170,7 @@ for sd in sorted(glob.glob(os.path.join(run, 'seed-*'))):
                    young_abyssal_bulk=pct(bulk[sf & (age < 50) & (d_cont >= 5)]),
                    catx=[[list(k), v, catsed[k]] for k, v in catx.items()],
                    sf_bulk_mean=float(bulk[sf].mean()),
-                   trapped=trapped_rec)
+                   trapped=trapped_rec, water=water_rec)
         rows.append(rec)
         print(seed, t, f"anc {100*rec['anc']/rec['sf']:.2f}% sf, 180 {100*rec['a180']/rec['sf']:.2f}%, sedshare {100*rec['sed_share_anc_basement']:.0f}%", file=sys.stderr)
 

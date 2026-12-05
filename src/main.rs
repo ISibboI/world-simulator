@@ -1482,7 +1482,9 @@ fn snapshot(
              analysed {} ({} below the piece threshold), by overload (< 0.1, < 0.25, < 0.5, < 1, \
              ≥ 1) {:?}, largest {:.3} | fired {} (mean overload {:.2}, margin-only ratio {:.2}, \
              buoyancy share of the work {:.2}, age {:.0} Myr) | closed {} ({} cells, crust {:.3e} \
-             Gt, sediment {:.3e} Gt), initiations {} (failed {}), slabs {} (failed {}), {:.1} s",
+             Gt, sediment {:.3e} Gt), initiations {} (failed {}), slabs {} (failed {}), {:.1} s | \
+             squeezed {} ({} cells unfilled), fired fill {:.0} m | basins near a trench {} \
+             ({} cells ≥ 300 Myr), far {} ({})",
             simulation.params().basins.mode,
             basins.last_regions,
             basins.last_cells,
@@ -1505,6 +1507,13 @@ fn snapshot(
             basins.slabs,
             basins.failed_slabs,
             basins.seconds,
+            basins.squeezed,
+            basins.unfilled_cells,
+            basins.fired_fill / basins.fired.max(1) as f64,
+            basins.near,
+            basins.old_near,
+            basins.far,
+            basins.old_far,
         );
     }
     info!(

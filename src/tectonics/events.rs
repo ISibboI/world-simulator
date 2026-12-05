@@ -398,6 +398,10 @@ impl Simulation {
         if let Some(forces) = self.basin_forces.take() {
             self.close_trapped_basins(&forces, first_new_plate);
         }
+        if matches!(self.params.basins.mode, 5 | 6) {
+            let boundaries = self.boundary_cells();
+            self.basin_hazards(dt, first_new_plate, &boundaries);
+        }
         self.separate_detached_pieces();
         self.remove_dead_plates();
     }

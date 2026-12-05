@@ -1687,6 +1687,17 @@ fn heal_gap(
         }
         return parent;
     }
+    let crust = neighbour_share(plate, &neighbors);
+    plate.crust[local as usize] = Some(crust);
+    plate.consumed[local as usize] = false;
+    statistics.enclosed_fills += 1;
+    own
+}
+
+/// A sample made of a share of the crust of the samples `neighbors` of `plate` (local vertices),
+/// which give it up (mass-conserving): each of the k neighbours gives 1/(k + 1) of its crust and
+/// sediment.
+pub(super) fn neighbour_share(plate: &mut Plate, neighbors: &[u32]) -> Crust {
     // Each of the k neighbours gives 1/(k + 1) of its crust and sediment. The lithosphere is as
     // young as the youngest neighbour's (an average with old continental lithosphere would make
     // oceanic crust ancient).
@@ -1698,7 +1709,7 @@ fn heal_gap(
     let mut birth = f64::NEG_INFINITY;
     let (mut orogeny, mut orogenic, mut rifted) = (NO_OROGENY, 0.0, 0.0);
     let mut reheated = NO_REHEATING;
-    for &neighbor in &neighbors {
+    for &neighbor in neighbors {
         let crust = plate.crust[neighbor as usize]
             .as_mut()
             .expect("enclosed by crust");
@@ -1740,10 +1751,7 @@ fn heal_gap(
         },
     };
     crust.mix_orogeny(orogeny, orogenic / mass.max(1e-9), rifted / mass.max(1e-9));
-    plate.crust[local as usize] = Some(crust);
-    plate.consumed[local as usize] = false;
-    statistics.enclosed_fills += 1;
-    own
+    crust
 }
 
 /// New crust added to a plate around a cell.

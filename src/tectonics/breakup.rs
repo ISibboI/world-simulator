@@ -564,7 +564,7 @@ impl Simulation {
             plate_cells[owner.plate as usize].push(cell);
         }
 
-        if self.params.basins.mode != 0 {
+        if (1..=4).contains(&self.params.basins.mode) {
             // The loads for the closure of trapped basins (see `basins`), analysed in this
             // step's plate events.
             self.basin_forces = Some(basins::BasinForces {

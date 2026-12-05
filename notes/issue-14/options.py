@@ -31,6 +31,10 @@ def parse_log(path, t0=500, t1=1000):
         if 'sea level' in line and 'sediment part' in line and 'dry offset' in line:
             d['sea_level'] = float(re.search(r'sea level ' + num, line).group(1))
             d['sed_part'] = float(re.search(r'sediment part ' + num, line).group(1))
+        if 'crust of continental origin' in line and 'thickness' in line:
+            mm = re.search(r'thickness ' + num + '/' + num + '/' + num + ' km', line)
+            if mm:
+                d['cont_thick'] = float(mm.group(2))
         if 'crust mass (Gt):' in line:
             d['felsic'] = float(re.search(r'felsic ' + num, line).group(1))
             d['sediment'] = float(re.search(r'sediment ' + num, line).group(1))
@@ -87,6 +91,9 @@ for arg in sys.argv[1:]:
     m['trapped basins with mean age >= 400 (count)'] = ps(lambda r: r['trapped']['basins_over400'])
     m['trapped seas % sf'] = ps(lambda r: 100 * r['trapped']['cells'] / r['sf'])
     m['trapped seas < 123 cells % sf'] = ps(lambda r: 100 * r['trapped']['small_cells'] / r['sf'])
+    m['trapped water (any crust) % of sea'] = ps(lambda r: 100 * r['water']['cells'] / r['water']['sea'] if 'water' in r else float('nan'))
+    m['trapped water < 123 cells % of sea'] = ps(lambda r: 100 * r['water']['small_cells'] / r['water']['sea'] if 'water' in r else float('nan'))
+    m['continental crust % surface (cells)'] = ps(lambda r: 100 * r['water']['continental'] / 40962 if 'water' in r else float('nan'))
     m['trapped seas mean age Myr'] = ps(lambda r: r['trapped']['mean_age'])
     m['trapped >= 300 Myr % sf'] = ps(lambda r: 100 * r['trapped']['ge300'] / r['sf'])
     m['oceanic sediment on >=200 basement %'] = ps(lambda r: 100 * r['sed_share_anc_basement'])
@@ -107,6 +114,7 @@ for arg in sys.argv[1:]:
     def at(k, t):
         return lambda L: L['snaps'][t][k]
     m['plates (mean)'] = lg(mean_snap('plates'))
+    m['continental thickness median km'] = lg(mean_snap('cont_thick'))
     m['births 500-1000'] = lg(lambda L: at('born', 1000.0)(L) - at('born', 500.0)(L))
     m['deaths 500-1000'] = lg(lambda L: at('gone', 1000.0)(L) - at('gone', 500.0)(L))
     m['collision km (mean)'] = lg(mean_snap('collision_km'))

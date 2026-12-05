@@ -25,6 +25,22 @@
 //!   [`BasinParams::overload`].
 //! - `mode=3`: as 2, but basins below the piece threshold subduct as plates of their own (the
 //!   threshold lowered to [`BasinParams::slab_min_area`] for their split).
+//! - `mode=4`: the rule of mode 1, with the basin squeezed shut instead of refilled.
+//! - `mode=5` (sediment load): a basin below the threshold closes (squeezed) with a hazard that
+//!   grows with the square of its fill, [`BasinParams::load_time`] at a fill as thick as the
+//!   depth of burial metamorphism.
+//! - `mode=6` (subduction invasion): trapped basins below the threshold with margin cells within
+//!   [`super::events::PlateEventParams::invasion_reach`] (rings within their plate) of a trench
+//!   where their plate subducts close with the model's invasion hazard per length of old margin
+//!   ([`super::events::PlateEventParams::invasion_hazard`]), squeezed (or refilled with
+//!   [`BasinParams::refill`]). Larger basins are initiation candidates with the same hazard
+//!   already (see `Simulation::initiation_candidates`). The hazard is per basin in mode 5 and per
+//!   length of margin in mode 6.
+//!
+//! **Squeezing (modes 4–6).** As the closure below, but the basin's area is covered by the crust
+//! of its surroundings (shared from the rim inwards, mass-conserving, marked as a suture): the
+//! rims converge and the sea disappears. On the fixed grid the rim's crust is spread and thinned
+//! over the area instead of the plate shrinking and the rim thickening.
 //!
 //! **Closure (modes 1 and 2).** A stand-in for a slab the grid cannot resolve: the basin's
 //! crystalline crust is underthrust below its rim into the mantle (booked as subducted crust,
@@ -35,12 +51,14 @@
 //! behind it (Calabria and the Tyrrhenian, the Hellenic arc and the Aegean).
 
 use glam::{DMat3, DVec3};
+use rand::RngExt;
 
 use super::boundaries::CrustAddition;
 use super::breakup::{ITERATIONS, SectionEdge, dissipation, limit_overload};
 use super::cover::CoverTerm;
 use super::crust::new_oceanic_crust;
 use super::dynamics::SECONDS_PER_MYR;
+use super::dynamics::{BoundaryCell, BoundaryKind};
 use super::events::SplitAnchor;
 use super::ledger::Term;
 use super::*;
@@ -49,7 +67,9 @@ use crate::isostasy::{SEDIMENT_ROCK_DENSITY, sediment_bulk_thickness};
 /// Parameters of the closure of trapped basins (`--set basin.NAME=VALUE`).
 #[derive(Clone, Debug)]
 pub struct BasinParams {
-    /// 0 off, 1 rule, 2 force trigger with closure, 3 force trigger with small slabs.
+    /// 0 off, 1 rule, 2 force trigger with closure, 3 force trigger with small slabs, 4 rule
+    /// with squeezing, 5 sediment-load hazard with squeezing, 6 subduction invasion (see the
+    /// module documentation).
     pub mode: u8,
     /// Mean age (Myr) from which the rule closes a basin.
     pub rule_age: f64,
@@ -74,6 +94,15 @@ pub struct BasinParams {
     /// Time (Myr) for which a basin must stay overloaded before the force trigger fires (the
     /// localisation time of the breakup, [`super::breakup::BreakupParams::time`]).
     pub time: f64,
+    /// Mode 5: mean waiting time (Myr) until a trapped basin below the piece threshold whose
+    /// fill (sediment and metasediment) is as thick as the depth of burial metamorphism
+    /// ([`TectonicParams::metamorphic_depth`]) closes; the hazard grows with the square of the
+    /// fill (its load and its thermal blanket both grow with it). Earth's trapped basins with
+    /// 10–20 km of fill (South Caspian, Black Sea, Gulf of Mexico) are younger than ~200 Myr.
+    pub load_time: f64,
+    /// Modes 5 and 6: close small basins by refilling them with new oceanic crust (as modes 1
+    /// and 2) instead of squeezing them.
+    pub refill: bool,
 }
 
 impl Default for BasinParams {
@@ -89,6 +118,8 @@ impl Default for BasinParams {
             slab_min_area: 0.0,
             large: false,
             time: 5.0,
+            load_time: 100.0,
+            refill: false,
         }
     }
 }
@@ -97,7 +128,9 @@ impl BasinParams {
     /// Sets the parameter `name` (without the `basin.` prefix).
     pub fn set(&mut self, name: &str, value: f64) -> anyhow::Result<()> {
         match name {
-            "mode" => self.mode = value.clamp(0.0, 3.0) as u8,
+            "mode" => self.mode = value.clamp(0.0, 6.0) as u8,
+            "load_time" => self.load_time = value.max(1e-9),
+            "refill" => self.refill = value != 0.0,
             "rule_age" => self.rule_age = value,
             "max_area" => self.max_area = value,
             "strength_factor" => self.strength_factor = value.max(0.0),
@@ -161,6 +194,18 @@ pub struct BasinStatistics {
     pub failed_initiations: u64,
     pub slabs: u64,
     pub failed_slabs: u64,
+    /// Closures by squeezing, and cells of them that no neighbour could fill (refilled with
+    /// oceanic crust instead).
+    pub squeezed: u64,
+    pub unfilled_cells: u64,
+    /// Sum of the fill (m, bulk sediment and metasediment) of the basins that fired.
+    pub fired_fill: f64,
+    /// Mode 6: trapped basins seen per step (summed) within reach of a trench and not, and their
+    /// cells at least 300 Myr old.
+    pub near: u64,
+    pub far: u64,
+    pub old_near: u64,
+    pub old_far: u64,
     /// Wall time (s).
     pub seconds: f64,
 }
@@ -282,7 +327,7 @@ impl Simulation {
     pub(super) fn close_trapped_basins(&mut self, forces: &BasinForces, first_new_plate: u32) {
         let start = web_time::Instant::now();
         let params = self.params.basins.clone();
-        if params.mode == 0 {
+        if !(1..=4).contains(&params.mode) {
             return;
         }
         let n = self.mesh.len();
@@ -378,7 +423,7 @@ impl Simulation {
                 "basin"
             );
             let fire = match params.mode {
-                1 => small && region.mean_age >= params.rule_age && analysis.compression > 0.0,
+                1 | 4 => small && region.mean_age >= params.rule_age && analysis.compression > 0.0,
                 _ if !small && !params.large => false,
                 _ if analysis.overload >= params.overload => {
                     // The yielding margin localises over `time` (keyed by the basin's oldest
@@ -433,7 +478,10 @@ impl Simulation {
                 for &c in &region.cells {
                     statistics.closed_at[c as usize] += 1;
                 }
-                let (crust, sediment) = self.close_basin(&region.cells);
+                let squeeze = params.mode == 4;
+                let (crust, sediment, unfilled) = self.close_basin(&region.cells, squeeze);
+                statistics.squeezed += u64::from(squeeze);
+                statistics.unfilled_cells += unfilled as u64;
                 statistics.closures += 1;
                 statistics.closed_cells += region.cells.len() as u64;
                 statistics.crust_underthrust += crust;
@@ -628,12 +676,14 @@ impl Simulation {
         best
     }
 
-    /// Closes the basin of `cells` (one plate; see the module documentation). Returns the crust
-    /// underthrust and the sediment stacked onto the rim (kg/m² summed over samples).
-    pub(super) fn close_basin(&mut self, cells: &[u32]) -> (f64, f64) {
+    /// Closes the basin of `cells` (one plate; see the module documentation): refilled with new
+    /// oceanic crust, or with `squeeze` filled by the crust of its surroundings. Returns the
+    /// crust underthrust and the sediment stacked onto the rim (kg/m² summed over samples) and
+    /// the samples that no neighbour could fill when squeezing (refilled instead).
+    pub(super) fn close_basin(&mut self, cells: &[u32], squeeze: bool) -> (f64, f64, usize) {
         let n = self.mesh.len();
         let Some(&first) = cells.first() else {
-            return (0.0, 0.0);
+            return (0.0, 0.0, 0);
         };
         let plate = self.owners[first as usize].plate;
         let mut in_region = vec![false; n];
@@ -648,7 +698,7 @@ impl Simulation {
         rim.sort_unstable();
         rim.dedup();
         if rim.is_empty() {
-            return (0.0, 0.0);
+            return (0.0, 0.0, 0);
         }
         let mut locals: Vec<u32> = cells
             .iter()
@@ -658,6 +708,7 @@ impl Simulation {
         locals.dedup();
         let (time, marble) = (self.time, self.params.marble);
         let (mut underthrust, mut wedge, mut wedge_marble, mut consumed) = (0.0, 0.0, 0.0, 0usize);
+        let mut emptied: Vec<u32> = Vec::new();
         for local in locals {
             let Some(crust) = self.plates[plate as usize].crust[local as usize] else {
                 continue;
@@ -693,12 +744,29 @@ impl Simulation {
                 trench.marble_subducted += crust.marble_carbon();
             }
             wedge += sediment_mass + meta;
-            // Back-arc crust fills the area.
-            let new = new_oceanic_crust(time);
-            self.ledger.record(Term::NewSeaFloor, new.mass());
-            self.plates[plate as usize].crust[local as usize] = Some(new);
+            if squeeze {
+                self.plates[plate as usize].crust[local as usize] = None;
+                emptied.push(local);
+            } else {
+                // Back-arc crust fills the area.
+                let new = new_oceanic_crust(time);
+                self.ledger.record(Term::NewSeaFloor, new.mass());
+                self.plates[plate as usize].crust[local as usize] = Some(new);
+            }
         }
-        let share = 1.0 / rim.len() as f64;
+        let unfilled = if squeeze {
+            self.squeeze_shut(plate, emptied)
+        } else {
+            0
+        };
+        // The wedge and the arc go onto the rim, and when squeezed also onto the closed area
+        // (the fold-and-thrust belt over the suture).
+        let targets: Vec<u32> = if squeeze && unfilled == 0 {
+            rim.iter().chain(cells.iter()).copied().collect()
+        } else {
+            rim.clone()
+        };
+        let share = 1.0 / targets.len() as f64;
         let mut additions: Vec<CrustAddition> = Vec::new();
         if wedge > 0.0 {
             let carbon = CrustCarbon {
@@ -706,7 +774,8 @@ impl Simulation {
                 ..CrustCarbon::NONE
             };
             additions.extend(
-                rim.iter()
+                targets
+                    .iter()
                     .map(|&cell| CrustAddition::accretion(cell, plate, wedge * share, carbon)),
             );
         }
@@ -714,14 +783,246 @@ impl Simulation {
         let arc = self.params.arc_crust_per_subduction * consumed as f64 * share;
         if arc > 0.0 {
             additions.extend(
-                rim.iter()
+                targets
+                    .iter()
                     .map(|&cell| CrustAddition::arc(cell, plate, arc, 1.0)),
             );
         }
         if !additions.is_empty() {
             self.apply_additions(&additions);
         }
-        (underthrust, wedge)
+        (underthrust, wedge, unfilled)
+    }
+
+    /// Fills the emptied samples `emptied` (local vertices of `plate`) of a closed basin with the
+    /// crust of their surroundings, from the rim inwards: each takes a share of its neighbours
+    /// that hold crust (see [`super::boundaries::neighbour_share`]), mass-conserving, and is marked
+    /// as an orogen (a suture). The rims converge and close the basin; on the fixed grid its
+    /// area is covered by their crust spread over it (thinned instead of thickened). Samples that
+    /// no crust reaches get new oceanic crust. Returns their number.
+    fn squeeze_shut(&mut self, plate: u32, mut emptied: Vec<u32>) -> usize {
+        let time = self.time;
+        while !emptied.is_empty() {
+            let mesh = &self.mesh;
+            let crust = &self.plates[plate as usize].crust;
+            let (ring, rest): (Vec<u32>, Vec<u32>) = emptied.iter().partition(|&&local| {
+                mesh.neighbors(local)
+                    .iter()
+                    .any(|&m| crust[m as usize].is_some())
+            });
+            if ring.is_empty() {
+                break;
+            }
+            // The donors of the whole ring first, so that cells of a ring do not feed each other.
+            let donors: Vec<Vec<u32>> = ring
+                .iter()
+                .map(|&local| {
+                    mesh.neighbors(local)
+                        .iter()
+                        .copied()
+                        .filter(|&m| crust[m as usize].is_some())
+                        .collect()
+                })
+                .collect();
+            for (local, neighbors) in ring.into_iter().zip(donors) {
+                let plate = &mut self.plates[plate as usize];
+                let mut filled = super::boundaries::neighbour_share(plate, &neighbors);
+                if filled.is_continental_origin() {
+                    filled.mark_orogeny(time);
+                }
+                plate.crust[local as usize] = Some(filled);
+                plate.consumed[local as usize] = false;
+            }
+            emptied = rest;
+        }
+        for &local in &emptied {
+            let new = new_oceanic_crust(time);
+            self.ledger.record(Term::NewSeaFloor, new.mass());
+            self.plates[plate as usize].crust[local as usize] = Some(new);
+        }
+        emptied.len()
+    }
+
+    /// The hazard-triggered closures of trapped basins (modes 5 and 6, see the module
+    /// documentation), every step of `dt` Myr; plates from `first_new_plate` on were born in
+    /// this step. `boundaries` are the current boundary cells.
+    pub(super) fn basin_hazards(
+        &mut self,
+        dt: f64,
+        first_new_plate: u32,
+        boundaries: &[BoundaryCell],
+    ) {
+        let start = web_time::Instant::now();
+        let params = self.params.basins.clone();
+        let n = self.mesh.len();
+        let threshold = self.params.events.min_subducting_area * n as f64;
+        let regions = self.trapped_regions();
+        let mut statistics = std::mem::take(&mut self.basin_statistics);
+        statistics.analyses += 1;
+        let fill_of = |crust: &Crust| {
+            sediment_bulk_thickness(crust.sediment) + crust.metasediment_thickness()
+        };
+        // Rings (cells) from the nearest trench, up to the invasion reach (mode 6).
+        let max_rings = (self.params.events.invasion_reach
+            / (self.mesh.mean_edge_angle() * self.params.planet_radius))
+            .round() as u32;
+        let mut rings = vec![u32::MAX; n];
+        if params.mode == 6 {
+            let mut queue = std::collections::VecDeque::new();
+            for boundary in boundaries {
+                // Trenches where the cell's plate subducts, as for the invasion of passive margins
+                // (`near_own_trench`).
+                if matches!(boundary.kind, BoundaryKind::Trench { .. })
+                    && rings[boundary.cell as usize] == u32::MAX
+                {
+                    rings[boundary.cell as usize] = 0;
+                    queue.push_back(boundary.cell);
+                }
+            }
+            while let Some(cell) = queue.pop_front() {
+                let ring = rings[cell as usize];
+                if ring >= max_rings {
+                    continue;
+                }
+                let plate = self.owners[cell as usize].plate;
+                for &m in self.mesh.neighbors(cell) {
+                    if rings[m as usize] == u32::MAX && self.owners[m as usize].plate == plate {
+                        rings[m as usize] = ring + 1;
+                        queue.push_back(m);
+                    }
+                }
+            }
+        }
+        let margin_length = self.boundary_length_per_cell();
+        // Per basin that may close: (region, the cell where it starts, hazard per Myr, rings).
+        let mut candidates: Vec<(usize, u32, f64, u32)> = Vec::new();
+        for (k, region) in regions.iter().enumerate() {
+            if region.plate >= first_new_plate {
+                continue;
+            }
+            let small = (region.cells.len() as f64) < threshold;
+            statistics.regions += 1;
+            statistics.small_regions += u64::from(small);
+            if params.mode == 5 {
+                if !small {
+                    continue;
+                }
+                let fill = region
+                    .cells
+                    .iter()
+                    .map(|&c| fill_of(&self.surface_crust(c)))
+                    .sum::<f64>()
+                    / region.cells.len() as f64;
+                let load = fill / self.params.metamorphic_depth;
+                candidates.push((k, region.cells[0], load * load / params.load_time, 0));
+                continue;
+            }
+            // Mode 6: basins below the threshold (larger ones are initiation candidates with the
+            // invasion hazard already) with old margin cells within reach of a trench of their
+            // plate, with the invasion hazard per length of margin.
+            if !small {
+                continue;
+            }
+            let old = region
+                .cells
+                .iter()
+                .filter(|&&c| self.surface_crust(c).age(self.time) >= 300.0)
+                .count() as u64;
+            let mut hazard = 0.0;
+            let mut best: Option<(f64, u32, u32)> = None;
+            for &c in &region.cells {
+                let margin = self.mesh.neighbors(c).iter().any(|&m| {
+                    self.owners[m as usize].plate == region.plate
+                        && self.surface_crust(m).is_continental_origin()
+                });
+                if !margin || rings[c as usize] > max_rings {
+                    continue;
+                }
+                let h = self
+                    .params
+                    .events
+                    .invasion_hazard(self.surface_crust(c).age(self.time))
+                    * margin_length;
+                hazard += h;
+                if best.is_none_or(|(b, ..)| h > b) {
+                    best = Some((h, c, rings[c as usize]));
+                }
+            }
+            let near = region.cells.iter().any(|&c| rings[c as usize] <= max_rings);
+            if near {
+                statistics.near += 1;
+                statistics.old_near += old;
+            } else {
+                statistics.far += 1;
+                statistics.old_far += old;
+            }
+            if let Some((_, cell, ring)) = best
+                && hazard > 0.0
+            {
+                candidates.push((k, cell, hazard, ring));
+            }
+        }
+        let mut done = vec![false; self.plates.len()];
+        for (k, cell, hazard, ring) in candidates {
+            if !self
+                .rng
+                .random_bool((1.0 - crate::math::exp(-hazard * dt)).clamp(0.0, 1.0))
+            {
+                continue;
+            }
+            let region = &regions[k];
+            if done[region.plate as usize] {
+                continue;
+            }
+            let small = (region.cells.len() as f64) < threshold;
+            let fill = region
+                .cells
+                .iter()
+                .map(|&c| fill_of(&self.surface_crust(c)))
+                .sum::<f64>()
+                / region.cells.len() as f64;
+            statistics.fired += 1;
+            statistics.fired_age += region.mean_age;
+            statistics.fired_fill += fill;
+            let action = if small {
+                let squeeze = !params.refill;
+                let (crust, sediment, unfilled) = self.close_basin(&region.cells, squeeze);
+                statistics.squeezed += u64::from(squeeze);
+                statistics.unfilled_cells += unfilled as u64;
+                statistics.closures += 1;
+                statistics.closed_cells += region.cells.len() as u64;
+                statistics.crust_underthrust += crust;
+                statistics.sediment_stacked += sediment;
+                "closed"
+            } else {
+                let split = self.start_margin_subduction(cell, SplitAnchor::Margin { cell });
+                if split {
+                    statistics.initiations += 1;
+                    done[region.plate as usize] = true;
+                    "subducting"
+                } else {
+                    statistics.failed_initiations += 1;
+                    "failed"
+                }
+            };
+            tracing::debug!(
+                target: "basins",
+                time = self.time,
+                plate = region.plate,
+                cells = region.cells.len(),
+                enclosed = region.enclosed,
+                land = region.land,
+                age = region.mean_age,
+                max_age = region.max_age,
+                bulk = fill,
+                hazard,
+                ring,
+                action,
+                "basin fired"
+            );
+        }
+        statistics.seconds += start.elapsed().as_secs_f64();
+        self.basin_statistics = statistics;
     }
 
     /// Totals of the closure of trapped basins.
@@ -802,7 +1103,7 @@ mod tests {
                 .sum()
         };
         let subducted_before = simulation.trench_sediment.altered_subducted;
-        let (crust, sediment) = simulation.close_basin(&cells);
+        let (crust, sediment, _) = simulation.close_basin(&cells, false);
         assert!(crust > 0.0 && sediment > 0.0);
         // Carbon of the altered crust is also checked in the closure of the carbon books.
         let residual =
@@ -820,6 +1121,48 @@ mod tests {
             let crust = simulation.surface_crust(c);
             assert!(crust.age(simulation.time) < 1e-9);
             assert_eq!(crust.carbon, CrustCarbon::NONE);
+        }
+    }
+    /// Squeezing a basin shut keeps the crust mass ledger and the altered carbon closed and
+    /// leaves no oceanic crust behind.
+    #[test]
+    fn squeezing_a_basin_keeps_the_books_and_removes_the_sea() {
+        let mut simulation = simulation(3);
+        simulation.initialize_altered_carbon(0.05, 10.0);
+        simulation.step(1.0);
+        let n = simulation.mesh.len() as u32;
+        // A one-cell sea of old oceanic crust inside a continent.
+        let centre = (0..n)
+            .find(|&c| {
+                let plate = simulation.owners[c as usize].plate;
+                simulation.surface_crust(c).is_continental_origin()
+                    && simulation.mesh.neighbors(c).iter().all(|&m| {
+                        simulation.owners[m as usize].plate == plate
+                            && simulation.surface_crust(m).is_continental_origin()
+                    })
+            })
+            .expect("a continental interior cell");
+        let owner = simulation.owners[centre as usize];
+        let mut sea = new_oceanic_crust(simulation.time - 400.0);
+        sea.sediment = 3000.0;
+        sea.carbon.altered = 0.05;
+        simulation.plates[owner.plate as usize].crust[owner.local as usize] = Some(sea);
+        let cells = vec![centre];
+        let total = simulation.total_mass();
+        let before = simulation.ledger.checked(total);
+        let carbon = simulation.altered_carbon_inventory() + simulation.altered_carbon_flows().1;
+        let (_, _, unfilled) = simulation.close_basin(&cells, true);
+        assert_eq!(unfilled, 0);
+        let residual =
+            simulation.ledger.checked(simulation.total_mass()).residual - before.residual;
+        assert!(
+            residual.abs() < 1e-9 * total,
+            "residual {residual} of {total}"
+        );
+        let after = simulation.altered_carbon_inventory() + simulation.altered_carbon_flows().1;
+        assert!((after - carbon).abs() <= 1e-9 * carbon, "{after} {carbon}");
+        for &c in &cells {
+            assert!(!simulation.surface_crust(c).is_oceanic());
         }
     }
 }
