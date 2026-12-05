@@ -36,7 +36,7 @@ The base run used an instrumented build (local branch `diag/issue-248-paths`, co
 not pushed, not for merge). Every sample records the operation that last set its `birth`, and the
 operation that made it more than 50 Myr older than its youngest contributor. The instrumented
 fields are tracers only: its state hashes equal the fix run's at all snapshots, and a 20 Myr run of
-seed 1 gives the same hash as main.
+seed 1 gives the same hashes as main at the branch point (cedef3e). After merging main (8561459, #239), the branch again gives main's hashes.
 
 The data: 8 seeds × 1000 Myr, barren default, snapshots every 100 Myr, 500–1000 Myr. Sea floor
 is oceanic crust below sea level. Shares in this section are pooled over all cell-snapshots
