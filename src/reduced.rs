@@ -68,8 +68,9 @@ pub struct ReducedParams {
     /// O₂ taken by the volcanic sulfur gases (H₂S, SO₂), mol O₂ per mol of mantle CO₂: a fixed
     /// sink of the escape's O₂, the rest of #212's volcanic sink besides the H₂ and CO.
     pub volcanic_sulfur: f64,
-    /// Serpentinized peridotite per kg of new oceanic crust at slow ridges (full spreading rate
-    /// at most [`Self::slow_rate`]); it falls linearly to 0 at [`Self::fast_rate`] (cm/yr).
+    /// Serpentinized peridotite per kg of new oceanic crust of normal thickness (7 km), i.e. per
+    /// m² of new sea floor whatever its thickness (#141), at slow ridges (full spreading rate at
+    /// most [`Self::slow_rate`]); it falls linearly to 0 at [`Self::fast_rate`] (cm/yr).
     pub serpentinite: f64,
     pub slow_rate: f64,
     pub fast_rate: f64,
@@ -169,8 +170,9 @@ impl ReducedParams {
     }
 }
 
-/// The mass-weighted serpentinite per kg of the new crust of a step, from the new crust per
-/// spreading-rate bin (kg; bin `i` holds `i` to `i + 1` cm/yr). 0 without new crust.
+/// The serpentinite per kg of the new crust of a step, weighted by the new crust per
+/// spreading-rate bin (any unit, e.g. m² of new sea floor; bin `i` holds `i` to `i + 1` cm/yr).
+/// 0 without new crust.
 pub fn serpentinite_share(params: &ReducedParams, by_rate: &[f64]) -> f64 {
     let total: f64 = by_rate.iter().map(|m| m.max(0.0)).sum();
     if total <= 0.0 {
@@ -387,7 +389,7 @@ pub struct GasInput {
 #[derive(Clone, Debug)]
 pub struct Gases {
     params: ReducedParams,
-    /// The new crust per spreading-rate bin so far at the last step (kg).
+    /// The new sea floor per spreading-rate bin so far at the last step (m²).
     previous_by_rate: [f64; SPREADING_RATE_BINS],
     /// The escape per H₂-equivalent of the gases relative to `(b/H_a)` of the last step:
     /// `1/(1 + f_T)`, less where the energy limit held it.
@@ -420,8 +422,9 @@ impl Gases {
     }
 
     /// The sources of a step from the mantle CO₂ of arcs and plumes (mol/yr), the smoothed new
-    /// crust (kg/yr) and the new crust per spreading-rate bin so far (kg). Remembers the
-    /// serpentinite share for the state.
+    /// crust (kg/yr, see [`crate::escape::StepInput::new_crust`]) and the new sea floor per
+    /// spreading-rate bin so far (m²). Remembers the serpentinite share
+    /// for the state.
     pub fn sources(
         &mut self,
         mantle_degassing: f64,

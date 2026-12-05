@@ -22,8 +22,9 @@ use crate::temperature::{TemperatureFields, TemperatureModel, TemperatureParams}
 /// The one warning of a step (#240) when samples of sea floor thinner than the alteration
 /// depth took part in the step's alteration (their capacity is set by their thickness, not by
 /// `depth`): how many, their area, the carbon spilled and the carbon left in the reservoir.
-/// Nothing when there were none. New oceanic crust (7 km) is always thicker than the
-/// alteration (≤ 2 km by default); this guards the assumption.
+/// Nothing when there were none. New oceanic crust is always thicker than the alteration (≤ 2 km
+/// by default): at least ~2.8 km, at the slowest spreading (#141); only crust thinned later can
+/// be thinner, and this reports it.
 fn warn_thin_alteration(time: f64, depth: f64, alteration: &crate::tectonics::Alteration) {
     if alteration.thin_samples == 0 {
         return;
@@ -1874,7 +1875,8 @@ impl Planet {
             planet_radius: self.planet_radius,
             ocean_volume: self.tectonics.ocean_volume(),
             volcanic_degassing: self.carbon.state().arc_plume_mantle_degassing,
-            new_crust: self.carbon.state().new_crust,
+            // Per m² of new sea floor, as kg of crust of normal thickness (#141).
+            new_crust: self.carbon.state().new_sea_floor * crate::carbon::NEW_CRUST_AREAL_MASS,
             new_crust_by_rate: self.tectonics.new_crust_by_rate(),
             land,
         });

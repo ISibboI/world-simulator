@@ -1518,9 +1518,15 @@ fn snapshot(
         statistics.matching.distinct_seconds,
     );
     info!(
-        "    gaps filled: {} new sea floor, {} stretched, {} revealed, {} filled holes, {} shared ({} inside \
-         plates), {} holes, {} freed",
+        "    gaps filled: {} new sea floor (so far: mean thickness {:.2} km, {:.2}% thinner than 5 km, \
+         {:.3}% thinner than 2 km), {} stretched, {} revealed, {} filled holes, {} shared ({} \
+         inside plates), {} holes, {} freed",
         statistics.gaps.new_crust_cells,
+        statistics.gaps.new_sea_floor_thickness / statistics.gaps.new_sea_floor_area.max(1.0) / 1e3,
+        100.0 * statistics.gaps.new_sea_floor_below_5km
+            / statistics.gaps.new_sea_floor_area.max(1.0),
+        100.0 * statistics.gaps.new_sea_floor_below_2km
+            / statistics.gaps.new_sea_floor_area.max(1.0),
         statistics.gaps.stretched_cells,
         statistics.gaps.revealed_cells,
         statistics.gaps.enclosed_fills,
