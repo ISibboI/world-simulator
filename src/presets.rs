@@ -23,7 +23,8 @@
 //!
 //! The epoch also sets the **initial ocean volume**, which the simulation then evolves itself
 //! (#208, [`Start`]): a young, hotter mantle held less water. `--present-day-start` gives every
-//! epoch today's ocean instead. The continental crust starts at today's ~40% at every epoch
+//! epoch today's ocean instead. Epoch 0, right after the oceans rained out, starts without
+//! sediment ([`Epoch::is_rain_out`]). The continental crust starts at today's ~40% at every epoch
 //! (Korenaga's near-steady crust volume, see [`Epoch::ocean_volume_factor`]).
 //!
 //! Not covered (#208's later phases): dynamic vegetation, soils, ocean chemistry beyond the
@@ -360,7 +361,7 @@ impl Epoch {
     }
 
     /// Sets the initial state of a planet of this epoch (#208, see [`Start::Epoch`]) on top of
-    /// today's: the ocean volume. From epoch 4 on it changes
+    /// today's: the ocean volume, and at epoch 0 no initial sediment. From epoch 4 on it changes
     /// nothing, so today's runs keep their parameters bit for bit. The carbonate share of the
     /// initial cover stays the biosphere's (3% barren, #200; 20% with life).
     pub fn apply_start(&self, tectonics: &mut TectonicParams) {
@@ -368,6 +369,18 @@ impl Epoch {
             return;
         }
         tectonics.ocean_volume *= self.ocean_volume_factor();
+        if self.is_rain_out() {
+            tectonics.initial_sediment.enabled = false;
+        }
+    }
+
+    /// Whether the run starts right after the oceans rained out (epoch 0; Sebastian's decision on
+    /// #239): the planet has had no erosion history, so it starts without sediment (no platform
+    /// cover, margin prisms, pelagic sediment or their carbonate), and builds its own from the
+    /// first step. Later epochs keep the generated cover of a planet with a history (#245 is
+    /// to remove later-epoch starts).
+    pub fn is_rain_out(&self) -> bool {
+        self.gyr == 0.0
     }
 }
 
@@ -534,6 +547,14 @@ mod tests {
             assert_eq!(
                 young.tectonics.continental_fraction,
                 defaults.continental_fraction
+            );
+            // Right after the oceans rained out there is no sediment yet.
+            assert!(!young.tectonics.initial_sediment.enabled);
+            assert!(
+                Parameters::new(RADIUS, biosphere, at(0.5))
+                    .tectonics
+                    .initial_sediment
+                    .enabled
             );
             assert!(close(
                 young.tectonics.ocean_volume,

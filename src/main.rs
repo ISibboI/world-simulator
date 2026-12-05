@@ -147,7 +147,8 @@ struct Cli {
     #[arg(long)]
     no_reduced_gases: bool,
 
-    /// Start with a bare planet instead of an initial sediment cover.
+    /// Start with a bare planet instead of an initial sediment cover (at epoch 0, right after
+    /// the oceans rained out, the default start is bare anyway, #208).
     #[arg(long)]
     no_initial_sediment: bool,
 
@@ -227,12 +228,15 @@ struct Cli {
     /// CO₂ and the forcing during the run (unless `--no-carbon-cycle`). Unless
     /// `--present-day-start` is given, it also sets the initial ocean volume (#208): 1.5 times
     /// today's at epoch 0, today's from epoch 4 on (a hotter mantle held less water; the young
-    /// continents start largely under water). See `presets::Epoch`.
+    /// continents start largely under water), and at epoch 0 no initial sediment (no erosion
+    /// history yet). See `presets::Epoch`.
     #[arg(long, default_value_t = sun::EARLIEST_EPOCH)]
     epoch: f64,
 
-    /// Start every epoch with today's ocean volume, as before #208. By default the epoch sets
-    /// it: a young planet starts with a larger ocean (its hotter mantle held less water).
+    /// Start every epoch with today's ocean volume and the generated sediment cover, as before
+    /// #208. By default the epoch sets them: a young planet starts with a larger ocean (its
+    /// hotter mantle held less water), and at epoch 0, right after the oceans rained out,
+    /// without sediment.
     #[arg(long)]
     present_day_start: bool,
 
@@ -608,7 +612,10 @@ impl Cli {
         params.continental_fraction = self.continental_fraction;
         params.initial = self.initial;
         params.matching.verify = self.verify_matching;
-        params.initial_sediment.enabled = !self.no_initial_sediment;
+        // The epoch may already have left the cover out (epoch 0 starts bare, #208).
+        if self.no_initial_sediment {
+            params.initial_sediment.enabled = false;
+        }
         params.track_material_budget = self.material_budget;
         params.breakup.diagnose = self.plate_log.is_some();
         parameters.carbon.enabled = !self.no_carbon_cycle;
@@ -2689,6 +2696,21 @@ mod tests {
         let close =
             |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() < 1e-12 && (b - d).abs() < 1e-12;
         assert!(close(start(&[]), (0.4, 1.5)));
+        // Epoch 0 starts without sediment, later epochs and the present-day start with it.
+        let cover = |args: &[&str]| {
+            let cli = Cli::parse_from([&["world-simulator"], args].concat());
+            cli.parameters()
+                .unwrap()
+                .0
+                .tectonics
+                .initial_sediment
+                .enabled
+        };
+        assert!(!cover(&[]));
+        assert!(cover(&["--epoch", "0.5"]));
+        assert!(cover(&["--present-day-start"]));
+        assert!(cover(&["--epoch", "4"]));
+        assert!(!cover(&["--epoch", "4", "--no-initial-sediment"]));
         assert!(close(start(&["--epoch", "2"]), (0.4, 1.25)));
         assert!(close(start(&["--epoch", "4"]), (0.4, 1.0)));
         assert!(close(start(&["--present-day-start"]), (0.4, 1.0)));
