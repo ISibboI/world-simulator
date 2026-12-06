@@ -6,6 +6,7 @@ mod aerosol;
 mod carbon;
 mod carbonate;
 mod climate;
+mod deep_ocean;
 #[cfg(any(target_arch = "wasm32", test))]
 mod device;
 mod erosion;
@@ -1641,6 +1642,19 @@ fn snapshot(
         planet_statistics.gyre_transport,
         planet_statistics.solar_constant,
         planet_statistics.day_length,
+    );
+    let deep = &planet_statistics.deep_ocean;
+    info!(
+        "    deep ocean: bottom water {:.2} °C | overturning {:.1} Sv (north {:.1}, south {:.1}) \
+         | formation {:.2} / {:.2} °C, low latitudes {:.2} °C | thermocline {:.0} m",
+        deep.temperature,
+        deep.total_overturning(),
+        deep.overturning[0],
+        deep.overturning[1],
+        deep.formation[0],
+        deep.formation[1],
+        deep.low_latitudes,
+        deep.thermocline,
     );
     let snow = &planet_statistics.snow;
     info!(
