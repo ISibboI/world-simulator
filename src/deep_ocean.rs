@@ -187,7 +187,7 @@ impl DeepOcean {
                 .fold((0.0, 0usize), |(sum, count), cell| {
                     (sum + value(cell), count + 1)
                 });
-            (count > 0).then(|| (sum / count as f64, count))
+            (count > 0).then_some((sum / count as f64, count))
         };
         let depth = mean(&|_| true, &|c| c.depth.max(0.0)).map_or(0.0, |(d, _)| d);
         let area = cells.len() as f64 * cell_area;
