@@ -1091,7 +1091,7 @@ impl Planet {
                 crust.density,
                 crust.birth,
                 crust.sediment,
-                crust.felsic,
+                crust.felsic(),
                 crust.metasediment,
                 self.precipitation[cell],
                 self.discharge[cell],
@@ -1101,6 +1101,14 @@ impl Planet {
                 add(if value.is_nan() { f64::NAN } else { value }.to_bits());
             }
             add(u64::from(owner.plate) << 32 | u64::from(owner.local));
+            // The layers and the thermal state of the crust (#267).
+            for (share, felsic) in crust.layers.iter() {
+                add(share.to_bits());
+                add(felsic.to_bits());
+            }
+            let moho = crust.moho_temperature;
+            add(if moho.is_nan() { f64::NAN } else { moho }.to_bits());
+            add(crust.cohort.mafic.to_bits());
             // The carbonate (#200) only when it is on, so that off the hash stays that of the
             // model without it.
             if carbonate {
