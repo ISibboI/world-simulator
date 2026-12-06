@@ -23,4 +23,4 @@ crystalline crust / of the sediment mass. Means over the snapshots 500–1000 My
   erosion. This is the tracer artefact named in `results.md` §2; follow-up: erosion takes
   felsic material first.
 - Felsic crust and sediment together stay within ±1 Gt/yr on both (the arcs add ~5 Gt/yr of
-  felsic material at 0.63, subduction and foundering take it away).
+  felsic material at 0.63; subduction and subduction erosion take it away).
