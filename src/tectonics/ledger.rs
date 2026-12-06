@@ -47,6 +47,8 @@ pub struct MassLedger {
     /// Difference between the crust added (arcs, accretion, collisions) and what fitted below
     /// the maximum thickness (delamination, −).
     pub additions_lost: f64,
+    /// Mafic lower crust turned to eclogite that foundered into the mantle (−, #228).
+    pub eclogite_foundering: f64,
     /// Change caused by lateral crustal flow (should be ~0; the thickness cap removes crust).
     pub crustal_flow: f64,
     /// Change caused by the deformation of the plates (transport and moving edges; should be
@@ -89,6 +91,7 @@ pub(super) enum Term {
     ShorteningStacked,
     SubductionErosion,
     AdditionsLost,
+    EclogiteFoundering,
     CrustalFlow,
     Deformation,
     Merges,
@@ -123,6 +126,7 @@ impl MassLedger {
             Term::ShorteningStacked => &mut self.shortening_stacked,
             Term::SubductionErosion => &mut self.subduction_erosion,
             Term::AdditionsLost => &mut self.additions_lost,
+            Term::EclogiteFoundering => &mut self.eclogite_foundering,
             Term::CrustalFlow => &mut self.crustal_flow,
             Term::Deformation => &mut self.deformation,
             Term::Merges => &mut self.merges,
@@ -151,7 +155,7 @@ impl MassLedger {
     }
 
     /// The terms with their names, for reporting.
-    pub fn terms(&self) -> [(&'static str, f64); 22] {
+    pub fn terms(&self) -> [(&'static str, f64); 23] {
         [
             ("new sea floor", self.new_sea_floor),
             ("arcs", self.arcs),
@@ -167,6 +171,7 @@ impl MassLedger {
             ("shortening stacked", self.shortening_stacked),
             ("subduction erosion", self.subduction_erosion),
             ("additions lost", self.additions_lost),
+            ("eclogite foundering", self.eclogite_foundering),
             ("crustal flow", self.crustal_flow),
             ("merges", self.merges),
             ("splits", self.splits),

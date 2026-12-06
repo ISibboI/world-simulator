@@ -623,6 +623,41 @@ impl Crust {
         }
     }
 
+    /// Removes `thickness` m (at most the mafic thickness, `thickness · (1 − felsic)`) of mafic
+    /// crust of the density `density` from the base of the column (#228, eclogite foundering),
+    /// but never more mass than the column's mafic mass; the column's density follows from the
+    /// remaining mass. The felsic mass, the metasediment and the marble stay; the altered
+    /// crust's carbon leaves with the mass as a concentration. A column left without mafic
+    /// mass has no sea floor any more.
+    pub(super) fn remove_mafic_from_below(&mut self, thickness: f64, density: f64) {
+        let mafic = self.thickness * (1.0 - self.felsic.clamp(0.0, 1.0));
+        let thickness = thickness.clamp(0.0, mafic);
+        if thickness <= 0.0 {
+            return;
+        }
+        let felsic = self.felsic_mass();
+        let meta = self.metasediment_mass();
+        let marble = self.marble_carbon();
+        let mass = self.thickness * self.density;
+        let removed = (thickness * density.max(0.0)).min(mass - felsic).max(0.0);
+        let remaining = mass - removed;
+        self.thickness -= thickness;
+        if self.thickness > 0.0 && remaining > 0.0 {
+            self.density = remaining / self.thickness;
+            self.felsic = (felsic / remaining).clamp(0.0, 1.0);
+            self.carbon.marble =
+                (marble / remaining).min(1.0 / crate::carbonate::CARBONATE_MOLAR_MASS);
+        } else {
+            self.thickness = 0.0;
+            self.felsic = 0.0;
+            self.carbon.marble = 0.0;
+        }
+        if self.felsic >= 1.0 - 1e-12 {
+            self.floor_birth = NO_SEA_FLOOR;
+        }
+        self.set_metasediment_mass(meta);
+    }
+
     fn set_metasediment_mass(&mut self, meta: f64) {
         let mass = self.thickness * self.density;
         self.metasediment = if mass > 0.0 {
