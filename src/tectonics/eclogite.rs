@@ -27,15 +27,14 @@
 //!
 //! Simplifications: reaction and foundering are one stage, so eclogite that has not foundered
 //! yet still counts at crust density in the isostasy (on Earth eclogitisation first lowers the
-//! surface and the removal then lifts it; here only the end state is right). Crust that
-//! started as continental crust is all felsic in the tracer, so its own mafic lower crust
-//! never founders; only mafic material added during the run (oceanic, plateau and arc crust)
-//! does. The transient warming of freshly thickened crust (~h²/κ, tens of Myr) is left out.
+//! surface and the removal then lifts it; here only the end state is right). Continental
+//! crust has a mafic lower part ([`super::crust::CONTINENTAL_FELSIC`], #263), so thickened
+//! continental roots founder too (Tibet, Puna, Sierra Nevada); felsic crust never does. The
+//! transient warming of freshly thickened crust (~h²/κ, tens of Myr) is left out.
 //! See `notes/issue-228/`.
 
-use super::crust::Crust;
+use super::crust::{CONTINENTAL_FELSIC, Crust, MAFIC_DENSITY};
 use super::ledger::Term;
-use super::volcanism::PLUME_CRUST_DENSITY;
 use super::*;
 use crate::isostasy::{MANTLE_DENSITY, SEDIMENT_ROCK_DENSITY};
 
@@ -89,8 +88,11 @@ pub struct EclogiteParams {
     /// Basal heat flow (W/m²) into continental crust from its thick, cold lithosphere
     /// (stable continents 15–35 mW/m²; Jaupart & Mareschal 2003, *mem.*).
     pub continental_basal_heat_flow: f64,
-    /// Radiogenic heat production (W/m³) of felsic and of mafic crust (bulk continental crust
-    /// ~0.9 µW/m³, MORB-like and plateau basalt ~0.1–0.3; Rudnick & Gao 2003, *mem.*).
+    /// Radiogenic heat production (W/m³) of felsic and of mafic crust: bulk continental crust
+    /// of [`CONTINENTAL_FELSIC`] produces ~0.9 µW/m³ (upper crust ~1.65, middle ~1.0, lower
+    /// ~0.19; Rudnick & Gao 2003, *mem.*), MORB-like and plateau basalt ~0.1–0.3. With
+    /// 0.2 µW/m³ for the mafic part, the felsic part produces (0.9 − 0.37 × 0.2) / 0.63 ≈ 1.31
+    /// µW/m³ (#263).
     pub felsic_heat_production: f64,
     pub mafic_heat_production: f64,
 }
@@ -98,6 +100,13 @@ pub struct EclogiteParams {
 /// Mantle potential temperature (°C) that the plate model of the oceanic heat flow (GDH1)
 /// and [`EclogiteParams::continental_basal_heat_flow`] stand for.
 pub const REFERENCE_MANTLE_TEMPERATURE: f64 = 1350.0;
+
+/// Radiogenic heat production (W/m³) of bulk continental crust (Rudnick & Gao 2003, *mem.*).
+const BULK_CONTINENTAL_HEAT_PRODUCTION: f64 = 0.9e-6;
+
+/// Radiogenic heat production (W/m³) of mafic crust (MORB-like and plateau basalt, mafic lower
+/// crust).
+const MAFIC_HEAT_PRODUCTION: f64 = 0.2e-6;
 
 /// Thermal conductivity of the crust (W/(m K)).
 const CRUST_CONDUCTIVITY: f64 = 2.5;
@@ -135,8 +144,10 @@ impl Default for EclogiteParams {
             creep_activation: 300e3,
             mantle_temperature: REFERENCE_MANTLE_TEMPERATURE,
             continental_basal_heat_flow: 0.030,
-            felsic_heat_production: 0.9e-6,
-            mafic_heat_production: 0.2e-6,
+            felsic_heat_production: (BULK_CONTINENTAL_HEAT_PRODUCTION
+                - (1.0 - CONTINENTAL_FELSIC) * MAFIC_HEAT_PRODUCTION)
+                / CONTINENTAL_FELSIC,
+            mafic_heat_production: MAFIC_HEAT_PRODUCTION,
         }
     }
 }
@@ -255,9 +266,9 @@ pub fn moho_temperature(
 
 /// Share of the felsic layer's thickness over which its heat production decays by `e`:
 /// 10 km for 35 km of continental crust (exponential model, h_r ≈ 10 km; Lachenbruch 1970,
-/// *mem.*), scaled with the layer so that thickened crust carries its heat-producing layer
-/// along.
-const RADIOGENIC_DECAY_SHARE: f64 = 10.0 / 35.0;
+/// *mem.*), whose felsic layer is [`CONTINENTAL_FELSIC`] of it, scaled with the layer so that
+/// thickened crust carries its heat-producing layer along.
+const RADIOGENIC_DECAY_SHARE: f64 = 10.0 / (35.0 * CONTINENTAL_FELSIC);
 
 /// `∫₀^h A(z) z dz` (W/m) over a felsic layer `thickness` m thick of bulk heat production
 /// `production` (W/m³), with `A(z) = A₀ e^(−z/h_r)`, `h_r` = [`RADIOGENIC_DECAY_SHARE`] times
@@ -302,7 +313,7 @@ pub(super) struct Foundered {
 /// Removes the mafic crust of `crust` below the eclogite transition at the foundering rate
 /// for `dt` Myr at the simulated time `time` (Myr), below a mantle of potential temperature
 /// `mantle` (°C), from the base of the column: the mass leaves at a mafic density (at least
-/// [`PLUME_CRUST_DENSITY`], the densest of the model's mafic crust, and at least the
+/// [`MAFIC_DENSITY`], the densest of the model's mafic crust, and at least the
 /// column's), all of it mafic (the felsic mass, metasediment and marble stay; the column's
 /// density follows); the altered crust's carbon leaves with the mass as a concentration, and
 /// the sea-floor age (mafic-mass weighted) is unchanged.
@@ -328,7 +339,7 @@ pub(super) fn founder(
         return Foundered::default();
     }
     let before = *crust;
-    crust.remove_mafic_from_below(removed, PLUME_CRUST_DENSITY.max(crust.density));
+    crust.remove_mafic_from_below(removed, MAFIC_DENSITY.max(crust.density));
     Foundered {
         mass: before.thickness * before.density - crust.thickness * crust.density,
         altered: before.altered_carbon() - crust.altered_carbon(),
@@ -353,15 +364,21 @@ impl Simulation {
         let mantle = self.eclogite_mantle_temperature();
         let params = &self.params.eclogite;
         let mut total = Foundered::default();
+        let mut continental = 0.0;
         for plate in &mut self.plates {
             for crust in plate.crust.iter_mut().flatten() {
+                let origin = crust.is_continental_origin();
                 let foundered = founder(params, crust, time, dt, mantle);
                 total.mass += foundered.mass;
                 total.altered += foundered.altered;
+                if origin {
+                    continental += foundered.mass;
+                }
             }
         }
         if total.mass > 0.0 {
             self.ledger.record(Term::EclogiteFoundering, -total.mass);
+            self.ledger.foundered_continental -= continental;
         }
         self.trench_sediment.altered_foundered += total.altered;
     }
@@ -425,15 +442,28 @@ mod tests {
         assert!(moho_temperature(&params, &mafic_column(200e3, time), time, mantle) <= mantle);
     }
 
-    /// The felsic heat concentrated towards the top warms the Moho about half as much as the
-    /// same heat spread uniformly.
+    /// The felsic heat concentrated towards the top warms the Moho less than the same heat
+    /// spread uniformly; continental crust (felsic upper, mafic lower part, #263) warms its
+    /// Moho about as much as its bulk heat production decaying with 10 km depth would.
     #[test]
     fn felsic_heat_is_concentrated_towards_the_top() {
-        let (production, thickness) = (0.9e-6, 40e3);
+        let (production, thickness) = (1.3e-6, 25e3);
         let ratio = felsic_radiogenic_heating(production, thickness)
             / (production * thickness * thickness / 2.0);
-        assert!((0.45..0.55).contains(&ratio), "{ratio}");
+        assert!((0.5..0.75).contains(&ratio), "{ratio}");
         assert_eq!(felsic_radiogenic_heating(production, 0.0), 0.0);
+        let params = EclogiteParams::default();
+        for h in [35e3, 50e3, 65e3] {
+            let felsic = CONTINENTAL_FELSIC * h;
+            let layered = felsic_radiogenic_heating(params.felsic_heat_production, felsic)
+                + params.mafic_heat_production * (h * h - felsic * felsic) / 2.0;
+            // Bulk 0.9 µW/m³ decaying with 10 km per 35 km of crust over the whole column.
+            let decay = 10e3 / 35e3 * h;
+            let x = h / decay;
+            let surface = BULK_CONTINENTAL_HEAT_PRODUCTION * h / (decay * -math::exp_m1(-x));
+            let bulk = surface * decay * decay * (1.0 - math::exp(-x) * (1.0 + x));
+            assert!((layered / bulk - 1.0).abs() < 0.05, "{h}: {layered} {bulk}");
+        }
     }
 
     /// The Moho temperature rises with the thickness at every age and with the mantle
@@ -465,6 +495,44 @@ mod tests {
                 assert!(moho_temperature(&params, &crust, time, mantle + 200.0) >= t);
             }
         }
+    }
+
+    /// Continental crust has a mafic lower part (#263): a thickened continental root on old,
+    /// cold lithosphere founders down to the transition within Myr (deeper when hotter: ~54 km
+    /// for 65 km), normal continental crust does not or only very slowly, and the felsic mass
+    /// stays.
+    #[test]
+    fn thickened_continental_roots_founder() {
+        let params = EclogiteParams::default();
+        let time = 1000.0;
+        let mantle = params.mantle_temperature;
+        let continent = |thickness| Crust {
+            felsic: CONTINENTAL_FELSIC,
+            density: crate::isostasy::CONTINENTAL_DENSITY,
+            floor_birth: crate::tectonics::crust::NO_SEA_FLOOR,
+            reheated: NO_REHEATING,
+            birth: -1000.0,
+            ..mafic_column(thickness, time)
+        };
+        let mut normal = continent(34e3);
+        founder(&params, &mut normal, time, 100.0, mantle);
+        assert!(normal.thickness > 34e3 - 10.0, "{}", normal.thickness);
+        // Slightly thicker crust is inside the eclogite field at its cold Moho (~590 °C), but
+        // the reaction is slow there (metastable granulite): little goes in 100 Myr.
+        let mut cold = continent(38e3);
+        founder(&params, &mut cold, time, 100.0, mantle);
+        assert!(cold.thickness > 37.5e3, "{}", cold.thickness);
+        let mut thick = continent(65e3);
+        let before = thick;
+        let foundered = founder(&params, &mut thick, time, 10.0, mantle);
+        assert!(foundered.mass > 0.0);
+        assert!(
+            (40e3..56e3).contains(&thick.thickness),
+            "{}",
+            thick.thickness
+        );
+        assert!((thick.felsic_mass() / before.felsic_mass() - 1.0).abs() < 1e-12);
+        assert!(thick.felsic > CONTINENTAL_FELSIC);
     }
 
     /// Foundering removes only mafic mass below the transition, keeps the felsic mass,

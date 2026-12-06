@@ -860,6 +860,45 @@ impl Run {
     }
 }
 
+/// Logs the composition of the crust (#263): the felsic mass fraction of the crust of
+/// continental origin and of the other non-oceanic crust (visible cells, mass-weighted), and the
+/// eclogite foundering from continental crust since the last snapshot.
+fn log_composition(
+    simulation: &tectonics::Simulation,
+    statistics: &tectonics::Statistics,
+    previous: &MassLedger,
+    cell_area: f64,
+    years: f64,
+) {
+    // (felsic mass, mass) of continental-origin and of transitional crust.
+    let (mut continental, mut transitional) = ((0.0, 0.0), (0.0, 0.0));
+    for cell in 0..simulation.mesh().len() as u32 {
+        let crust = simulation.surface_crust(cell);
+        let part = if crust.is_continental_origin() {
+            &mut continental
+        } else if !crust.is_oceanic() {
+            &mut transitional
+        } else {
+            continue;
+        };
+        part.0 += crust.felsic_mass();
+        part.1 += crust.thickness * crust.density;
+    }
+    let fraction = |(felsic, mass): (f64, f64)| felsic / f64::max(mass, 1e-9);
+    info!(
+        "    composition: felsic fraction of continental crust {:.3}, of transitional crust \
+         {:.3} | eclogite foundering from continental crust {:.2} Gt/yr | arc cumulates \
+         foundered (implied) {:.2} Gt/yr | continental crust {:.4e} Gt",
+        fraction(continental),
+        fraction(transitional),
+        (statistics.ledger.foundered_continental - previous.foundered_continental) * cell_area
+            / 1e12
+            / years,
+        (statistics.ledger.arc_cumulates - previous.arc_cumulates) * cell_area / 1e12 / years,
+        continental.1 * cell_area / 1e12,
+    );
+}
+
 /// Logs the magmatic volume rates by source since the last snapshot (#106): new sea floor at
 /// ridges, arc crust, LIPs and plume tails (km³/yr of crust, gross), and the LIPs emplaced.
 fn log_magmatism(
@@ -1312,6 +1351,15 @@ fn snapshot(
             .map(|(name, rate)| format!("{name} {rate:+.2}"))
             .collect();
         info!("    crust mass budget (Gt/yr): {}", rates.join(", "));
+        info!(
+            "    thickness cap: {} additions did not fit below it since the last snapshot, {} \
+             so far | {} additions without receiving crust, {} so far",
+            statistics.ledger.additions_lost_events - previous.additions_lost_events,
+            statistics.ledger.additions_lost_events,
+            statistics.ledger.additions_unplaced_events - previous.additions_unplaced_events,
+            statistics.ledger.additions_unplaced_events,
+        );
+        log_composition(simulation, statistics, previous, cell_area, years);
         log_magmatism(statistics, previous, *previous_time, cell_area, years);
         let trench = &statistics.trench_sediment;
         let arrived: f64 = trench.by_thickness.iter().sum::<f64>()

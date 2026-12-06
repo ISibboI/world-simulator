@@ -1319,7 +1319,7 @@ impl Planet {
                     temperature: &self.temperature.fields().annual_mean,
                     ice: &self.temperature.fields().ice,
                     mafic: &(0..elevation.len() as u32)
-                        .map(|cell| 1.0 - self.tectonics.surface_crust(cell).felsic)
+                        .map(|cell| self.tectonics.surface_crust(cell).exposed_mafic())
                         .collect::<Vec<_>>(),
                     regolith: &self.regolith.thickness,
                 },
@@ -1501,7 +1501,7 @@ impl Planet {
         let land: Vec<LandCell> = (0..elevation.len())
             .filter(|&cell| elevation[cell] >= 0.0)
             .map(|cell| LandCell {
-                mafic: 1.0 - self.tectonics.surface_crust(cell as u32).felsic,
+                mafic: self.tectonics.surface_crust(cell as u32).exposed_mafic(),
                 // Marble (#233) is carbonate, not silicate (zero when off).
                 bedrock_carbonate: self.tectonics.surface_crust(cell as u32).carbon.marble
                     * crate::carbonate::CARBONATE_MOLAR_MASS,
@@ -2371,7 +2371,8 @@ impl Planet {
         let part = |select: &dyn Fn(&Crust, bool) -> bool| {
             tectonics.sediment_sea_level_of(|cell, c, _| select(c, ocean[cell as usize]), false)
         };
-        let filled_basin = |crust: &Crust| crust.is_continental_origin() && crust.felsic < 0.8;
+        let filled_basin =
+            |crust: &Crust| crust.is_continental_origin() && crust.continental_share() < 0.8;
         let default = ErosionParams::default();
         let wave_base = crate::erosion::wave_bases(
             tectonics.mesh(),

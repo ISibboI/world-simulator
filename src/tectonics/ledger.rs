@@ -44,9 +44,22 @@ pub struct MassLedger {
     pub shortening_stacked: f64,
     /// Crust removed from the overriding plate at trenches (−).
     pub subduction_erosion: f64,
-    /// Difference between the crust added (arcs, accretion, collisions) and what fitted below
-    /// the maximum thickness (delamination, −).
+    /// Difference between the crust added (arcs, accretion, collisions) and what was placed:
+    /// additions that reached no crust of their plate (−). Crust that finds no room below the
+    /// maximum thickness stays beyond it (#263; it was removed as "delamination" before).
     pub additions_lost: f64,
+    /// Number of additions (arcs, accretion, collisions) of which some crust found no room
+    /// below the maximum thickness and was placed beyond it (diagnostic, #263).
+    pub additions_lost_events: u64,
+    /// Number of additions that found no crust of their plate to go to and were dropped
+    /// whole (diagnostic, #263; also booked as additions lost).
+    pub additions_unplaced_events: u64,
+    /// Of [`MassLedger::eclogite_foundering`], the mass that foundered from crust of
+    /// continental origin (diagnostic, #263; −).
+    pub foundered_continental: f64,
+    /// Cumulate root implied by the arc crust added on thickened crust (diagnostic, #263; not
+    /// a crust term): `ARC_CUMULATE_RATIO` times its mass, foundered at the base of the arc.
+    pub arc_cumulates: f64,
     /// Mafic lower crust turned to eclogite that foundered into the mantle (−, #228).
     pub eclogite_foundering: f64,
     /// Change caused by lateral crustal flow (should be ~0; the thickness cap removes crust).
