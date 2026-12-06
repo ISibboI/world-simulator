@@ -531,6 +531,9 @@ mod tests {
                 eruptions: 0.0,
                 activity: 0,
                 sea_floor_age: f32::NAN,
+                top_felsic: f32::NAN,
+                bottom_felsic: f32::NAN,
+                moho_temperature: f32::NAN,
             })
             .collect()
     }

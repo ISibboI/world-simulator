@@ -60,6 +60,16 @@ pub struct MassLedger {
     /// Cumulate root implied by the arc crust added on thickened crust (diagnostic, #263; not
     /// a crust term): `ARC_CUMULATE_RATIO` times its mass, foundered at the base of the arc.
     pub arc_cumulates: f64,
+    /// Felsic melt that rose from the lower layers into the top layer (diagnostic, #267; kg/m²
+    /// summed over samples, a move within the crust, not a crust term).
+    pub felsic_melt: f64,
+    /// Tonalitic melt of foundering eclogite that stayed in the crust as felsic material
+    /// (diagnostic, #267): a conversion of mafic into felsic mass; the crust mass ledger books
+    /// only the residue that foundered.
+    pub mafic_melt: f64,
+    /// Of [`MassLedger::eclogite_foundering`], the mass by the thickness of the column before
+    /// (diagnostic, #267; +): < 40, 40–45, 45–50, 50–55, 55–65 and > 65 km.
+    pub foundered_by_thickness: [f64; 6],
     /// Mafic lower crust turned to eclogite that foundered into the mantle (−, #228).
     pub eclogite_foundering: f64,
     /// Change caused by lateral crustal flow (should be ~0; the thickness cap removes crust).

@@ -350,6 +350,7 @@ impl Simulation {
         let per_weight = volume / (total_weight * self.cell_area_m2());
         let max_thickness = self.params.max_crust_thickness;
         let mafic_limit = self.params.volcanism.mafic_column_limit;
+        let layers = self.params.crust_layers;
         let mut result = Emplacement {
             samples: samples.len(),
             ..Emplacement::default()
@@ -362,11 +363,25 @@ impl Simulation {
             // Only what fits below the thickness cap, so that the cap does not thin the
             // existing (possibly felsic) crust from below, and below the mafic column limit
             // (eclogite founders); the mafic thickness approximately, by mass fraction.
-            let mafic = crust.thickness * (1.0 - crust.felsic);
+            let mafic = crust.thickness * (1.0 - crust.felsic());
             let thickness = (per_weight * weight)
                 .min((max_thickness - crust.thickness).max(0.0))
                 .min((mafic_limit - mafic).max(0.0));
-            crust.add_crust(thickness, PLUME_CRUST_DENSITY, (0.0, 0.0), max_thickness);
+            // Underplated at the base (#267): most of a large igneous province's volume is
+            // intrusive; the flood basalts on top are left out.
+            crust.add_crust_with(
+                &AddedCrust {
+                    thickness,
+                    density: PLUME_CRUST_DENSITY,
+                    layers: Layers::uniform(0.0),
+                    metasediment: 0.0,
+                    carbon: CrustCarbon::NONE,
+                    moho_temperature: f64::NAN,
+                    placement: Placement::Bottom,
+                },
+                max_thickness,
+                layers,
+            );
             result.mass += crust.mass() - before;
             result.peak_thickness = result.peak_thickness.max(thickness);
         }
@@ -390,7 +405,8 @@ mod tests {
             birth: -age,
             floor_birth: -age,
             sediment: 0.0,
-            felsic: 0.0,
+            layers: Layers::uniform(0.0),
+            moho_temperature: f64::NAN,
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
@@ -404,7 +420,7 @@ mod tests {
         Crust {
             thickness: 35_000.0,
             density: CONTINENTAL_DENSITY,
-            felsic: 1.0,
+            layers: Layers::uniform(1.0),
             ..oceanic(500.0)
         }
     }
@@ -561,7 +577,7 @@ mod tests {
             simulation.emplace(centre, 3e7 * 1e9, 400e3);
         }
         let crust = simulation.plates[owner.plate as usize].crust[owner.local as usize].unwrap();
-        let mafic = crust.thickness * (1.0 - crust.felsic);
+        let mafic = crust.thickness * (1.0 - crust.felsic());
         // The mafic thickness from the mass fraction is approximate (basalt is denser).
         assert!(mafic <= 1.01 * limit && mafic > 0.9 * limit, "{mafic}");
     }
