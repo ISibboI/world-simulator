@@ -73,9 +73,7 @@ pub use matching::{MatchingParams, MatchingStatistics};
 pub use sheet::{SheetParams, SheetStatistics};
 pub use statistics::*;
 pub use volcanism::{PLUME_CRUST_DENSITY, VolcanismParams, VolcanismRecord};
-pub use weak_zones::{
-    MIN_STRENGTH, combine_strength, fabric_strength, orogenic_strength, thermal_strength,
-};
+pub use weak_zones::{MIN_STRENGTH, combine_strength, fabric_strength, thermal_strength};
 
 use boundaries::{METASEDIMENT_DENSITY, ResolvedBoundaries, pair_key};
 use generation::*;
@@ -882,7 +880,7 @@ impl Simulation {
         // Place the continents.
         let continental_cells =
             (params.continental_fraction.clamp(0.0, 1.0) * cell_count as f64).round() as usize;
-        let is_continental = continents(
+        let (is_continental, craton_term) = continents(
             &mesh,
             continental_cells,
             params.continent_count,
@@ -945,7 +943,8 @@ impl Simulation {
                     felsic: 1.0,
                     metasediment: 0.0,
                     orogeny: NO_OROGENY,
-                    orogenic: 0.0,
+                    orogenic: weak_zones::initial_thermotectonic_deficit(craton_term[cell]),
+                    craton: craton_term[cell],
                     rifted: 0.0,
                     reheated: NO_REHEATING,
                     cohort: Cohort::NONE,
@@ -2947,6 +2946,7 @@ mod tests {
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -2977,6 +2977,7 @@ mod tests {
                         metasediment: 0.0,
                         orogeny: NO_OROGENY,
                         orogenic: 0.0,
+                        craton: 0.0,
                         rifted: 0.0,
                         reheated: NO_REHEATING,
                         cohort: Cohort::NONE,
@@ -3011,6 +3012,7 @@ mod tests {
                     metasediment: 0.0,
                     orogeny: NO_OROGENY,
                     orogenic: 0.0,
+                    craton: 0.0,
                     rifted: 0.0,
                     reheated: NO_REHEATING,
                     cohort: Cohort::NONE,
@@ -3033,6 +3035,7 @@ mod tests {
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -3059,6 +3062,7 @@ mod tests {
                 metasediment: 0.0,
                 orogeny: NO_OROGENY,
                 orogenic: 0.0,
+                craton: 0.0,
                 rifted: 0.0,
                 reheated: NO_REHEATING,
                 cohort: Cohort::NONE,
@@ -3094,6 +3098,7 @@ mod tests {
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
