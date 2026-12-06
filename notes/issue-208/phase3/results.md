@@ -14,6 +14,7 @@ all on GitHub runners through `runs`:
 | v2-ocean1 (today's ocean) | `5557ee1` | `--set ocean_volume=1.335e18` |
 | v1, v1-ocean1 (first version, evaluated) | `74c3737` | as above |
 | v1-nodecay (ablation of v1) | `401037f` (v1's simulation code) | `--set thermal.crust_heat_decay=0` |
+| **v3** (the chosen 1.25× ocean, final default) | `d51c3ef` | — |
 
 v2 differs from v1 in two corrections from the evaluation: the mafic crust's radiogenic heat is
 taken from the mantle's share (it was counted on top, ~5 TW at the start), and the ridge CO₂ per
@@ -83,7 +84,11 @@ thermal.crust_heat_decay=0` reproduces main's state hashes (seed 0, t = 0 and 50
   (2.06 km). With the 1.5× ocean the water rises with it (sea level +980 m), and the depths below
   sea level differ by only 200–600 m.
 
-## Freeboard, land and the start ocean (decision for Sebastian)
+## Freeboard, land and the start ocean
+
+> **Chosen: 1.25×** (Sebastian asked on #269 for the value from the water-volume evidence):
+> [ocean-volume.md](ocean-volume.md), results in § "The chosen start ocean" below. The tables in
+> this section compare 1.5× and 1.0× (v2).
 
 | | main (1.5×, 1350 °C) | **v2 (1.5×, hot)** | v2-ocean1 (1.0×, hot) |
 |---|---|---|---|
@@ -106,7 +111,7 @@ land 23.5 / 0 / 0 / 0% and freeboard −193 / −873 / −1527 / −2181 m (main
   ocean (0.67 × 10¹⁸ m³).
 - **The double count is real.** Phase 1 chose 1.5× partly so that the continents would be largely
   submerged; the hot mantle now does that by itself.
-- Choices (the code keeps phase 1's 1.5×):
+- Choices as first posted (since replaced by the volume-based 1.25×, below):
   1. **keep 1.5×** (water-inventory evidence alone: Korenaga et al. 2017, Dong et al. 2021, 1–2×):
      a nearly submerged planet for ~200 Myr, then 12–15% land;
   2. **1.0×** (today's water; the 1.5× was partly a freeboard proxy, which the hot mantle now
@@ -116,6 +121,37 @@ land 23.5 / 0 / 0 / 0% and freeboard −193 / −873 / −1527 / −2181 m (main
   depleted residue (raises the sea floor), a larger thermal subsidence (lowers old floor), slower
   plates in a hot mantle (Korenaga: older, deeper sea floor; step 2). The 1.0×-vs-1.5× choice is
   about twice that uncertainty.
+
+## The chosen start ocean: 1.25× (v3)
+
+The volume evidence alone (Pope et al. 2012: ≤ 1.26×; Dong et al. 2021 at the model's 1550 °C:
+~1.0–1.3×; Chotalia et al.: < 1.5× even with today's basins) clusters at 1.0–1.3×; 1.5× and above
+rest on freeboard inferences with another basin model (Korenaga et al. 2017). Details and the
+check of the "no double count" argument: [ocean-volume.md](ocean-volume.md).
+
+| 200–1000 Myr unless stated | main | v2 (1.5×) | **v3 (1.25×)** | v2-ocean1 (1.0×) |
+|---|---|---|---|---|
+| land at 50 / 100 / 200 Myr (%) | 11.3 / 14.9 / 16.6 | 1.7 / 2.9 / 4.1 | **4.1 / 6.6 / 10.6** | 13.5 / 14.8 / 16.5 |
+| land 0–200 Myr, mean of snapshots (%) | ~12 | ~2.5 | **~5.7** | ~12 |
+| land 200–1000 (%) | 20.5 | 12.5 | **17.4** (11.6–22.3), Δ −3.1, t −1.7 | 21.9 |
+| land at 500 / 1000 Myr (%) | 19.1 / 22.3 | 14.0 / 14.5 | 19.2 / 19.4 | 22.5 / 25.9 |
+| freeboard (m), t = 0 / 200–1000 | −936 / −278 | −2191 / −1178 | **−1537 / −666** | −882 / −126 |
+| flooded continental crust (%) | 44 | 65 | 54 | 42 |
+| T_p at 1000 Myr (°C) | – | 1514 | 1522 | 1513 |
+| oceanic crust (km) | 7.16 | 21.6 | 21.9 | 21.6 |
+| T (°C) / pCO₂ (bar) | 20.8 / 0.79 | 25.5 / 1.39 | **24.2 / 1.29** | 22.5 / 1.09 |
+| sources / land sink / seafloor sink (Tmol/yr) | 11.0 / 2.1 / 9.1 | 16.7 / 2.3 / 14.9 | 15.5 / 2.3 / 13.4 | 17.0 / 3.4 / 13.9 |
+| eclogite foundering (Gt/yr) | 1.28 | 3.51 | 2.68 (t +4.2) | 3.26 |
+| plate speed (cm/yr), largest plate (%) | 4.04, 28.4 | 4.07, 26.6 | 3.90, 32.3 (n.s.) | 3.85, 28.0 |
+| continental crust (%), felsic (10⁹ Gt) | 34.9, 16.88 | 34.9, 16.91 | 35.7, 16.76 (n.s.) | 34.2, 16.25 |
+| carbon closure (max), runtime (s) | 9.2e-14, 1265 | 1.2e-13, 1332 | 1.0e-13, 1251 | 9.9e-14, 1104 |
+
+- With 1.25× the continents start flooded (t = 0: no land, freeboard −1537 m), emerge slowly
+  (~6% land over the first 200 Myr, between Flament et al.'s ≤ 2–3% and Roerdink et al.'s ≤ 12%
+  at 3.7 Ga) and reach main's land fraction by ~500 Myr (19%); over 200–1000 Myr 17% (main 20.5%,
+  n.s.).
+- The climate lies between the 1.0× and 1.5× runs (+3.4 K, pCO₂ 1.29 bar against main's 0.79).
+- The mantle and the tectonics behave as in v2.
 
 ## Climate and carbon
 
