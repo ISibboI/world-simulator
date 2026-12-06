@@ -1381,15 +1381,15 @@ impl Simulation {
         self.sea_level = sea_level;
     }
 
-    /// The new oceanic crust made so far (kg) by full spreading rate, in 1 cm/yr bins (the last
-    /// holds all faster rates; see [`GapStatistics::new_crust_by_rate`]), for the serpentinization
-    /// of slow ridges (#202). Cheap.
+    /// The new sea floor made at ridges so far (m²) by full spreading rate, in 1 cm/yr bins (the
+    /// last holds all faster rates; see [`GapStatistics::new_crust_by_rate`]), for the
+    /// serpentinization of slow ridges (#202). Cheap.
     pub fn new_crust_by_rate(&self) -> [f64; SPREADING_RATE_BINS] {
         let radius = self.params.planet_radius;
         let cell_area = 4.0 * std::f64::consts::PI * radius * radius / self.mesh.len() as f64;
         self.gap_statistics
             .new_crust_by_rate
-            .map(|mass| mass * cell_area)
+            .map(|area| area * cell_area)
     }
 
     /// The active mantle plumes.
@@ -1406,6 +1406,7 @@ impl Simulation {
         let ledger = &self.ledger;
         crate::carbon::TectonicDrivers {
             new_sea_floor: ledger.new_sea_floor * cell_area,
+            new_sea_floor_area: self.gap_statistics.new_sea_floor_area * cell_area,
             subducted_crust: -(ledger.subducted_oceanic + ledger.subducted_transitional)
                 * cell_area,
             subducted_sediment: -ledger.subducted_sediment * cell_area,

@@ -905,14 +905,15 @@ impl Simulation {
                 } else if spreading {
                     gap_statistics.new_crust_cells += 1;
                     if plate.crust[local as usize].is_none() {
-                        let mass = new_oceanic_crust(time).mass();
-                        ledger.record(Term::NewSeaFloor, mass);
-                        // Full spreading rate in cm/yr.
+                        // Full spreading rate in cm/yr, which sets the crust's thickness (#141).
                         let rate = opening.unwrap_or(0.0) * params.planet_radius * 100.0 / 1e6;
+                        let crust = new_ridge_crust(time, ridge_crust_thickness(rate, 0.0));
+                        ledger.record(Term::NewSeaFloor, crust.mass());
+                        gap_statistics.record_new_sea_floor(&crust);
                         let bin = (rate.max(0.0) as usize).min(SPREADING_RATE_BINS - 1);
-                        gap_statistics.new_crust_by_rate[bin] += mass;
+                        gap_statistics.new_crust_by_rate[bin] += 1.0;
+                        plate.crust[local as usize] = Some(crust);
                     }
-                    plate.crust[local as usize].get_or_insert_with(|| new_oceanic_crust(time));
                     plate.consumed[local as usize] = false;
                     new_owners[neighbor as usize] = Some(Ownership {
                         plate: plate_index,
@@ -946,8 +947,13 @@ impl Simulation {
                         // plate is open sea floor.
                         gap_statistics.new_crust_cells += 1;
                         let replaced = plate.crust[local as usize].map_or(0.0, |c| c.mass());
-                        ledger.record(Term::NewSeaFloor, new_oceanic_crust(time).mass() - replaced);
-                        plate.crust[local as usize] = Some(new_oceanic_crust(time));
+                        // No opening measured here: crust of normal thickness. Its whole area
+                        // is new sea floor (for the seafloor weathering), also where it
+                        // replaces consumed crust (the ledger books the net mass).
+                        let crust = new_oceanic_crust(time);
+                        ledger.record(Term::NewSeaFloor, crust.mass() - replaced);
+                        gap_statistics.record_new_sea_floor(&crust);
+                        plate.crust[local as usize] = Some(crust);
                         plate.consumed[local as usize] = false;
                         new_owners[neighbor as usize] = Some(Ownership {
                             plate: plate_index,
@@ -1440,10 +1446,27 @@ pub struct GapStatistics {
     pub hole_cells: usize,
     /// Cells whose surface crust was consumed while visible (should stay zero).
     pub freed_cells: usize,
-    /// Mass of the new oceanic crust made where plates spread apart (per unit area, as the
-    /// ledger), by the full spreading rate: bin `i` holds rates of `i` to `i + 1` cm/yr, the
-    /// last all faster ones. For the serpentinization of slow ridges (#202).
+    /// Area (cells) of the new oceanic crust made where plates spread apart, by the full
+    /// spreading rate: bin `i` holds rates of `i` to `i + 1` cm/yr, the last all faster ones.
+    /// For the serpentinization of slow ridges (#202), per m² of new sea floor (#141).
     pub new_crust_by_rate: [f64; SPREADING_RATE_BINS],
+    /// Area (cells) of all new sea floor made, and the sum of its thickness (m · cells) and its
+    /// area thinner than 5 km and than 2 km (cells): the new crust's thickness follows the
+    /// spreading rate (#141).
+    pub new_sea_floor_area: f64,
+    pub new_sea_floor_thickness: f64,
+    pub new_sea_floor_below_5km: f64,
+    pub new_sea_floor_below_2km: f64,
+}
+
+impl GapStatistics {
+    /// Counts one cell of new sea floor `crust`.
+    fn record_new_sea_floor(&mut self, crust: &Crust) {
+        self.new_sea_floor_area += 1.0;
+        self.new_sea_floor_thickness += crust.thickness;
+        self.new_sea_floor_below_5km += f64::from(u8::from(crust.thickness < 5000.0));
+        self.new_sea_floor_below_2km += f64::from(u8::from(crust.thickness < 2000.0));
+    }
 }
 
 /// Number of the bins of [`GapStatistics::new_crust_by_rate`], 1 cm/yr wide.

@@ -13,8 +13,38 @@ const MAX_OCEANIC_THICKNESS: f64 = 12_000.0;
 /// Oceanic crust is denser than this (kg/m³), between continental and oceanic density.
 const MIN_OCEANIC_DENSITY: f64 = 2850.0;
 
-/// Thickness of new oceanic crust in metres.
+/// Thickness of normal oceanic crust in metres: what ridges spreading faster than ~2 cm/yr
+/// make over mantle of the reference temperature (see [`ridge_crust_thickness`]), and the
+/// reference of the isostasy ([`COMPENSATION`]), the initial ocean and the carbon cycle.
 pub const OCEANIC_THICKNESS: f64 = 7000.0;
+
+/// Full spreading rate (cm/yr) on which the thinning of ridge crust at slow spreading acts
+/// (see [`ridge_crust_thickness`]).
+const RIDGE_RATE_SCALE: f64 = 1.0;
+
+/// Thickening (m/K) of ridge crust per kelvin of mantle potential temperature above the
+/// reference, near the reference: ~+1 km per 10–15 K (McKenzie & Bickle 1988). A provisional
+/// slope for #208 phase 3, which supplies the excess temperature.
+const RIDGE_MELT_PER_KELVIN: f64 = 80.0;
+
+/// Thickness (m) of the crust a ridge makes at the full spreading rate `rate` (cm/yr) over
+/// mantle `mantle_excess` K hotter than the reference (0 until #208 phase 3, #141).
+///
+/// The melt column gives [`OCEANIC_THICKNESS`] at the reference temperature, ~1 km more per
+/// 10–15 K ([`RIDGE_MELT_PER_KELVIN`]). At slow spreading, conductive cooling from the surface
+/// reaches into the upwelling mantle and cuts off the top of the melting column (Reid & Jackson
+/// 1981): oceanic crust is ~6–7 km thick nearly independently of the rate above ~2 cm/yr and
+/// thins below it (Bown & White 1994), to a few km at ultraslow ridges (< ~1.2 cm/yr; Dick, Lin
+/// & Schouten 2003), where amagmatic segments expose peridotite: ~2–3 km on the Gakkel Ridge at
+/// 0.6–1.3 cm/yr (Jokat et al. 2003), ~4–5 km on average on the Southwest Indian Ridge at
+/// ~1.4 cm/yr. Here `1 − exp(−rate / 1 cm/yr)`: 6.7 km at 3 cm/yr, 6.1 km at 2 cm/yr, 4.4 km at
+/// 1 cm/yr and 2.8 km at 0.5 cm/yr (the model's slowest spreading, `min_spreading_rate`). The
+/// crust goes to zero (amagmatic sea floor) only as the rate does. A cell of ~110 km shows the
+/// average of magmatic and amagmatic segments along strike.
+pub fn ridge_crust_thickness(rate: f64, mantle_excess: f64) -> f64 {
+    let melt = (OCEANIC_THICKNESS + RIDGE_MELT_PER_KELVIN * mantle_excess).max(0.0);
+    melt * -math::exp_m1(-rate.max(0.0) / RIDGE_RATE_SCALE)
+}
 
 /// Crust whose crystalline layer alone would stand at least this high (dry, in metres) above its
 /// compensation depth counts as continental: it is too buoyant to subduct. Normal oceanic crust
@@ -794,11 +824,18 @@ pub fn oceanic_depth(age: f64) -> f64 {
     }
 }
 
-/// New oceanic crust formed at the simulated time `time` (Myr).
+/// New oceanic crust of normal thickness ([`OCEANIC_THICKNESS`]) formed at the simulated time
+/// `time` (Myr).
 pub(super) fn new_oceanic_crust(time: f64) -> Crust {
+    new_ridge_crust(time, OCEANIC_THICKNESS)
+}
+
+/// New oceanic crust `thickness` (m) thick formed at a ridge at the simulated time `time` (Myr)
+/// (see [`ridge_crust_thickness`]).
+pub(super) fn new_ridge_crust(time: f64, thickness: f64) -> Crust {
     Crust {
         carbon: CrustCarbon::NONE,
-        thickness: OCEANIC_THICKNESS,
+        thickness,
         density: OCEANIC_DENSITY,
         birth: time,
         floor_birth: time,
@@ -817,6 +854,29 @@ pub(super) fn new_oceanic_crust(time: f64) -> Crust {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ridge crust (#141): normal above ~3 cm/yr, thinner at slow and ultraslow spreading,
+    /// thicker over hotter mantle.
+    #[test]
+    fn ridge_crust_thins_at_slow_spreading() {
+        let at = |rate: f64| ridge_crust_thickness(rate, 0.0);
+        assert!((at(10.0) - OCEANIC_THICKNESS).abs() < 1.0);
+        assert!(at(3.0) > 6500.0 && at(3.0) < OCEANIC_THICKNESS);
+        assert!(at(2.0) > 5800.0 && at(2.0) < 6400.0, "{}", at(2.0));
+        assert!(at(1.0) > 4000.0 && at(1.0) < 4800.0, "{}", at(1.0));
+        assert!(at(0.5) > 2000.0 && at(0.5) < 3200.0, "{}", at(0.5));
+        assert_eq!(at(0.0), 0.0);
+        assert_eq!(at(-1.0), 0.0);
+        assert!(ridge_crust_thickness(5.0, 100.0) > at(5.0) + 5000.0);
+        assert_eq!(ridge_crust_thickness(5.0, -1000.0), 0.0);
+        let crust = new_ridge_crust(3.0, at(1.0));
+        assert_eq!(crust.thickness, at(1.0));
+        assert!(crust.is_oceanic());
+        // Thinner crust lies deeper (Airy isostasy).
+        assert!(
+            crust.surface_elevation(3.0, 0.0) < new_oceanic_crust(3.0).surface_elevation(3.0, 0.0)
+        );
+    }
 
     /// The carbonate (#200) mixes by mass where sediment is added, keeps its fraction where
     /// sediment is removed, and stays where clastic sediment is taken: its amount is conserved.
