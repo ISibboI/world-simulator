@@ -53,6 +53,12 @@ pub struct MassLedger {
     /// Number of additions that found no crust of their plate to go to and were dropped
     /// whole (diagnostic, #263; also booked as additions lost).
     pub additions_unplaced_events: u64,
+    /// Of [`MassLedger::eclogite_foundering`], the mass that foundered from crust of
+    /// continental origin (diagnostic, #263; −).
+    pub foundered_continental: f64,
+    /// Cumulate root implied by the arc crust added on thickened crust (diagnostic, #263; not
+    /// a crust term): `ARC_CUMULATE_RATIO` times its mass, foundered at the base of the arc.
+    pub arc_cumulates: f64,
     /// Mafic lower crust turned to eclogite that foundered into the mantle (−, #228).
     pub eclogite_foundering: f64,
     /// Change caused by lateral crustal flow (should be ~0; the thickness cap removes crust).

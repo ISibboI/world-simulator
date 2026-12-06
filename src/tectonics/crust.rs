@@ -56,6 +56,21 @@ pub const CONTINENTAL_BUOYANCY: f64 = 3000.0;
 /// ~17 km (Cloos 1993). At trenches it is accreted to the overriding plate instead.
 pub const SUBDUCTION_RESISTANCE_BUOYANCY: f64 = 2000.0;
 
+/// Felsic mass fraction (see [`Crust::felsic`]) of bulk continental crust (#263). With felsic
+/// material of upper-crust composition (66.6 wt% SiO₂) and mafic material of basalt (~50.5),
+/// Rudnick & Gao's (2003) bulk crust (60.6) is 63% felsic: an upper crust that is all felsic,
+/// a middle crust ~80% and a mafic granulite lower crust ~20% felsic. It is the composition of
+/// the start continents and what arc crust becomes once its cumulate root has foundered
+/// (Jagoutz & Schmidt 2013; see [`TectonicParams::arc_felsic`](super::TectonicParams::arc_felsic)).
+pub const CONTINENTAL_FELSIC: f64 = 0.63;
+
+/// Density (kg/m³) of the mafic end member of the composition: gabbro and mafic granulite of
+/// the lower crust, plateau basalt (the plume crust's density), and the root that founders
+/// as eclogite (#228). Bulk continental crust of [`CONTINENTAL_FELSIC`] at
+/// [`CONTINENTAL_DENSITY`] then implies ~2720 kg/m³ for its felsic part (granite,
+/// granodiorite, upper crust 2650–2750).
+pub const MAFIC_DENSITY: f64 = 2950.0;
+
 /// Crust deeper than this (m) densifies in thick orogens (granulite, partial eclogitisation).
 const DENSE_LOWER_CRUST_DEPTH: f64 = 50_000.0;
 
@@ -473,7 +488,7 @@ impl Crust {
     pub fn resists_subduction(&self) -> bool {
         let basement = self.basement();
         basement.crust_resists_subduction()
-            || (basement.felsic > 0.5
+            || (basement.continental_share() > 0.5
                 && !basement.is_oceanic_column()
                 && basement.crustal_buoyancy()
                     + self.sediment
@@ -489,8 +504,24 @@ impl Crust {
         self.crustal_buoyancy() >= SUBDUCTION_RESISTANCE_BUOYANCY
     }
 
-    /// Whether the crust is of continental origin: mostly felsic (see [`Crust::felsic`]) and its
-    /// crystalline crust too buoyant to subduct. Unlike [`Crust::is_continental`] this includes
+    /// Share of bulk continental crust in the composition of the crystalline crust:
+    /// [`Crust::felsic`] over [`CONTINENTAL_FELSIC`], at most 1 (#263). Crust that is more than
+    /// half continental crust by mass has more than 0.5; arc crust before its root founders
+    /// has a third. Since the felsic material lies in the upper crust, it is also the felsic
+    /// share of the exposed rock (see [`Crust::exposed_mafic`]).
+    pub fn continental_share(&self) -> f64 {
+        (self.felsic / CONTINENTAL_FELSIC).clamp(0.0, 1.0)
+    }
+
+    /// Mafic share of the rock exposed at the surface (weathering, regolith, colours): the
+    /// felsic material lies in the upper crust, so continental crust exposes felsic rock
+    /// although its lower crust is mafic, and oceanic crust exposes basalt (#263).
+    pub fn exposed_mafic(&self) -> f64 {
+        1.0 - self.continental_share()
+    }
+
+    /// Whether the crust is of continental origin: mostly continental crust by composition
+    /// (see [`Crust::continental_share`]) and its crystalline crust too buoyant to subduct. Unlike [`Crust::is_continental`] this includes
     /// stretched continental margins, and it excludes thin intra-oceanic arcs. Judged on the
     /// basement (see [`Crust::is_continental`]).
     pub fn is_continental_origin(&self) -> bool {
@@ -501,7 +532,7 @@ impl Crust {
     /// included: for processes that depend on the rock that is there rather than on the
     /// lithosphere (crustal flow, rifting).
     pub fn is_continental_origin_column(&self) -> bool {
-        self.felsic > 0.5 && self.crust_resists_subduction()
+        self.continental_share() > 0.5 && self.crust_resists_subduction()
     }
 
     /// Takes over the orogeny mark `orogeny` of crust mixed into this sample (see
@@ -959,6 +990,23 @@ mod tests {
         let mut ocean = new_oceanic_crust(-50.0);
         ocean.mix_orogeny(-100.0, 0.5, 0.0);
         assert_eq!((ocean.orogeny, ocean.orogenic), (NO_OROGENY, 0.0));
+    }
+
+    /// The thresholds on the composition compare the share of bulk continental crust (#263):
+    /// continental crust is all of it and exposes felsic rock, oceanic crust none.
+    #[test]
+    fn continental_share_scales_the_felsic_fraction() {
+        let mut crust = new_oceanic_crust(0.0);
+        assert_eq!(crust.continental_share(), 0.0);
+        assert_eq!(crust.exposed_mafic(), 1.0);
+        crust.felsic = CONTINENTAL_FELSIC;
+        assert!((crust.continental_share() - 1.0).abs() < 1e-12);
+        assert!(crust.exposed_mafic().abs() < 1e-12);
+        crust.felsic = 1.0;
+        assert_eq!(crust.continental_share(), 1.0);
+        crust.felsic = 0.5 * CONTINENTAL_FELSIC;
+        assert!((crust.continental_share() - 0.5).abs() < 1e-12);
+        assert_eq!(MAFIC_DENSITY, crate::tectonics::PLUME_CRUST_DENSITY);
     }
 
     #[test]

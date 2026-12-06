@@ -656,7 +656,7 @@ impl Simulation {
                     felsic: if upper_is_oceanic {
                         params.oceanic_arc_felsic
                     } else {
-                        1.0
+                        CONTINENTAL_FELSIC
                     },
                     metasediment: 0.0,
                     carbon: CrustCarbon::NONE,
@@ -1066,6 +1066,9 @@ impl Simulation {
                 AdditionKind::Shortening => Term::ShorteningStacked,
             };
             self.ledger.record(term, mass);
+            if addition.kind == AdditionKind::Arc && addition.felsic >= CONTINENTAL_FELSIC {
+                self.ledger.arc_cumulates += ARC_CUMULATE_RATIO * mass;
+            }
         }
         let actual = self.apply_additions_inner(additions);
         self.ledger.record(Term::AdditionsLost, actual - nominal);
@@ -1300,6 +1303,14 @@ impl Simulation {
     }
 }
 
+/// Mass of the mafic–ultramafic cumulates that founder from the base of an arc per mass of
+/// andesitic arc crust that stays (Jagoutz & Schmidt 2013, Kohistan: about twice; the magma
+/// flux into arcs is about three times their crust production). Arcs on thickened crust add
+/// only the crust that stays (`TectonicParams::oceanic_arc_felsic`); the cumulates founder in
+/// the hot arc lower crust during the arc's activity, faster than a step and below the grid
+/// (Jull & Kelemen 2001), so they are never crust in the model. A diagnostic (#263).
+const ARC_CUMULATE_RATIO: f64 = 2.0;
+
 /// Passes of the weighted distribution of a collision over its band before the rest spills.
 const BAND_PASSES: usize = 3;
 
@@ -1387,7 +1398,7 @@ impl TrenchSediment {
             .filter(|&&limit| crust.sediment > limit)
             .count();
         self.by_thickness[bin] += mass;
-        if crust.felsic > 0.2 {
+        if crust.continental_share() > 0.2 {
             self.on_continental_margins += mass;
         }
         self.accreted += accreted_mass;
