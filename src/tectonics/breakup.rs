@@ -100,6 +100,18 @@ pub struct BreakupParams {
     /// large igneous provinces reach 1000–2500 km from the plume (Ernst & Buchan 1997), and an
     /// opening rift melts by decompression itself.
     pub rift_reach: f64,
+    /// DIAGNOSTIC (plate-breakup investigation, not for merge): log the breakups and the
+    /// sections of large plates (target `breakup_probe`). Changes nothing in the simulation.
+    pub probe: bool,
+    /// DIAGNOSTIC: lithosphere within this many cells of an existing plate boundary counts as
+    /// full strength (1) in the breakup analysis (0: off).
+    pub rim_strong: usize,
+    /// DIAGNOSTIC: sections with more than half of their cells within this many cells of an
+    /// existing plate boundary do not count (0: off).
+    pub rim_bar: usize,
+    /// DIAGNOSTIC: smallest part of a plate that breaks off, as a fraction of the plate's
+    /// analysed piece (0: off; `min_area` still applies).
+    pub min_part: f64,
 }
 
 impl Default for BreakupParams {
@@ -116,6 +128,10 @@ impl Default for BreakupParams {
             interval: 2.0,
             propagation: 50.0,
             rift_reach: 0.0,
+            probe: false,
+            rim_strong: 0,
+            rim_bar: 0,
+            min_part: 0.0,
         }
     }
 }
@@ -135,6 +151,10 @@ impl BreakupParams {
             "compression" => self.compression = value.max(0.0),
             "propagation" => self.propagation = value.max(0.0),
             "rift_reach" => self.rift_reach = value.max(0.0),
+            "probe" => self.probe = value != 0.0,
+            "rim_strong" => self.rim_strong = value.max(0.0) as usize,
+            "rim_bar" => self.rim_bar = value.max(0.0) as usize,
+            "min_part" => self.min_part = value.clamp(0.0, 0.5),
             _ => anyhow::bail!("unknown breakup parameter {name}"),
         }
         Ok(())
@@ -513,7 +533,13 @@ impl Simulation {
     /// the forces on the lithosphere of every cell (N, world frame) at the plates' rotations
     /// `rotations` before the solve; the plates' rotations and deformation velocities are the
     /// solved ones.
-    pub(super) fn analyse_sections(&mut self, forces: &[DVec3], rotations: &[DVec3], dt: f64) {
+    pub(super) fn analyse_sections(
+        &mut self,
+        forces: &[DVec3],
+        rigid_forces: Option<&[DVec3]>,
+        rotations: &[DVec3],
+        dt: f64,
+    ) {
         let start = web_time::Instant::now();
         // The time since the last analysis.
         let dt = if self.last_section_analysis.is_nan() {
@@ -538,6 +564,17 @@ impl Simulation {
         };
         let mut continental = vec![false; cell_count];
         let mut plate_cells: Vec<Vec<u32>> = vec![Vec::new(); self.plates.len()];
+        // DIAGNOSTIC: distance (cells) from the existing plate boundaries, and the loads of
+        // rigid plates (without the deformation velocity).
+        let bd = if params.probe || params.rim_strong > 0 || params.rim_bar > 0 {
+            self.boundary_distance()
+        } else {
+            Vec::new()
+        };
+        let mut rigid_load = vec![DVec3::ZERO; if params.probe { cell_count } else { 0 }];
+        if params.probe {
+            self.probe_plates();
+        }
         for cell in 0..cell_count as u32 {
             let owner = self.owners[cell as usize];
             let plate = &self.plates[owner.plate as usize];
@@ -556,10 +593,20 @@ impl Simulation {
                 * to_metres_per_second;
             let f = forces[c] - v * drag[c];
             load[c] = f - r * f.dot(r);
+            if params.probe {
+                let v = (plate.angular_velocity - rotations[owner.plate as usize]).cross(r)
+                    * to_metres_per_second;
+                let f = rigid_forces.map_or(forces[c], |forces| forces[c]) - v * drag[c];
+                rigid_load[c] = f - r * f.dot(r);
+            }
             let s = lithosphere_strength(&crust, self.time);
             strength.shear[c] = s;
             // Magma-assisted opening, but never weaker than a ridge axis.
             strength.tension[c] = dyked(s, self.magma_weakening_at(r));
+            if params.rim_strong > 0 && (bd[c] as usize) < params.rim_strong {
+                strength.shear[c] = 1.0;
+                strength.tension[c] = 1.0;
+            }
             continental[c] = crust.is_continental_origin();
             plate_cells[owner.plate as usize].push(cell);
         }
@@ -597,9 +644,26 @@ impl Simulation {
                 for (i, &cell) in piece.iter().enumerate() {
                     index[cell as usize] = i as u32;
                 }
-                best = self.most_overloaded_section(
-                    &piece, &index, &load, &drag, &strength, &plumes, min_cells, &params,
+                let min_cells =
+                    min_cells.max((params.min_part * piece.len() as f64).ceil() as usize);
+                best = self.most_overloaded_section_rim(
+                    &piece, &index, &load, &drag, &strength, &plumes, min_cells, &params, &bd,
                 );
+                if params.probe && piece.len() * 50 >= cell_count {
+                    self.probe_sections(
+                        p,
+                        &piece,
+                        &index,
+                        [&load, &rigid_load],
+                        &drag,
+                        &strength,
+                        &plumes,
+                        min_cells,
+                        &params,
+                        &bd,
+                        best.as_ref(),
+                    );
+                }
                 for &cell in &piece {
                     index[cell as usize] = u32::MAX;
                 }
@@ -882,7 +946,7 @@ impl Simulation {
     /// net torque of the loads that was removed, relative to the section's torque; `None` if the
     /// piece has no section with both parts of at least `min_cells`. `plumes` are the active
     /// plumes (sections through those above the piece are searched too).
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, dead_code)]
     fn most_overloaded_section(
         &self,
         piece: &[u32],
@@ -894,7 +958,60 @@ impl Simulation {
         min_cells: usize,
         params: &BreakupParams,
     ) -> Option<(Section, f64)> {
+        self.most_overloaded_section_rim(
+            piece,
+            index,
+            load,
+            drag,
+            strength,
+            plumes,
+            min_cells,
+            params,
+            &[],
+        )
+    }
+
+    /// DIAGNOSTIC: whether more than half of the cells along the section between the cells of
+    /// the piece on `side` and the others lie within `k` cells of an existing plate boundary
+    /// (`bd`, per mesh cell).
+    fn rim_barred(&self, piece: &[u32], index: &[u32], side: &[bool], bd: &[u32], k: u32) -> bool {
+        let (mut rim, mut total) = (0usize, 0usize);
+        for (i, &cell) in piece.iter().enumerate() {
+            let crosses = self.mesh.neighbors(cell).iter().any(|&m| {
+                let j = index[m as usize];
+                j != u32::MAX && side[j as usize] != side[i]
+            });
+            if crosses {
+                total += 1;
+                rim += usize::from(bd[cell as usize] < k);
+            }
+        }
+        2 * rim > total
+    }
+
+    /// [`Self::most_overloaded_section`] with the DIAGNOSTIC bar on sections along the rim
+    /// ([`BreakupParams::rim_bar`]; `bd`: the distance of every mesh cell from the existing
+    /// plate boundaries, empty: no bar).
+    #[allow(clippy::too_many_arguments)]
+    fn most_overloaded_section_rim(
+        &self,
+        piece: &[u32],
+        index: &[u32],
+        load: &[DVec3],
+        drag: &[f64],
+        strength: &Strength,
+        plumes: &[PlumeSource],
+        min_cells: usize,
+        params: &BreakupParams,
+        bd: &[u32],
+    ) -> Option<(Section, f64)> {
         let n = piece.len();
+        // DIAGNOSTIC: the rim (cells within this distance of an existing boundary), at most a
+        // third of the piece's depth so that narrow plates can still break across.
+        let rim: Option<u32> = (params.rim_bar > 0 && !bd.is_empty()).then(|| {
+            let depth = piece.iter().map(|&c| bd[c as usize]).max().unwrap_or(0);
+            (params.rim_bar as u32).min((depth / 3).max(1))
+        });
         // The loads of the piece with their net torque removed (a drag-weighted rotation): the
         // piece is in equilibrium as a whole, up to the parts of the plate not analysed, the
         // couplings across its boundaries and the solve's residual.
@@ -941,12 +1058,16 @@ impl Simulation {
         for (f, distance) in fields.iter().enumerate() {
             let levels = distance.iter().copied().max().unwrap_or(0) as usize + 1;
             let mut count = vec![0usize; levels];
+            let mut rim_count = vec![0usize; levels];
             let mut level_torque = vec![DVec3::ZERO; levels];
             // Edges crossing into each level from the one below.
             let mut edge_count = vec![0usize; levels + 1];
             for (i, &cell) in piece.iter().enumerate() {
                 let d = distance[i] as usize;
                 count[d] += 1;
+                if let Some(k) = rim {
+                    rim_count[d] += usize::from(bd[cell as usize] < k);
+                }
                 level_torque[d] += self.mesh.vertex(cell).cross(loads[i]);
                 for &m in self.mesh.neighbors(cell) {
                     let j = index[m as usize];
@@ -984,6 +1105,12 @@ impl Simulation {
                 if below < min_cells || n - below < min_cells {
                     continue;
                 }
+                if rim.is_some()
+                    && 2 * (rim_count[level - 1] + rim_count[level])
+                        > count[level - 1] + count[level]
+                {
+                    continue;
+                }
                 let crossing = &edges[edge_count[level]..edge_count[level + 1]];
                 let overload = quick_overload(torque, crossing, force, &mut warm);
                 candidates.push((overload, level, torque, warm));
@@ -1004,7 +1131,11 @@ impl Simulation {
         let search = self.plume_sections(piece, index, &loads, strength, plumes, min_cells);
         if let Some((overload, field, torque)) = search.ordinary {
             plume_overload = overload;
-            if best.is_none_or(|(o, ..)| overload > o) {
+            let barred = rim.is_some_and(|k| {
+                let side: Vec<bool> = field.1.iter().map(|&d| d < field.0).collect();
+                self.rim_barred(piece, index, &side, bd, k)
+            });
+            if !barred && best.is_none_or(|(o, ..)| overload > o) {
                 let level = field.0;
                 fields.push(field.1);
                 best = Some((overload, fields.len() - 1, level, torque, true));
@@ -1037,6 +1168,7 @@ impl Simulation {
             })
             && side.iter().filter(|&&a| a).count() >= min_cells
             && side.iter().filter(|&&a| !a).count() >= min_cells
+            && !rim.is_some_and(|k| self.rim_barred(piece, index, &side, bd, k))
         {
             let (overload, opening, length, mean_strength) =
                 self.section_overload(piece, index, &side, &loads, strength, None);
@@ -1392,6 +1524,306 @@ impl Simulation {
         }
     }
 
+    /// DIAGNOSTIC: the distance (cell steps within the plate) of every mesh cell from the
+    /// nearest cell of its plate next to another plate (0 for those cells).
+    pub(super) fn boundary_distance(&self) -> Vec<u32> {
+        let n = self.mesh.len();
+        let mut distance = vec![u32::MAX; n];
+        let mut queue: Vec<u32> = Vec::new();
+        for cell in 0..n as u32 {
+            let plate = self.owners[cell as usize].plate;
+            if self
+                .mesh
+                .neighbors(cell)
+                .iter()
+                .any(|&m| self.owners[m as usize].plate != plate)
+            {
+                distance[cell as usize] = 0;
+                queue.push(cell);
+            }
+        }
+        let mut next = 0;
+        while next < queue.len() {
+            let cell = queue[next];
+            next += 1;
+            let plate = self.owners[cell as usize].plate;
+            for &m in self.mesh.neighbors(cell) {
+                if distance[m as usize] == u32::MAX && self.owners[m as usize].plate == plate {
+                    distance[m as usize] = distance[cell as usize] + 1;
+                    queue.push(m);
+                }
+            }
+        }
+        distance
+    }
+
+    /// DIAGNOSTIC: the kind of lithosphere of `crust`: sea floor by thermal age (`y` < 20 Myr,
+    /// `o` < 50, `m` < 100, `O` older), `a` other crust not of continental origin, and
+    /// continental-origin crust as a belt (`b`, thermotectonic/orogenic mark ≥ 0.1), at full
+    /// strength (`f`, ≥ 0.95) or other (`c`).
+    fn probe_category(&self, crust: &Crust) -> char {
+        if crust.is_continental_origin() {
+            if crust.orogenic >= 0.1 {
+                'b'
+            } else if lithosphere_strength(crust, self.time) >= 0.95 {
+                'f'
+            } else {
+                'c'
+            }
+        } else if !crust.is_oceanic() {
+            'a'
+        } else {
+            let age = crust.strength_age(self.time);
+            if age < 20.0 {
+                'y'
+            } else if age < 50.0 {
+                'o'
+            } else if age < 100.0 {
+                'm'
+            } else {
+                'O'
+            }
+        }
+    }
+
+    /// DIAGNOSTIC: every 10 Myr, the sizes of the plates and of the continental masses.
+    fn probe_plates(&self) {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        static LAST: AtomicI64 = AtomicI64::new(-1);
+        let decade = (self.time / 10.0 + 1e-6).floor() as i64;
+        if LAST.swap(decade, Ordering::Relaxed) == decade {
+            return;
+        }
+        let n = self.mesh.len();
+        let mut areas = vec![0usize; self.plates.len()];
+        let mut continental_on = vec![0usize; self.plates.len()];
+        let continental: Vec<bool> = (0..n as u32)
+            .map(|cell| self.surface_crust(cell).is_continental_origin())
+            .collect();
+        for cell in 0..n {
+            let plate = self.owners[cell].plate as usize;
+            areas[plate] += 1;
+            continental_on[plate] += usize::from(continental[cell]);
+        }
+        let total: usize = continental.iter().filter(|&&c| c).count();
+        // Connected masses of continental-origin crust.
+        let mut seen = vec![false; n];
+        let mut masses: Vec<usize> = Vec::new();
+        for start in 0..n as u32 {
+            if !continental[start as usize] || seen[start as usize] {
+                continue;
+            }
+            seen[start as usize] = true;
+            let mut stack = vec![start];
+            let mut size = 0;
+            while let Some(cell) = stack.pop() {
+                size += 1;
+                for &m in self.mesh.neighbors(cell) {
+                    if continental[m as usize] && !seen[m as usize] {
+                        seen[m as usize] = true;
+                        stack.push(m);
+                    }
+                }
+            }
+            masses.push(size);
+        }
+        masses.sort_unstable_by(|a, b| b.cmp(a));
+        let largest_plate = (0..areas.len()).max_by_key(|&p| areas[p]).unwrap_or(0);
+        let mut sorted = areas.clone();
+        sorted.sort_unstable_by(|a, b| b.cmp(a));
+        let share = |cells: usize, of: usize| cells as f64 / of.max(1) as f64;
+        let top: Vec<String> = sorted
+            .iter()
+            .take(5)
+            .map(|&a| format!("{:.4}", share(a, n)))
+            .collect();
+        let top_masses: Vec<String> = masses
+            .iter()
+            .take(3)
+            .map(|&m| format!("{:.4}", share(m, total)))
+            .collect();
+        tracing::debug!(
+            target: "breakup_probe",
+            "Plate probe: t={:.1} plates={} top={} continental={:.4} masses={} top_masses={} \
+             largest_plate_continental={:.4} most_continent_on_one_plate={:.4}",
+            self.time,
+            areas.iter().filter(|&&a| a > 0).count(),
+            top.join("/"),
+            share(total, n),
+            masses.len(),
+            top_masses.join("/"),
+            share(continental_on[largest_plate], areas[largest_plate]),
+            share(continental_on.iter().copied().max().unwrap_or(0), total),
+        );
+    }
+
+    /// DIAGNOSTIC: the most overloaded section of the piece `piece` of plate `plate` (`best`),
+    /// the one with the loads of a rigid plate (`loads[1]`), and the most overloaded sections
+    /// that leave at least a quarter of the piece on either side with both loads.
+    #[allow(clippy::too_many_arguments)]
+    fn probe_sections(
+        &self,
+        plate: usize,
+        piece: &[u32],
+        index: &[u32],
+        loads: [&[DVec3]; 2],
+        drag: &[f64],
+        strength: &Strength,
+        plumes: &[PlumeSource],
+        min_cells: usize,
+        params: &BreakupParams,
+        bd: &[u32],
+        best: Option<&(Section, f64)>,
+    ) {
+        let n = piece.len();
+        let describe = |found: Option<&(Section, f64)>| -> String {
+            let Some((section, _)) = found else {
+                return "0 0 0 0 0 0 0".to_string();
+            };
+            let side_cells = section.side.iter().filter(|&&a| a).count();
+            let (mut cells, mut rim, mut depth) = (0usize, 0usize, 0u64);
+            for (i, &cell) in piece.iter().enumerate() {
+                let crosses = self.mesh.neighbors(cell).iter().any(|&m| {
+                    let j = index[m as usize];
+                    j != u32::MAX && section.side[j as usize] != section.side[i]
+                });
+                if crosses {
+                    cells += 1;
+                    rim += usize::from(bd[cell as usize] < 3);
+                    depth += bd[cell as usize] as u64;
+                }
+            }
+            format!(
+                "{:.4} {} {:.3} {:.2} {:.0} {:.3} {:.2}",
+                section.overload,
+                side_cells.min(n - side_cells),
+                section.strength,
+                section.opening,
+                section.length * self.params.planet_radius / 1e3,
+                rim as f64 / cells.max(1) as f64,
+                depth as f64 / cells.max(1) as f64,
+            )
+        };
+        let interior = min_cells.max(n.div_ceil(4));
+        let search = |load: &[DVec3], plumes: &[PlumeSource], min_cells: usize| {
+            self.most_overloaded_section_rim(
+                piece, index, load, drag, strength, plumes, min_cells, params, bd,
+            )
+        };
+        let any_rigid = search(loads[1], plumes, min_cells);
+        let inner = search(loads[0], &[], interior);
+        let inner_rigid = search(loads[1], &[], interior);
+        let continental = piece
+            .iter()
+            .filter(|&&cell| self.surface_crust(cell).is_continental_origin())
+            .count();
+        let depth = piece.iter().map(|&c| bd[c as usize]).max().unwrap_or(0);
+        // Mean load (N/m², tangent magnitude) of the piece's cells for both loads.
+        tracing::debug!(
+            target: "breakup_probe",
+            "Section probe: t={:.1} plate={} cells={} depth={} cont={:.3} timer={:.1} | any {} | \
+             any_rigid {} | inner {} | inner_rigid {}",
+            self.time,
+            self.plates[plate].id,
+            n,
+            depth,
+            continental as f64 / n as f64,
+            self.plates[plate].sheet.breakup_timer,
+            describe(best),
+            describe(any_rigid.as_ref()),
+            describe(inner.as_ref()),
+            describe(inner_rigid.as_ref()),
+        );
+    }
+
+    /// DIAGNOSTIC: a description of the breakup of plate `plate`, from which the cells `piece`
+    /// break off: sizes, depths (distance from the plate's existing boundary) and the
+    /// lithosphere along the new boundary.
+    fn probe_breakup(&self, plate: u32, piece: &[u32], kind: &str) -> String {
+        let n = self.mesh.len();
+        let bd = self.boundary_distance();
+        let mut in_piece = vec![false; n];
+        for &cell in piece {
+            in_piece[cell as usize] = true;
+        }
+        const CATEGORIES: [char; 8] = ['y', 'o', 'm', 'O', 'a', 'b', 'f', 'c'];
+        let slot = |c: char| CATEGORIES.iter().position(|&x| x == c).unwrap_or(0);
+        let (mut parent, mut parent_depth, mut piece_depth) = (0usize, 0u32, 0u32);
+        let (mut parent_continental, mut piece_continental) = (0usize, 0usize);
+        let (mut old_boundary_piece, mut old_boundary) = (0usize, 0usize);
+        let mut all = [0usize; 8];
+        let mut rim = [0usize; 8];
+        let mut rim_strength = [0.0f64; 8];
+        let mut section: Vec<String> = Vec::new();
+        let mut largest = vec![0usize; self.plates.len()];
+        for cell in 0..n as u32 {
+            let c = cell as usize;
+            largest[self.owners[c].plate as usize] += 1;
+            if self.owners[c].plate != plate {
+                continue;
+            }
+            let crust = self.surface_crust(cell);
+            let category = self.probe_category(&crust);
+            let s = lithosphere_strength(&crust, self.time);
+            parent += 1;
+            parent_depth = parent_depth.max(bd[c]);
+            let continental = crust.is_continental_origin();
+            parent_continental += usize::from(continental);
+            all[slot(category)] += 1;
+            if bd[c] < 3 {
+                rim[slot(category)] += 1;
+                rim_strength[slot(category)] += s;
+            }
+            old_boundary += usize::from(bd[c] == 0);
+            if in_piece[c] {
+                piece_depth = piece_depth.max(bd[c]);
+                piece_continental += usize::from(continental);
+                old_boundary_piece += usize::from(bd[c] == 0);
+            }
+            let crosses = self.mesh.neighbors(cell).iter().any(|&m| {
+                self.owners[m as usize].plate == plate && in_piece[m as usize] != in_piece[c]
+            });
+            if crosses {
+                section.push(format!(
+                    "{}{}{}:{:.2}",
+                    if in_piece[c] { "p" } else { "r" },
+                    bd[c],
+                    category,
+                    s
+                ));
+            }
+        }
+        let counts = |counts: &[usize; 8]| -> String {
+            CATEGORIES
+                .iter()
+                .zip(counts)
+                .map(|(c, k)| format!("{c}{k}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let strengths: Vec<String> = CATEGORIES
+            .iter()
+            .zip(rim_strength.iter().zip(&rim))
+            .map(|(c, (s, &k))| format!("{c}{:.2}", s / k.max(1) as f64))
+            .collect();
+        format!(
+            "t={:.1} kind={kind} mesh={n} parent={parent} piece={} largest={} \
+             parent_depth={parent_depth} piece_depth={piece_depth} \
+             parent_cont={:.3} piece_cont={:.3} old_boundary={old_boundary} \
+             old_boundary_piece={old_boundary_piece} parent_cats={} rim_cats={} rim_s={} \
+             section={}",
+            self.time,
+            piece.len(),
+            largest.iter().copied().max().unwrap_or(0),
+            parent_continental as f64 / parent.max(1) as f64,
+            piece_continental as f64 / piece.len().max(1) as f64,
+            counts(&all),
+            counts(&rim),
+            strengths.join(","),
+            section.join(" "),
+        )
+    }
+
     /// Splits the plates that have been overloaded for long enough (see
     /// [`super::sheet::PlateSheet::pending_breakup`]) along their most overloaded section, if both parts are
     /// still large enough.
@@ -1426,7 +1858,20 @@ impl Simulation {
             let opening = self.plates[plate as usize].sheet.breakup_opening;
             let through_plume = self.plates[plate as usize].sheet.breakup_through_plume;
             let rift = self.plates[plate as usize].sheet.breakup_rift;
+            let probe = self.params.breakup.probe.then(|| {
+                let kind = if rift {
+                    "rift"
+                } else if opening > 1.0 / 3.0 {
+                    "opening"
+                } else {
+                    "other"
+                };
+                self.probe_breakup(plate, &piece, kind)
+            });
             if let Some(new_plate) = self.split_plate_cells(plate, &piece) {
+                if let Some(probe) = probe {
+                    tracing::debug!(target: "breakup_probe", "Breakup probe: {probe}");
+                }
                 for p in [plate, new_plate] {
                     let sheet = &mut self.plates[p as usize].sheet;
                     sheet.breakup_timer = 0.0;

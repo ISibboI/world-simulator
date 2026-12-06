@@ -613,6 +613,12 @@ impl Simulation {
     /// the solved plate velocities; ridge push spread over the young sea floor instead of the
     /// ridge cells; and the push of thickened continental crust.
     fn cell_forces(&self, deforming: &[bool]) -> Vec<DVec3> {
+        self.cell_forces_with(deforming, true)
+    }
+
+    /// [`Self::cell_forces`]; DIAGNOSTIC: without the deformation velocity in the collision
+    /// resistance if `deformation` is false (the forces on rigid plates).
+    fn cell_forces_with(&self, deforming: &[bool], with_deformation: bool) -> Vec<DVec3> {
         let params = &self.params;
         let radius = params.planet_radius;
         let cell_count = self.mesh.len();
@@ -647,6 +653,9 @@ impl Simulation {
         }
         // The relative deformation velocity (m/s) across a boundary, as in the torque balance.
         let deformation = |boundary: &dynamics::BoundaryCell| {
+            if !with_deformation {
+                return DVec3::ZERO;
+            }
             (self.deformation_velocity_absolute(boundary.cell)
                 - self.deformation_velocity_absolute(boundary.neighbor))
                 * (radius / SECONDS_PER_MYR)
@@ -887,6 +896,8 @@ impl Simulation {
         } else {
             self.cell_forces(&deforming)
         };
+        let rigid_forces = (analyse && self.params.breakup.probe)
+            .then(|| self.cell_forces_with(&vec![true; plate_count], false));
         let rotations: Vec<DVec3> = if analyse {
             self.plates.iter().map(|p| p.angular_velocity).collect()
         } else {
@@ -1536,7 +1547,7 @@ impl Simulation {
         self.sheet_statistics = statistics;
         self.update_sheet_statistics();
         if analyse {
-            self.analyse_sections(&forces, &rotations, dt);
+            self.analyse_sections(&forces, rigid_forces.as_deref(), &rotations, dt);
         } else {
             // The records are those of this step's analysis only.
             self.section_records.clear();
