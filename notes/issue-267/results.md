@@ -18,6 +18,7 @@ Tool: `tools/analyse.py`; full tables: `table-round1.md`, `table-round2.md`, `ta
 | `melt0` | 7dfb9a5, `eclogite.basal_melting=0` | ablation: no basal melting (the change of 8a38bcd does not act without melting) |
 | `lag0` | 7dfb9a5, `eclogite.thermal_lag=0` | ablation: no thermal lag (first-round melting rule) |
 | `k2bmb` | 8a38bcd, seeds 0–1, `--material-budget` | felsic budget |
+| `lag0b`, `fmelt0b` | 8a38bcd | ablations after the evaluation: no thermal lag; no felsic melting |
 
 Log metrics: per-seed means over 500–1000 Myr, then mean [min..max] over seeds; dump metrics
 pooled over the 500–1000 Myr dumps. Tests: Mann–Whitney U, two-sided, on per-seed means. The
@@ -26,48 +27,62 @@ against the references.
 
 ## 1. Continental volume (the key measure)
 
-Continental crust (dump class 0, `is_continental_origin`), km × cells; start 5.22e5.
+Continental crust (dump class 0, `is_continental_origin`), km × cells; start 5.22e5. Exact
+tests (`tools/volume_tests.py`): two-sided Mann–Whitney U and Wilcoxon signed-rank paired by
+seed (the seeds share their initial state), against k2b.
 
-| | main | base | #266 | **k2b** | k3b | melt0 | lag0 | k2 |
+| | main | base | #266 | **k2b** | k3b | melt0 | lag0b | fmelt0b |
 |---|---|---|---|---|---|---|---|---|
-| at 1000 Myr | 5.05e5 (−3%) | 5.03e5 (−4%) | 4.40e5 (−16%) | **4.76e5 (−9%)** | 4.59e5 (−12%) | 4.66e5 (−11%) | 4.51e5 (−14%) | 4.52e5 (−13%) |
-| dumps 500–1000 | 5.01e5 | 5.03e5 | 4.53e5 | **4.79e5** | 4.69e5 | 4.68e5 | 4.68e5 | 4.58e5 |
+| at 1000 Myr | 5.05e5 (−3%) | 5.03e5 (−4%) | 4.40e5 (−16%) | **4.76e5 (−9%)** | 4.59e5 (−12%) | 4.66e5 (−11%) | 4.75e5 (−9%) | 4.63e5 (−11%) |
+| mean of the dumps 500–1000 | 5.01e5 | 5.03e5 | 4.53e5 | **4.79e5** | 4.69e5 | 4.68e5 | 4.81e5 | 4.73e5 |
+| vs k2b, 500–1000: MW / paired p | 0.007 / 0.008 | 0.007 / 0.008 | 0.038 / 0.008 | – | 0.72 / 0.25 | 0.23 / 0.08 | 0.57 / 0.95 | 0.96 / 0.84 |
 
-- k2b keeps significantly more continental crust than #266 (p = 0.036) and significantly less
-  than main (p = 0.009 against main 2ec91d0; p = 0.009 against `base`). Over time it loses
-  ~1% per 100 Myr in the first 500 Myr and almost nothing after 700 Myr (4.78 → 4.76e5), while
-  #266 keeps losing (4.56 → 4.40e5).
-- K = 3 is not better (4.69e5, p = 0.67 against k2b); the felsic fraction, foundering and relief
-  do not differ significantly either. **K stays 2.**
+(`lag0b`: k2b's code without the thermal lag; `fmelt0b`: k2b's code without felsic melting,
+`eclogite.felsic_solidus=5000`, the tonalitic melt kept. Both were run after the evaluation.)
 
-## 2. Where the improvement comes from (ablations)
+- **k2b keeps more continental crust than #266** (−9% against −16% at 1000 Myr; paired
+  p = 0.008, Mann–Whitney p = 0.04) **and less than main** (−3…−4%; p = 0.007–0.008).
+  Caution (evaluation finding 2): k2b's melting rule was chosen after the first round, and the
+  other layered variants (k3b, melt0, fmelt0b, round-1 k2) do not differ significantly from
+  #266 on their own; they do not differ significantly from k2b either. The honest summary is
+  a **moderate improvement, −9…−12% instead of −16%**, shared by all layered variants.
+- **K = 3 is not better** (p = 0.72; felsic fraction, foundering and relief not significantly
+  different either). **K stays 2.** K = 4 (possible, `MAX_LAYERS = 4`) was not run.
 
-| | #266 | k2 (round 1) | lag0 | melt0 | k2b |
+## 2. What does what (ablations)
+
+| | #266 | melt0 | fmelt0b | lag0b | **k2b** |
 |---|---|---|---|---|---|
-| eclogite foundering, Gt/yr | 2.79 | 2.56 | 2.91 | 1.43 | 2.09 |
-| … from continental crust | 2.62 | 2.35 | 2.82 | 1.20 | 1.87 |
-| felsic melt moved up, Gt/yr | – | 9.0 | 20.9 | 0 | 5.1 |
-| mafic (tonalitic) melt, Gt/yr | – | 0.17 | 0.96 | 0 | 0.14 |
-| bottom layer felsic (continental) | – | 0.30 | 0.28 | 0.37 | 0.31 |
-| Moho of continental crust > 50 km | (steady) | 712 °C | 1157 °C | 701 °C | 690 °C |
-| foundered by column thickness < 40/40–45/45–50/50–55/55–65/> 65 km, Gt/yr | – | .01/.15/.92/.94/.46/.08 | .00/.13/1.06/.51/.96/.24 | .00/.12/.44/.48/.30/.09 | .01/.15/.65/.76/.44/.08 |
+| eclogite foundering, Gt/yr | 2.79 | 1.43 | 2.39 | 2.18 | 2.09 |
+| … from continental crust | 2.62 | 1.20 | 2.20 | 2.08 | 1.87 |
+| felsic melt moved up, Gt/yr | – | 0 | 0 | 12.8 | 5.1 |
+| tonalitic melt of foundering eclogite, Gt/yr | – | 0 | 0.29 | 0.73 | 0.14 |
+| bottom layer felsic (continental) | – | 0.37 | 0.38 | 0.31 | 0.31 |
+| Moho of continental crust > 50 km | (steady) | 701 °C | 765 °C | 1020 °C | 690 °C |
+| thickest column (mean per dump) | 55.6 km | 67.2 | 66.5 | **58.9** | 66.4 |
+| foundered by column thickness < 40/40–45/45–50/50–55/55–65/> 65 km, Gt/yr | – | .00/.12/.44/.48/.30/.09 | .00/.10/.58/.93/.65/.12 | .01/.14/.67/.40/.73/.22 | .01/.15/.65/.76/.44/.08 |
 
-- **The thermal lag works as intended** (thick continental crust has a Moho ~450 K cooler than
-  its steady value: 690–710 °C against 1157 °C without the lag), but on its own it did not save
-  much volume in round 1 (k2 −13% vs lag0 −14%): most foundering comes from 45–55 km
-  columns, whose time constant (27–39 Myr) is shorter than the time they stay thick.
-- **Basal melting worked against the continents in round 1.** Judged by a layer's hot base, the
-  felsic melting drained whole uniform lower layers, mixing refilled them, and ~9 Gt/yr of felsic
-  material moved up: the lower crust became more mafic and foundered more (melt0 founders
-  half as much). 8a38bcd judges each layer by the temperature at its middle: felsic melt
-  5 Gt/yr, foundering 2.1 Gt/yr, continental loss −9%. The remaining felsic melt is mostly the
-  same resolution effect (a layer re-fertilised by lateral mixing, then partly drained) and
-  should be read as an upper bound; the melt that matters for mass, the tonalitic melt of
-  foundering eclogite, is small (0.14 Gt/yr).
-- melt0 (no melting) and k2b do not differ significantly in volume (p = 0.21). So: layers +
-  erosion from the top + lag reduce #266's loss from −16% to about −10%; melting with the
-  mid-depth rule is roughly neutral for volume (it raises the top layer's felsic fraction and
-  keeps a little more crust through the tonalitic melt, but still drains lower layers).
+- **The thermal lag does not change the continental volume** (lag0b vs k2b p = 0.57/0.95) but
+  it does change where and when crust founders: thickened crust keeps a Moho ~330 K cooler
+  (690 against 1020 °C), founders less from > 55 km columns, and the thickest column is 66 km
+  instead of 59 km (p = 0.002): freshly thickened crust stays thick for tens of Myr
+  (Tibet-like). Most foundering comes from 45–55 km columns, whose time constant (27–39 Myr)
+  is shorter than the time they stay thick, so the lag delays rather than prevents it.
+- **No melting variant differs significantly in volume.** Without any melting (melt0)
+  foundering is lowest (1.4 Gt/yr) but the volume is the same within noise; without the felsic
+  melting (fmelt0b) foundering is 2.4 Gt/yr. So "the remaining loss is foundering" is not
+  shown by these runs (evaluation finding 11): melt0 founders less but does not keep more.
+- **Round 1 (k2, 7dfb9a5)** judged felsic melting by a layer's hot base: ~9 Gt/yr moved up,
+  draining whole uniform lower layers that mixing refilled. 8a38bcd judges each layer by the
+  temperature at its middle (5 Gt/yr). The remaining flux is still mostly this resolution
+  effect (k3b: 9 Gt/yr, so it depends on the layering; evaluation finding 4): read it as
+  numerical churn, not as a real melt production. The melt that changes mass, the tonalitic
+  melt of foundering eclogite, is small (0.14 Gt/yr).
+- What remains as the cause of the improvement over #266, by elimination: the layers with
+  erosion from the top (the felsic upper crust erodes, the mafic lower crust stays unless it
+  founders, sediment no longer turns mafic into felsic material) and foundering only of each
+  layer's mafic part. No single run isolates this (it would need #266 with only erosion from
+  the top).
 
 ## 3. Composition
 
@@ -96,7 +111,9 @@ Felsic crust + felsic clastic sediment (+ material in transit), Gt/yr:
 
 **The erosion artefact is gone**: erosion takes the top layer, sediment carries the eroded
 composition (mean mafic fraction of the sediment on continental crust 0.11 at 1000 Myr), and surface processes convert
-nothing within ±0.01 Gt/yr. Material in transit stays below 10⁻⁵ Gt.
+nothing within ±0.01 Gt/yr on average over 500–1000 Myr (single 100 Myr intervals ±0.2,
+dissolution and carbonate included). Material in transit stays within 2×10⁻⁵ Gt (a slow
+negative drift of rounding size).
 
 ## 5. Thick crust, relief
 
@@ -139,15 +156,27 @@ deep-crust pass over all samples, the larger `Crust`, the layer mixing; GitHub r
 
 ## 8. Caveats
 
-- **Continents still shrink**: −9% over 1000 Myr against −3…−4% on main (significant). The
-  remaining loss is eclogite foundering from 45–55 km continental columns (1.9 Gt/yr). Two
-  likely causes, both not part of this issue: all mafic crust below the transition counts as
-  eclogite denser than the mantle (plagioclase-rich granulite stays lighter; Jull & Kelemen
-  2001), and the steady geotherm's half-space term makes stretched continental lithosphere hot.
-- **Felsic melt is partly a resolution effect.** With two layers, lateral mixing re-fertilises
-  the lower layer and melting drains it again (5 Gt/yr moved up). It does not change mass,
-  but it keeps the lower layer more mafic than it would be with finer layering. K = 3 shows
-  the same flux, so more layers do not remove it; a per-layer melt depletion state would.
+- **Continents still shrink**: −9% over 1000 Myr against −3…−4% on main (significant), and
+  the improvement over #266 is moderate (see §1). Foundering (1.9 Gt/yr from continental
+  crust, mostly 45–55 km columns) is the largest sink, but the ablations do not show that it
+  alone sets the volume. Likely next suspects, not part of this issue: all mafic crust below
+  the transition counts as eclogite denser than the mantle (plagioclase-rich granulite stays
+  lighter; Jull & Kelemen 2001), and the steady geotherm's half-space term makes stretched
+  continental lithosphere hot.
+- **Felsic melt is mostly numerical churn** (5 Gt/yr, ~30% of the continental mass per Gyr
+  moved up): lateral mixing re-fertilises the lower layer and melting drains it again. It
+  conserves mass but keeps the lower layer more mafic (more of it founders), and its latent
+  heat cools the Moho although the melt crystallises in the same column (which damps
+  foundering). A per-layer depletion state would remove it; switching felsic melting off
+  (fmelt0b) changes no headline number significantly.
+- Removing crust from the base (foundering, subduction erosion, the cap) keeps the Moho
+  temperature of the old, deeper base; it relaxes to the steady value of the thinner column
+  with the lag. Defensible as hot asthenosphere replacing a delaminated root, but up to
+  ~150 K too hot for subduction erosion.
+- `thin_from_below` (subduction erosion, cap overflow) now removes the bottom layers' mafic-rich
+  composition instead of the column mean: these sinks keep more felsic crust than on #266.
+- The thermal time constant uses the crust thickness only (the lithosphere would give longer
+  lags): the lag is on the short side.
 - The deposit composition is one planet-wide mean per step (rivers mostly stay on their plate,
   so mafic sediment from arcs can end up on continental shelves).
 - No magmatic heat from arcs and plumes (as on #266); their additions take the receiver's Moho
@@ -155,4 +184,7 @@ deep-crust pass over all samples, the larger `Crust`, the layer mixing; GitHub r
 - Absolute Moho temperatures mix by mass when columns of different thickness mix (an
   approximation of their heat content).
 - The plume crust is underplated at the base (flood basalts on top are left out).
+- Runtimes mix GitHub runners and tktie (±10%).
 - Grid: ~110 km cells; a layer is a cell mean.
+
+Independent evaluation: `evaluation.md` (its findings are taken into §1, §2, §4 and §8).
