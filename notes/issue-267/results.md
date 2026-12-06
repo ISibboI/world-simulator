@@ -95,7 +95,7 @@ Felsic crust + felsic clastic sediment (+ material in transit), Gt/yr:
 | substeps (arcs − subduction) | | −0.91 | −1.13 |
 
 **The erosion artefact is gone**: erosion takes the top layer, sediment carries the eroded
-composition (mean mafic fraction of continental sediment ~0.1), and surface processes convert
+composition (mean mafic fraction of the sediment on continental crust 0.24 at 1000 Myr), and surface processes convert
 nothing within ±0.01 Gt/yr. Material in transit stays below 10⁻⁵ Gt.
 
 ## 5. Thick crust, relief
