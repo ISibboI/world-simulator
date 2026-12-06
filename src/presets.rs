@@ -11,10 +11,10 @@
 //!   rivers without root-bound banks (braided), no biogenic pelagic sediment, cloud nuclei or
 //!   gases, and silicate weathering without plants.
 //! - [`Start`]: the planet right after its oceans condensed. The Sun is that of epoch 0 (Gough,
-//!   1981; it then brightens with the simulated time, #149); the ocean is 1.5 times today's
+//!   1981; it then brightens with the simulated time, #149); the ocean is 1.25 times today's
 //!   ([`EARLY_OCEAN_FACTOR`]), there is no sediment yet, the sea floor is unaltered, and the
 //!   exogenic carbon is a prescribed inventory ([`START_CARBON`]: 10 bar of CO₂ by the real
-//!   laws, ~7.3 bar as the model counts it), or the CO₂ of
+//!   laws in phase 1's 1.5× ocean, ~7.7 bar as the model counts it), or the CO₂ of
 //!   `--co2`.
 //!
 //! The CO₂ of the start and its forcing are the start of the carbon cycle ([`crate::carbon`],
@@ -178,7 +178,8 @@ pub fn barren(
 ///
 /// - atmosphere: `p = n M_CO₂ g / A` with p = 10⁶ Pa, M_CO₂ = 44.01 g/mol, g = 9.81 m/s² and
 ///   A = 4π (6371 km)² = 5.1006 × 10¹⁴ m² (the temperature does not enter): 1.181 × 10²¹ mol;
-/// - ocean, the start's 1.5× ocean (2.053 × 10²¹ kg), salinity 35, 10 °C: dissolved CO₂ by
+/// - ocean, the then 1.5× ocean (2.053 × 10²¹ kg; 1.25× since #208 phase 3, which keeps the
+///   number of moles: ~10.7 bar by the real laws), salinity 35, 10 °C: dissolved CO₂ by
 ///   Henry's law with the fugacity, K₀ = 0.0439 mol/(kg atm) (Weiss, 1974) and the fugacity
 ///   coefficient 0.943 (Weiss's virial coefficient): 0.408 mol/kg; with today's alkalinity of
 ///   2.3 mmol/kg (the start has no carbonate to dissolve) and K₁, K₂ of Lueker et al. (2000)
@@ -190,8 +191,9 @@ pub fn barren(
 /// The model's own laws are those of a trace gas: it converts the atmosphere's moles to pCO₂
 /// with the molar mass of air (29 g/mol) and partitions with a fixed solubility (0.04 mol/(kg
 /// bar)) and buffer ([`crate::carbon::exogenic_carbon`]; #247 is to fix the conversion, #252 the
-/// solubility's temperature), so it reads this inventory as **7.26 bar** of CO₂, with a forcing
-/// of +94.7 W/m², far beyond the fit of [`co2_forcing`] (valid to 36 times today's CO₂; this is
+/// solubility's temperature), so it reads this inventory as **7.74 bar** of CO₂ (in the 1.25×
+/// ocean), with a forcing
+/// of +95.5 W/m², far beyond the fit of [`co2_forcing`] (valid to 36 times today's CO₂; this is
 /// ~26 000 times; #243 is to derive the greenhouse effect from the atmosphere's composition and
 /// pressure). The weathering laws are not made for bar-level CO₂ either (#251). The other gases
 /// keep their background; #247 is to set their start explicitly. The climate model itself keeps
@@ -209,25 +211,28 @@ pub fn barren(
 /// alteration of the start's sea floor: ~1.7 bar, 5.2 × 10²⁰ mol plus the sea floor's share).
 pub const START_CARBON: f64 = 2.02e21;
 
-/// The ocean volume at the start relative to today's (#208, #239): 1.5. A hotter mantle stores
-/// less water in its minerals (Dong et al., 2021, AGU Adv. 2: 2.3 ocean masses today, 0.7 for a
-/// mantle 300 K hotter), and the freeboard of the continents needs a net regassing of
-/// 3–4.5 × 10¹⁴ g/yr since the early Proterozoic (Korenaga et al., 2017, Phil. Trans. A 375);
-/// initial oceans of 2–3 times today's are possible (Kurokawa et al., 2018). 0.5 ocean masses
-/// over 4 Gyr, a constant net regassing of 1.7 × 10¹⁴ g/yr, is the conservative end. Simulated
-/// state: it changes only by escape during a run (#210); regassing is #235.
+/// The ocean volume at the start relative to today's (#208; 1.5 in phase 1, #239; 1.25 since
+/// phase 3, from the evidence on the water volume alone, not on freeboard:
+/// `notes/issue-208/phase3/ocean-volume.md`). Hydrogen isotopes of 3.8 Ga seawater allow at most
+/// ~26% more water than today (Pope et al., 2012, PNAS 109); a hotter mantle stores less water
+/// (Dong et al., 2021, AGU Adv. 2: 2.3 ocean masses at today's 1600 K, 0.7 at 1900 K; at the
+/// model's start, ~1820 K, ~1.1, so the ocean is larger only if the mantle now holds more than
+/// ~1 ocean mass); subaerial land through most of Earth's history allows less than 1.5 oceans
+/// at the start even with today's basins (Chotalia, Brodholt & Lithgow-Bertelloni, UCL). Larger
+/// values rest on freeboard (Korenaga et al., 2017: net regassing of 3–4.5 × 10¹⁴ g/yr since
+/// the early Proterozoic, with a hot mantle whose basins are not the model's) or on a mantle
+/// whose water all came from regassing (Kurokawa et al., 2018: 2–3×). Simulated state: it
+/// changes only by escape during a run (#210); regassing is #235.
 ///
 /// The continental crust starts at today's ~40% (Sebastian's decision on #239): in Korenaga's
 /// view the net crust volume was >80% of today's by the early Archean and near-steady after
 /// (Armstrong, 1981; Korenaga, 2018; Guo & Korenaga, 2020), as in the model, whose crust volume
 /// stays near-steady; zircon-based growth curves (Dhuime et al., 2012) are biased by
-/// preservation. Korenaga et al. pair it with a larger early ocean. With today's crust and 1.5
-/// times the ocean the continents start mostly under water (~10% land, three quarters of the
-/// continental crust flooded at t = 0), and about half of it stays flooded over 1000 Myr
-/// (18–22% land; in the direction of the mostly submerged Archean continents of Flament et al.,
-/// 2008, though with more land). Faster early production and recycling with a hotter mantle,
-/// and a more mafic early crust, are #208's phase 3.
-pub const EARLY_OCEAN_FACTOR: f64 = 1.5;
+/// preservation. With today's crust, the hot mantle's thick sea floor (#208 phase 3) and 1.25
+/// times the ocean the continents start under water and stay largely flooded for the first
+/// ~100 Myr (in the direction of the mostly submerged Archean continents of Flament et al.,
+/// 2008; results in `notes/issue-208/phase3/`).
+pub const EARLY_OCEAN_FACTOR: f64 = 1.25;
 
 /// The planet at the start of every run: epoch 0 (4.0 Ga, see [`crate::sun`]), right after the
 /// oceans rained out, when the planet has cooled enough for plates and oceans.
@@ -443,7 +448,7 @@ mod tests {
     }
 
     /// The start (#208, #239, #245) sets exactly its parameters on top of the barren planet: the
-    /// Sun of epoch 0, the 1.5× ocean, the exogenic carbon, an unaltered sea floor, and today's
+    /// Sun of epoch 0, the 1.25× ocean, the exogenic carbon, an unaltered sea floor, and today's
     /// continental crust; `--co2` gives the forcing instead of the carbon.
     #[test]
     fn the_start_sets_only_its_parameters() {
@@ -455,7 +460,7 @@ mod tests {
         );
         assert_eq!(
             started.tectonics.ocean_volume,
-            1.5 * defaults.tectonics.ocean_volume
+            1.25 * defaults.tectonics.ocean_volume
         );
         assert_eq!(started.carbon.start_carbon, START_CARBON);
         assert!(started.carbon.unaltered_start);
@@ -533,15 +538,17 @@ mod tests {
     }
 
     /// The start's inventory is that of 10 bar of CO₂ in the air by its molar mass, with the
-    /// ocean's share at 10 °C (`notes/issue-245/start_carbon.py`); the model counts it as
-    /// ~7.3 bar, with a forcing far beyond the fit.
+    /// ocean's share at 10 °C in phase 1's 1.5× ocean (`notes/issue-245/start_carbon.py`); the
+    /// model counts it as ~7.7 bar in the start's 1.25× ocean, with a forcing far beyond the fit.
     #[test]
     fn the_start_carbon_is_ten_bar_of_co2() {
         let parameters = Parameters::new(RADIUS, Start::default());
         let ocean = crate::carbon::ocean_mass(parameters.tectonics.ocean_volume);
         let area = 4.0 * std::f64::consts::PI * RADIUS * RADIUS;
-        // The derivation: the atmosphere by CO₂'s molar mass, the ocean's DIC of 0.411 mol/kg.
-        let derived = 1e6 * area / (9.81 * 0.04401) + 0.4108 * ocean;
+        // The derivation: the atmosphere by CO₂'s molar mass, the ocean's DIC of 0.411 mol/kg,
+        // in the 1.5× ocean of phase 1 (the number of moles stayed when the ocean became 1.25×).
+        let derivation_ocean = crate::carbon::ocean_mass(1.5 * 1.335e18);
+        let derived = 1e6 * area / (9.81 * 0.04401) + 0.4108 * derivation_ocean;
         assert!((derived / START_CARBON - 1.0).abs() < 3e-3, "{derived:e}");
         // As the model counts it.
         let carbon = |bar: f64| {
@@ -552,9 +559,9 @@ mod tests {
                 area,
             )
         };
-        assert!(carbon(7.2) < START_CARBON && START_CARBON < carbon(7.35));
-        let forcing = co2_forcing(7.26 / crate::carbon::REFERENCE_PRESSURE);
-        assert!((94.2..95.2).contains(&forcing), "{forcing}");
+        assert!(carbon(7.65) < START_CARBON && START_CARBON < carbon(7.8));
+        let forcing = co2_forcing(7.74 / crate::carbon::REFERENCE_PRESSURE);
+        assert!((95.0..96.0).contains(&forcing), "{forcing}");
     }
 
     #[test]

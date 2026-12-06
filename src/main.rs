@@ -208,11 +208,11 @@ struct Cli {
     lake_climate_contrast: bool,
 
     /// CO₂ relative to the pre-industrial 280 ppm at the start, instead of the start's exogenic
-    /// carbon inventory (2.02e21 mol, 10 bar of CO₂ by the real laws, ~7.3 bar as the model
+    /// carbon inventory (2.02e21 mol, ~10.7 bar of CO₂ by the real laws, ~7.7 bar as the model
     /// counts it; `--set carbon.start_carbon=` changes it); the greenhouse forcing becomes
     /// 5.35 ln(ratio) W/m²,
     /// plus 0.39 ln²(ratio) above 1 (at least −30 W/m², no CO₂). The planet is barren and starts
-    /// right after its oceans rained out (1.5 times today's ocean, no sediment, unaltered sea
+    /// right after its oceans rained out (1.25 times today's ocean, no sediment, unaltered sea
     /// floor); see `presets`.
     #[arg(long)]
     co2: Option<f64>,
@@ -2724,7 +2724,7 @@ fn log_sediment_reservoirs(statistics: &PlanetStatistics) {
 }
 
 /// Test-only overrides for a start with land at t = 0 (#245): today's ocean instead of the
-/// start's 1.5 times as much, under which the continents start mostly flooded, on an altered sea
+/// start's 1.25 times as much, under which the continents start mostly flooded, on an altered sea
 /// floor, with the CO₂ of the forcing that offsets the faint Sun (+61.8 W/m², ~0.5 bar) instead
 /// of the start's inventory, as the removed `--present-day-start` gave (without its generated
 /// sediment cover), and today's mantle (1350 °C, #208 phase 3: the start's hot mantle makes thick
@@ -2769,7 +2769,7 @@ mod tests {
         assert_eq!(long.run_duration(), 5904.0);
     }
 
-    /// The start has 1.5 times today's ocean (#208), 40% continental crust and its exogenic
+    /// The start has 1.25 times today's ocean (#208), 40% continental crust and its exogenic
     /// carbon (2.02e21 mol); `--continental-fraction` and `--set` override them, e.g. the
     /// test-only start with today's ocean ([`TODAY_LIKE_START`]).
     #[test]
@@ -2784,7 +2784,7 @@ mod tests {
         };
         let close =
             |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() < 1e-12 && (b - d).abs() < 1e-12;
-        assert!(close(start(&[]), (0.4, 1.5)));
+        assert!(close(start(&[]), (0.4, 1.25)));
         let (parameters, _) = Cli::parse_from(["world-simulator"]).parameters().unwrap();
         assert_eq!(parameters.carbon.start_carbon, presets::START_CARBON);
         assert!(parameters.carbon.unaltered_start);
@@ -2793,7 +2793,10 @@ mod tests {
         let (parameters, _) = today_like.parameters().unwrap();
         assert!(!parameters.carbon.unaltered_start);
         assert_eq!(parameters.carbon.start_carbon, 0.0);
-        assert!(close(start(&["--continental-fraction", "0.3"]), (0.3, 1.5)));
+        assert!(close(
+            start(&["--continental-fraction", "0.3"]),
+            (0.3, 1.25)
+        ));
         assert!(close(
             start(&["--set", "ocean_volume=1.335e18"]),
             (0.4, 1.0)
