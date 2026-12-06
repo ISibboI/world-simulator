@@ -407,7 +407,8 @@ pub fn melt_felsic(params: &EclogiteParams, crust: &mut Crust, dt: f64) -> f64 {
     if !params.basal_melting
         || dt <= 0.0
         || h <= 0.0
-        || !(t > params.felsic_solidus)
+        || t.is_nan()
+        || t <= params.felsic_solidus
         || crust.layers.count() < 2
     {
         return 0.0;

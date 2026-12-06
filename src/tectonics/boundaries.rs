@@ -1667,7 +1667,8 @@ fn stretch_rift(
 }
 
 /// `stretch_rift`, marking the extension fabric ([`Crust::rifted`]) with the factor `fabric`
-/// ([`TectonicParams::rift_fabric`]).
+/// ([`TectonicParams::rift_fabric`]), keeping at most `layers` layers of crust (#267).
+#[allow(clippy::too_many_arguments)]
 fn stretch_rift_marking(
     mesh: &SphereMesh,
     plate: &mut Plate,

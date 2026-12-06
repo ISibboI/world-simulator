@@ -307,11 +307,6 @@ impl Cohort {
         mafic: 0.0,
     };
 
-    /// The felsic mass fraction of the sediment (#267): what is not mafic.
-    pub fn felsic(self) -> f64 {
-        1.0 - self.mafic
-    }
-
     /// Both fractions times `sediment`: the cohort's rock-equivalent thickness in a column of
     /// `sediment` metres, as `[mixed, lifo]`.
     pub fn amounts(self, sediment: f64) -> [f64; 2] {

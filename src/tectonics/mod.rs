@@ -3414,6 +3414,71 @@ mod tests {
         assert!(ledger.subducted_oceanic < 0.0);
     }
 
+    /// Erosion takes the top layers and the sediment carries the eroded composition (#267):
+    /// felsic and mafic mass of crust, sediment and the transit pool are conserved by the
+    /// surface processes and by burial metamorphism (no mafic material turns felsic), and
+    /// continental erosion makes nearly felsic sediment.
+    #[test]
+    fn erosion_and_metamorphism_conserve_the_felsic_mass() {
+        let mut simulation = simulation(3);
+        simulation.params.track_material_budget = true;
+        simulation.step(1.0);
+        let cells = simulation.mesh.len();
+        let total = |simulation: &Simulation| {
+            let (felsic, _, felsic_sediment) = simulation.felsic_and_sediment();
+            felsic + felsic_sediment
+        };
+        let mafic = |simulation: &Simulation| -> f64 {
+            simulation
+                .plates
+                .iter()
+                .flat_map(|plate| plate.crust.iter().flatten())
+                .map(|crust| {
+                    crust.thickness * crust.density - crust.felsic_mass()
+                        + crust.sediment * SEDIMENT_ROCK_DENSITY * crust.cohort.mafic
+                })
+                .sum::<f64>()
+                + simulation.sediment_transit_mafic
+        };
+        for step in 0..10 {
+            let thickness: Vec<f64> = (0..cells).map(|c| -((c % 7) as f64) * 20.0).collect();
+            let sediment: Vec<f64> = (0..cells)
+                .map(|c| match c % 9 {
+                    0 => 4000.0,
+                    1..=4 => -30.0 * (c % 5) as f64,
+                    _ => 25.0,
+                })
+                .collect();
+            let (felsic, mafic_before) = (total(&simulation), mafic(&simulation));
+            simulation.apply_surface_changes(&thickness, &sediment, SurfaceSeaLevel::default());
+            assert!(
+                (total(&simulation) - felsic).abs() < 1e-9 * felsic,
+                "step {step}: felsic {felsic} → {}",
+                total(&simulation)
+            );
+            assert!((mafic(&simulation) - mafic_before).abs() < 1e-9 * mafic_before);
+        }
+        // Deposits carry some mafic sediment (oceanic and arc crust erodes too), but far less
+        // than the column mean of continental crust (0.37) since continents erode their felsic
+        // upper layer.
+        let (mut sediment, mut mafic_sediment) = (0.0, 0.0);
+        for crust in simulation
+            .plates
+            .iter()
+            .flat_map(|p| p.crust.iter().flatten())
+        {
+            if crust.is_continental_origin() {
+                sediment += crust.sediment;
+                mafic_sediment += crust.sediment * crust.cohort.mafic;
+            }
+        }
+        assert!(
+            mafic_sediment / sediment < 0.3,
+            "{}",
+            mafic_sediment / sediment
+        );
+    }
+
     /// The cover budget's recorded terms account for the whole change of the cover and of
     /// both cohort tracers by surface processes and metamorphism (#35); during tectonic steps
     /// the sinks at trenches only remove, and the youngest-first cohort stays at least as large
