@@ -112,6 +112,9 @@ pub struct BreakupParams {
     /// DIAGNOSTIC: smallest part of a plate that breaks off, as a fraction of the plate's
     /// analysed piece (0: off; `min_area` still applies).
     pub min_part: f64,
+    /// DIAGNOSTIC (set by the probe only): refine every fully analysed level section along
+    /// the weakest lithosphere and keep the most overloaded refined one.
+    pub refine_all: bool,
 }
 
 impl Default for BreakupParams {
@@ -132,6 +135,7 @@ impl Default for BreakupParams {
             rim_strong: 0,
             rim_bar: 0,
             min_part: 0.0,
+            refine_all: false,
         }
     }
 }
@@ -1045,6 +1049,9 @@ impl Simulation {
         let force = self.section_force();
         // Best section: (overload, field, level, its torque, whether it runs through a plume).
         let mut best: Option<(f64, usize, u32, DVec3, bool)> = None;
+        // DIAGNOSTIC (`refine_all`): the most overloaded refined section (overload, opening,
+        // length, strength, side).
+        let mut best_refined: Option<(f64, f64, f64, f64, Vec<bool>)> = None;
         let mut fields = vec![d1, d2, d3];
         let empty = SectionEdge {
             p: DVec3::ZERO,
@@ -1123,6 +1130,23 @@ impl Simulation {
                     best = Some((overload, f, level as u32, torque, false));
                 }
             }
+            if params.refine_all {
+                for &(_, level, ..) in candidates.iter().take(2 * REFINED) {
+                    if let Some(side) =
+                        self.refined_side(piece, index, distance, level as u32, params.band, |c| {
+                            strength.tension[c]
+                        })
+                        && side.iter().filter(|&&a| a).count() >= min_cells
+                        && side.iter().filter(|&&a| !a).count() >= min_cells
+                    {
+                        let (overload, opening, length, mean) =
+                            self.section_overload(piece, index, &side, &loads, strength, None);
+                        if best_refined.as_ref().is_none_or(|r| overload > r.0) {
+                            best_refined = Some((overload, opening, length, mean, side));
+                        }
+                    }
+                }
+            }
         }
         // Sections through the plumes above the piece (#51): a plume's swell pushes its
         // lithosphere apart and its magma weakens it in opening, so the most overloaded section
@@ -1183,6 +1207,19 @@ impl Simulation {
                     ..section
                 };
             }
+        }
+        if let Some((overload, opening, length, mean, side)) = best_refined
+            && overload > section.overload
+        {
+            section = Section {
+                side,
+                overload,
+                cut: overload,
+                length,
+                strength: mean,
+                opening,
+                ..section
+            };
         }
         // The best rift through a plume, refined the same way with the strength in opening of
         // the magma-fed rift.
@@ -1710,6 +1747,20 @@ impl Simulation {
                 piece, index, load, drag, strength, plumes, min_cells, params, bd,
             )
         };
+        // Refined along the weakest lithosphere within 8 cells of each of the 8 most overloaded
+        // level sections per family: parts of at least a quarter and a tenth of the piece.
+        let wide = BreakupParams {
+            refine_all: true,
+            band: 8,
+            ..params.clone()
+        };
+        let cut = |min_cells: usize| {
+            self.most_overloaded_section_rim(
+                piece, index, loads[0], drag, strength, plumes, min_cells, &wide, bd,
+            )
+        };
+        let cut25 = cut(interior);
+        let cut10 = cut(min_cells.max(n.div_ceil(10)));
         let any_rigid = search(loads[1], plumes, min_cells);
         let inner = search(loads[0], &[], interior);
         let inner_rigid = search(loads[1], &[], interior);
@@ -1722,7 +1773,7 @@ impl Simulation {
         tracing::debug!(
             target: "breakup_probe",
             "Section probe: t={:.1} plate={} cells={} depth={} cont={:.3} timer={:.1} | any {} | \
-             any_rigid {} | inner {} | inner_rigid {}",
+             any_rigid {} | inner {} | inner_rigid {} | cut25 {} | cut10 {}",
             self.time,
             self.plates[plate].id,
             n,
@@ -1733,6 +1784,8 @@ impl Simulation {
             describe(any_rigid.as_ref()),
             describe(inner.as_ref()),
             describe(inner_rigid.as_ref()),
+            describe(cut25.as_ref()),
+            describe(cut10.as_ref()),
         );
     }
 
