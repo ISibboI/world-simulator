@@ -397,9 +397,8 @@ pub fn relax_moho_temperature(params: &EclogiteParams, crust: &mut Crust, steady
 /// the surface to the Moho temperature, the fertile felsic material (above
 /// [`EclogiteParams::residual_felsic`]) deeper than the felsic solidus is mobile in proportion
 /// to its overstep (fully above the solidus plus the melting range) and rises into the top
-/// layer with the segregation time. A layer only partly below the solidus depth gives the
-/// share of it that is (its composition is uniform, so over many steps it can drain more than
-/// its hot part would: a resolution effect of few layers). Returns the felsic mass moved (kg/m²).
+/// layer with the segregation time. Each layer melts by the temperature at its middle (its
+/// composition is uniform; judged by its hot base alone it would drain whole over many steps). Returns the felsic mass moved (kg/m²).
 /// Mass and felsic mass of the column are unchanged; the composition of the layers changes.
 pub fn melt_felsic(params: &EclogiteParams, crust: &mut Crust, dt: f64) -> f64 {
     let t = crust.moho_temperature;
@@ -428,21 +427,20 @@ pub fn melt_felsic(params: &EclogiteParams, crust: &mut Crust, dt: f64) -> f64 {
     }
     for index in (1..crust.layers.count()).rev() {
         let (upper, lower) = bounds[index];
-        let from = upper.max(solidus_depth);
-        if lower <= from {
+        // A layer melts by the temperature at its middle: its composition is uniform, so a
+        // layer of which only the base is hot would otherwise drain over many steps as if all
+        // of it were (a resolution effect of few layers, #267 evaluation).
+        let middle = 0.5 * (upper + lower);
+        if middle <= solidus_depth {
             continue;
         }
-        let portion = (lower - from) / (lower - upper);
-        // The overstep at the middle of the molten part.
-        let temperature = SURFACE_TEMPERATURE + gradient * 0.5 * (from + lower);
+        let temperature = SURFACE_TEMPERATURE + gradient * middle;
         let mobile =
             ((temperature - params.felsic_solidus) / params.felsic_melting_range).clamp(0.0, 1.0);
         // Only the felsic material above the residual granulite is fertile.
         let felsic = crust.layers.share(index)
             * (crust.layers.felsic_of(index) - params.residual_felsic).max(0.0);
-        let fraction = crust
-            .layers
-            .move_felsic_up(index, felsic * portion * mobile * rise);
+        let fraction = crust.layers.move_felsic_up(index, felsic * mobile * rise);
         moved += fraction * mass;
     }
     moved
@@ -819,7 +817,7 @@ mod tests {
             4,
         );
         assert_eq!(stacked.layers.count(), 4);
-        stacked.moho_temperature = 900.0;
+        stacked.moho_temperature = 1100.0;
         let (mass, felsic) = (stacked.thickness * stacked.density, stacked.felsic_mass());
         let top = stacked.layers.top_felsic();
         let moved = melt_felsic(&params, &mut stacked, 1.0);
