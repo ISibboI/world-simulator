@@ -1311,6 +1311,14 @@ fn snapshot(
             .map(|(name, rate)| format!("{name} {rate:+.2}"))
             .collect();
         info!("    crust mass budget (Gt/yr): {}", rates.join(", "));
+        info!(
+            "    thickness cap: {} additions lost crust since the last snapshot, {} so far | {} \
+             additions without receiving crust, {} so far",
+            statistics.ledger.additions_lost_events - previous.additions_lost_events,
+            statistics.ledger.additions_lost_events,
+            statistics.ledger.additions_unplaced_events - previous.additions_unplaced_events,
+            statistics.ledger.additions_unplaced_events,
+        );
         log_magmatism(statistics, previous, *previous_time, cell_area, years);
         let trench = &statistics.trench_sediment;
         let arrived: f64 = trench.by_thickness.iter().sum::<f64>()

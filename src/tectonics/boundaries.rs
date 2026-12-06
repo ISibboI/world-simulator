@@ -1211,6 +1211,7 @@ impl Simulation {
             }
             let total_weight: f64 = weights.iter().sum();
             if total_weight <= 0.0 {
+                self.ledger.additions_unplaced_events += 1;
                 continue;
             }
             // Distribute by the weights; in a band, what did not fit is distributed again by
@@ -1290,6 +1291,9 @@ impl Simulation {
                 );
                 change += crust.mass() - before;
                 remaining -= fitting;
+            }
+            if remaining > addition.thickness * 1e-9 {
+                self.ledger.additions_lost_events += 1;
             }
         }
         change

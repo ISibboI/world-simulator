@@ -47,6 +47,12 @@ pub struct MassLedger {
     /// Difference between the crust added (arcs, accretion, collisions) and what fitted below
     /// the maximum thickness (delamination, −).
     pub additions_lost: f64,
+    /// Number of additions (arcs, accretion, collisions) of which some crust found no room
+    /// below the maximum thickness and was removed (diagnostic, #263).
+    pub additions_lost_events: u64,
+    /// Number of additions that found no crust of their plate to go to and were dropped
+    /// whole (diagnostic, #263; also booked as additions lost).
+    pub additions_unplaced_events: u64,
     /// Mafic lower crust turned to eclogite that foundered into the mantle (−, #228).
     pub eclogite_foundering: f64,
     /// Change caused by lateral crustal flow (should be ~0; the thickness cap removes crust).
