@@ -885,7 +885,8 @@ fn log_composition(
     }
     let fraction = |(felsic, mass): (f64, f64)| felsic / f64::max(mass, 1e-9);
     info!(
-        "    composition: felsic fraction of continental crust {:.3}, of transitional crust          {:.3} | eclogite foundering from continental crust {:.2} Gt/yr | arc cumulates \
+        "    composition: felsic fraction of continental crust {:.3}, of transitional crust \
+         {:.3} | eclogite foundering from continental crust {:.2} Gt/yr | arc cumulates \
          foundered (implied) {:.2} Gt/yr | continental crust {:.4e} Gt",
         fraction(continental),
         fraction(transitional),
