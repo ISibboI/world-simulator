@@ -25,7 +25,7 @@
 //! The surface heat flow ([`Simulation::heat_flow`]) is the mantle's loss plus the crust's
 //! radiogenic heat: the black-box energy input of the interior to the surface (#265).
 
-use super::crust::normal_ridge_thickness;
+use super::crust::{normal_ridge_thickness, ridge_crust_density};
 use super::eclogite::REFERENCE_MANTLE_TEMPERATURE;
 use super::*;
 
@@ -149,7 +149,7 @@ pub struct HeatFlow {
     pub continental: f64,
     /// Radiogenic heat of the crust.
     pub crust: f64,
-    /// Radiogenic heat of the mantle.
+    /// Radiogenic heat of the mantle (without that of the mafic crust extracted from it).
     pub mantle_production: f64,
     /// Heat flow from the core into the mantle.
     pub core: f64,
@@ -222,7 +222,8 @@ impl MantleThermal {
 /// `excess` (K): CO₂ is incompatible and leaves the mantle at small melt fractions, so the CO₂
 /// per area of new sea floor follows the mantle processed, the height of the melting column
 /// `∝ T_p − T_sol` ([`SURFACE_SOLIDUS`]), while the melt per area follows the crust's
-/// thickness ([`normal_ridge_thickness`]). 1 at the reference; 0.57 at 200 K (×1.87 per area).
+/// mass ([`normal_ridge_thickness`] × [`ridge_crust_density`]). 1 at the reference; 0.56 at
+/// 200 K (×1.87 per area).
 pub fn ridge_carbon_per_melt(excess: f64) -> f64 {
     if excess == 0.0 {
         return 1.0;
@@ -230,7 +231,8 @@ pub fn ridge_carbon_per_melt(excess: f64) -> f64 {
     let column = ((REFERENCE_MANTLE_TEMPERATURE + excess - SURFACE_SOLIDUS)
         / (REFERENCE_MANTLE_TEMPERATURE - SURFACE_SOLIDUS))
         .max(0.0);
-    column * normal_ridge_thickness(0.0) / normal_ridge_thickness(excess).max(1.0)
+    column * normal_ridge_thickness(0.0) * ridge_crust_density(0.0)
+        / (normal_ridge_thickness(excess) * ridge_crust_density(excess)).max(1.0)
 }
 
 impl Simulation {
@@ -266,15 +268,16 @@ impl Simulation {
     pub fn surface_heat_flows(&self, dt: f64) -> Vec<f64> {
         (0..self.mesh.len() as u32)
             .map(|cell| {
-                let [oceanic, continental, crust] = self.cell_heat_flow(cell, dt);
-                oceanic + continental + crust
+                let [oceanic, continental, felsic, mafic] = self.cell_heat_flow(cell, dt);
+                oceanic + continental + felsic + mafic
             })
             .collect()
     }
 
     /// The heat flows (W/m²) of the world cell `cell` over the last `dt` Myr: through oceanic
-    /// lithosphere, through thick continental lithosphere, and from the crust's radiogenic heat.
-    fn cell_heat_flow(&self, cell: u32, dt: f64) -> [f64; 3] {
+    /// lithosphere, through thick continental lithosphere, and from the radiogenic heat of the
+    /// felsic and of the mafic crust.
+    fn cell_heat_flow(&self, cell: u32, dt: f64) -> [f64; 4] {
         let crust = self.surface_crust(cell);
         let scale = (self.thermal.temperature - SURFACE_TEMPERATURE).max(0.0)
             / (REFERENCE_MANTLE_TEMPERATURE - SURFACE_TEMPERATURE);
@@ -284,15 +287,21 @@ impl Simulation {
         let eclogite = &self.params.eclogite;
         let thickness = crust.thickness.max(0.0);
         let felsic = thickness * crust.felsic.clamp(0.0, 1.0);
-        let radiogenic = self.crust_heat_factor()
-            * (eclogite.felsic_heat_production * felsic
-                + eclogite.mafic_heat_production * (thickness - felsic));
-        [oceanic, continental, radiogenic]
+        let factor = self.crust_heat_factor();
+        [
+            oceanic,
+            continental,
+            factor * eclogite.felsic_heat_production * felsic,
+            factor * eclogite.mafic_heat_production * (thickness - felsic),
+        ]
     }
 
     /// The heat flows of the interior over the last `dt` Myr (W): every world cell's (see
     /// [`Simulation::surface_heat_flows`]) times its area, and the mantle's and the core's
-    /// heat input. The plumes' heat (carried up from the core) is not added to the loss.
+    /// heat input. The plumes' heat (carried up from the core) is not added to the loss. The
+    /// mafic crust's heat producers came out of the mantle with its melt, so its radiogenic
+    /// heat is taken from the mantle's share (the planet's heat production stays the bulk
+    /// silicate Earth's).
     pub(super) fn compute_heat_flow(&self, dt: f64) -> HeatFlow {
         let radius = self.params.planet_radius;
         let area = 4.0 * std::f64::consts::PI * radius * radius;
@@ -305,11 +314,13 @@ impl Simulation {
             ..HeatFlow::default()
         };
         for cell in 0..self.mesh.len() as u32 {
-            let [oceanic, continental, crust] = self.cell_heat_flow(cell, dt);
+            let [oceanic, continental, felsic, mafic] = self.cell_heat_flow(cell, dt);
             flow.oceanic += oceanic * cell_area;
             flow.continental += continental * cell_area;
-            flow.crust += crust * cell_area;
+            flow.crust += (felsic + mafic) * cell_area;
+            flow.mantle_production -= mafic * cell_area;
         }
+        flow.mantle_production = flow.mantle_production.max(0.0);
         flow
     }
 
@@ -389,9 +400,10 @@ mod tests {
     fn degassing_per_melt_is_neutral_at_the_reference() {
         assert_eq!(ridge_carbon_per_melt(0.0), 1.0);
         let per_melt = ridge_carbon_per_melt(200.0);
-        assert!((per_melt - 0.569).abs() < 0.01, "{per_melt}");
+        assert!((per_melt - 0.555).abs() < 0.01, "{per_melt}");
         // Per area the ridge degasses more (the melting column is taller).
-        let per_area = per_melt * normal_ridge_thickness(200.0) / normal_ridge_thickness(0.0);
+        let per_area = per_melt * normal_ridge_thickness(200.0) * ridge_crust_density(200.0)
+            / (normal_ridge_thickness(0.0) * ridge_crust_density(0.0));
         assert!((per_area - 430.0 / 230.0).abs() < 1e-9, "{per_area}");
     }
 
@@ -429,7 +441,9 @@ mod tests {
             flow.continental > 2e12 && flow.continental < 10e12,
             "{flow:?}"
         );
-        assert!((flow.mantle_production / 13e12 - radiogenic_factor(0.0)).abs() < 1e-9);
+        // The mantle's share less the heat of the mafic crust extracted from it.
+        assert!(flow.mantle_production < 13e12 * radiogenic_factor(0.0));
+        assert!(flow.mantle_production > 0.8 * 13e12 * radiogenic_factor(0.0));
         simulation.step(1.0);
         let flow = simulation.heat_flow();
         let expected = start
