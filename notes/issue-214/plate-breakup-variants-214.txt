@@ -1,0 +1,255 @@
+
+## base: stress breakups, 200-1000 Myr, seeds [0, 1, 2, 3, 4, 5, 6, 7]
+n = 166 (128 opening, 38 other; plume rifts 5; before 200 Myr: 50)
+per seed: 0:20 1:4 2:6 3:18 4:25 5:8 6:67 7:18
+  all                          n= 166 | piece/parent med 0.284 (p10 0.069, p90 0.446), >=25%:  57% | piece/sphere med 0.62% (p90 1.31%) | section depth med 1.0 cells, 73% of its cells within 3 of the old boundary | piece depth med 6 (p90 9), /parent depth med 0.61 | mean section strength 0.28
+  parent < 5% of sphere        n= 122 | piece/parent med 0.326 (p10 0.174, p90 0.451), >=25%:  73% | piece/sphere med 0.58% (p90 0.96%) | section depth med 1.0 cells, 76% of its cells within 3 of the old boundary | piece depth med 5 (p90 7), /parent depth med 0.71 | mean section strength 0.23
+  parent 5-15%                 n=  32 | piece/parent med 0.126 (p10 0.053, p90 0.313), >=25%:  19% | piece/sphere med 0.94% (p90 2.40%) | section depth med 1.0 cells, 66% of its cells within 3 of the old boundary | piece depth med 7 (p90 12), /parent depth med 0.37 | mean section strength 0.43
+  parent >= 15%                n=  12 | piece/parent med 0.034 (p10 0.030, p90 0.062), >=25%:   0% | piece/sphere med 0.75% (p90 1.19%) | section depth med 2.0 cells, 62% of its cells within 3 of the old boundary | piece depth med 6 (p90 11), /parent depth med 0.19 | mean section strength 0.36
+  parent = largest plate       n=   6 | piece/parent med 0.035 (p10 0.031, p90 0.045), >=25%:   0% | piece/sphere med 0.91% (p90 1.17%) | section depth med 2.5 cells, 56% of its cells within 3 of the old boundary | piece depth med 8 (p90 12), /parent depth med 0.21 | mean section strength 0.25
+  piece >= 50% continental     n=  84 | piece/parent med 0.338 (p10 0.102, p90 0.453), >=25%:  70% | piece/sphere med 0.55% (p90 1.02%) | section depth med 1.0 cells, 68% of its cells within 3 of the old boundary | piece depth med 6 (p90 9), /parent depth med 0.71 | mean section strength 0.15
+  piece < 10% continental      n=  73 | piece/parent med 0.241 (p10 0.052, p90 0.419), >=25%:  45% | piece/sphere med 0.70% (p90 1.41%) | section depth med 1.0 cells, 78% of its cells within 3 of the old boundary | piece depth med 5 (p90 9), /parent depth med 0.46 | mean section strength 0.41
+  breakups that cut a plate >= 15% of the sphere into parts >= 25%: 0 ()
+  composition of the new boundary (122 cells per breakup, both sides):
+    kind                 boundary  parent  rim<3 enrich mean s
+    ocean <20 Myr           32.5%   18.8%  30.5%   1.72   0.24
+    ocean 20-50             12.2%   18.2%  12.0%   0.67   0.56
+    ocean 50-100             4.6%   14.2%   8.2%   0.32   0.82
+    ocean >100               3.5%    6.8%   3.8%   0.51   1.00
+    arc/transitional         3.7%    3.9%   4.9%   0.95   0.83
+    cont. belt              41.4%   30.9%  37.7%   1.34   0.13
+    cont. full strength      1.4%    4.3%   0.6%   0.34   1.00
+    cont. other              0.8%    3.0%   2.3%   0.25   0.63
+    boundary cells 0-2 cells from the old boundary: 68.4% of all; y 40%, o 10%, m 4%, O 3%, a 4%, b 39%, f 0%, c 1%
+    boundary cells 3-5 cells from the old boundary: 23.5% of all; y 21%, o 17%, m 6%, O 5%, a 3%, b 47%, f 1%, c 0%
+    boundary cells >=6 cells from the old boundary:  8.1% of all; y 7%, o 20%, m 5%, O 7%, a 3%, b 45%, f 13%, c 0%
+  breakups by the dominant kind of their boundary: belt 82 (49%), ridge flank (ocean <50) 72 (43%), interior ocean (>50) 9 (5%), interior continent 3 (2%)
+
+## base: sections of plates >= 2% of the sphere, 200-1000 Myr (26925 analyses)
+  plates                      n | S any med   p90    >1 | S inner med   p90   p99     >1   >0.5 | rigid/sheet any med (p10-p90) | inner med (p10-p90) | inner: strength, rim share, depth
+  2-5% of sphere           8700 |      0.13  1.60 14.2% |        0.10  1.06 39.08 10.43%  16.0% | 1.000 (1.00-1.13) | 1.000 (1.00-1.12) | 0.54, 0.39, 4.1
+  5-15%                   11798 |      0.16  1.64 14.4% |        0.10  0.41  5.72  4.53%   8.3% | 1.000 (1.00-1.15) | 1.000 (1.00-1.14) | 0.62, 0.22, 7.9
+  15-30%                   4777 |      0.31  1.10 11.2% |        0.15  0.37  0.93  0.84%   6.4% | 1.000 (1.00-1.29) | 1.000 (1.00-1.27) | 0.67, 0.12, 14.2
+  >= 30%                   1650 |      0.13  0.82  9.0% |        0.07  0.23  0.48  0.06%   0.8% | 1.019 (1.00-1.53) | 1.027 (1.00-1.50) | 0.61, 0.10, 19.1
+  >= 15%                   6427 |      0.25  1.06 10.6% |        0.14  0.35  0.78  0.64%   5.0% | 1.001 (1.00-1.34) | 1.002 (1.00-1.33) | 0.65, 0.11, 15.5
+  plates >= 15%: their most overloaded section cuts off a piece of median 1.93% of the sphere (15.1% of the plate on average), section depth mean 8.7 cells, 27% of it within 3 cells, strength 0.55
+    continental share 0.0-0.2: n=3085, S inner med 0.17, S any med 0.27
+    continental share 0.2-0.5: n=489, S inner med 0.12, S any med 0.53
+    continental share 0.5-1.0: n=2853, S inner med 0.11, S any med 0.19
+
+## rimstrong: stress breakups, 200-1000 Myr, seeds [0, 1, 2, 3, 4, 5, 6, 7]
+n = 66 (59 opening, 7 other; plume rifts 1; before 200 Myr: 22)
+per seed: 0:11 1:5 2:9 3:6 4:12 5:2 6:13 7:8
+  all                          n=  66 | piece/parent med 0.207 (p10 0.073, p90 0.380), >=25%:  39% | piece/sphere med 0.93% (p90 2.32%) | section depth med 1.0 cells, 73% of its cells within 3 of the old boundary | piece depth med 6 (p90 11), /parent depth med 0.47 | mean section strength 0.38
+  parent < 5% of sphere        n=  25 | piece/parent med 0.331 (p10 0.212, p90 0.430), >=25%:  76% | piece/sphere med 0.77% (p90 1.44%) | section depth med 1.0 cells, 79% of its cells within 3 of the old boundary | piece depth med 6 (p90 8), /parent depth med 0.64 | mean section strength 0.38
+  parent 5-15%                 n=  34 | piece/parent med 0.114 (p10 0.065, p90 0.313), >=25%:  15% | piece/sphere med 0.95% (p90 2.13%) | section depth med 1.0 cells, 72% of its cells within 3 of the old boundary | piece depth med 6 (p90 11), /parent depth med 0.38 | mean section strength 0.37
+  parent >= 15%                n=   7 | piece/parent med 0.124 (p10 0.029, p90 0.351), >=25%:  29% | piece/sphere med 2.46% (p90 7.95%) | section depth med 3.0 cells, 54% of its cells within 3 of the old boundary | piece depth med 11 (p90 21), /parent depth med 0.32 | mean section strength 0.45
+  parent = largest plate       n=   4 | piece/parent med 0.103 (p10 0.044, p90 0.300), >=25%:  25% | piece/sphere med 2.26% (p90 8.51%) | section depth med 2.5 cells, 57% of its cells within 3 of the old boundary | piece depth med 12 (p90 23), /parent depth med 0.33 | mean section strength 0.39
+  piece >= 50% continental     n=  25 | piece/parent med 0.206 (p10 0.086, p90 0.363), >=25%:  36% | piece/sphere med 1.14% (p90 3.79%) | section depth med 2.0 cells, 67% of its cells within 3 of the old boundary | piece depth med 7 (p90 12), /parent depth med 0.48 | mean section strength 0.30
+  piece < 10% continental      n=  36 | piece/parent med 0.210 (p10 0.074, p90 0.385), >=25%:  42% | piece/sphere med 0.79% (p90 1.52%) | section depth med 1.0 cells, 78% of its cells within 3 of the old boundary | piece depth med 6 (p90 9), /parent depth med 0.48 | mean section strength 0.39
+  breakups that cut a plate >= 15% of the sphere into parts >= 25%: 2 (seed 1 t=279 18%->6%, seed 3 t=651 29%->11%)
+  composition of the new boundary (185 cells per breakup, both sides):
+    kind                 boundary  parent  rim<3 enrich mean s
+    ocean <20 Myr           32.3%   18.9%  34.2%   1.71   0.23
+    ocean 20-50             12.5%   18.9%  12.9%   0.66   0.57
+    ocean 50-100             5.1%   13.6%   9.0%   0.37   0.83
+    ocean >100               6.2%    9.7%   5.5%   0.64   1.00
+    arc/transitional         5.4%    4.4%   6.3%   1.25   0.89
+    cont. belt              32.3%   24.0%  27.5%   1.35   0.25
+    cont. full strength      3.3%    6.2%   1.0%   0.54   0.99
+    cont. other              2.8%    4.3%   3.6%   0.64   0.69
+    boundary cells 0-2 cells from the old boundary: 61.1% of all; y 44%, o 10%, m 4%, O 4%, a 5%, b 29%, f 1%, c 2%
+    boundary cells 3-5 cells from the old boundary: 22.4% of all; y 21%, o 17%, m 8%, O 7%, a 7%, b 36%, f 3%, c 2%
+    boundary cells >=6 cells from the old boundary: 16.5% of all; y 4%, o 16%, m 6%, O 13%, a 4%, b 40%, f 12%, c 5%
+  breakups by the dominant kind of their boundary: ridge flank (ocean <50) 35 (53%), belt 25 (38%), interior ocean (>50) 5 (8%), interior continent 1 (2%)
+
+## rimstrong: sections of plates >= 2% of the sphere, 200-1000 Myr (25805 analyses)
+  plates                      n | S any med   p90    >1 | S inner med   p90   p99     >1   >0.5 | rigid/sheet any med (p10-p90) | inner med (p10-p90) | inner: strength, rim share, depth
+  2-5% of sphere           8767 |      0.08  0.56  5.6% |        0.07  0.41  4.52  4.04%   7.8% | 1.000 (1.00-1.13) | 1.000 (1.00-1.12) | 0.70, 0.35, 4.4
+  5-15%                    9379 |      0.14  0.99  9.9% |        0.09  0.35  6.53  3.32%   6.4% | 1.000 (1.00-1.21) | 1.000 (1.00-1.21) | 0.74, 0.21, 7.9
+  15-30%                   6124 |      0.19  0.58  5.5% |        0.13  0.29  1.12  1.14%   3.1% | 1.000 (1.00-1.18) | 1.000 (1.00-1.16) | 0.75, 0.11, 14.4
+  >= 30%                   1535 |      0.08  0.23  1.9% |        0.06  0.18  0.61  0.00%   1.7% | 1.009 (1.00-1.57) | 1.009 (1.00-2.14) | 0.65, 0.06, 24.6
+  >= 15%                   7659 |      0.18  0.49  4.7% |        0.12  0.27  0.93  0.91%   2.8% | 1.000 (1.00-1.23) | 1.000 (1.00-1.25) | 0.73, 0.10, 16.4
+  plates >= 15%: their most overloaded section cuts off a piece of median 2.37% of the sphere (17.5% of the plate on average), section depth mean 10.4 cells, 22% of it within 3 cells, strength 0.73
+    continental share 0.0-0.2: n=4219, S inner med 0.14, S any med 0.19
+    continental share 0.2-0.5: n=562, S inner med 0.12, S any med 0.22
+    continental share 0.5-1.0: n=2878, S inner med 0.08, S any med 0.12
+
+## rimbar: stress breakups, 200-1000 Myr, seeds [0, 1, 2, 3, 4, 5, 6, 7]
+n = 128 (97 opening, 31 other; plume rifts 7; before 200 Myr: 21)
+per seed: 0:9 1:10 2:7 3:3 4:6 5:18 6:64 7:11
+  all                          n= 128 | piece/parent med 0.309 (p10 0.075, p90 0.464), >=25%:  63% | piece/sphere med 0.61% (p90 1.42%) | section depth med 1.0 cells, 67% of its cells within 3 of the old boundary | piece depth med 7 (p90 9), /parent depth med 0.73 | mean section strength 0.17
+  parent < 5% of sphere        n=  92 | piece/parent med 0.370 (p10 0.177, p90 0.471), >=25%:  80% | piece/sphere med 0.55% (p90 1.09%) | section depth med 1.0 cells, 69% of its cells within 3 of the old boundary | piece depth med 6 (p90 9), /parent depth med 0.80 | mean section strength 0.13
+  parent 5-15%                 n=  30 | piece/parent med 0.152 (p10 0.049, p90 0.414), >=25%:  23% | piece/sphere med 1.03% (p90 2.45%) | section depth med 2.0 cells, 61% of its cells within 3 of the old boundary | piece depth med 7 (p90 11), /parent depth med 0.37 | mean section strength 0.28
+  parent >= 15%                n=   6 | piece/parent med 0.070 (p10 0.047, p90 0.079), >=25%:   0% | piece/sphere med 1.40% (p90 1.65%) | section depth med 1.5 cells, 60% of its cells within 3 of the old boundary | piece depth med 8 (p90 10), /parent depth med 0.22 | mean section strength 0.31
+  parent = largest plate       n=   3 | piece/parent med 0.067 (p10 0.035, p90 0.074), >=25%:   0% | piece/sphere med 1.23% (p90 1.37%) | section depth med 4.0 cells, 51% of its cells within 3 of the old boundary | piece depth med 8 (p90 11), /parent depth med 0.22 | mean section strength 0.19
+  piece >= 50% continental     n=  96 | piece/parent med 0.325 (p10 0.074, p90 0.469), >=25%:  64% | piece/sphere med 0.55% (p90 1.16%) | section depth med 1.5 cells, 65% of its cells within 3 of the old boundary | piece depth med 7 (p90 9), /parent depth med 0.76 | mean section strength 0.10
+  piece < 10% continental      n=  31 | piece/parent med 0.275 (p10 0.081, p90 0.424), >=25%:  61% | piece/sphere med 1.03% (p90 1.97%) | section depth med 1.0 cells, 72% of its cells within 3 of the old boundary | piece depth med 6 (p90 10), /parent depth med 0.62 | mean section strength 0.40
+  breakups that cut a plate >= 15% of the sphere into parts >= 25%: 0 ()
+  composition of the new boundary (128 cells per breakup, both sides):
+    kind                 boundary  parent  rim<3 enrich mean s
+    ocean <20 Myr           21.3%   16.0%  24.4%   1.33   0.23
+    ocean 20-50              9.5%   14.3%   9.1%   0.66   0.57
+    ocean 50-100             4.1%   11.4%   5.5%   0.36   0.82
+    ocean >100               1.9%    6.0%   3.6%   0.32   1.00
+    arc/transitional         1.4%    2.5%   3.5%   0.55   0.83
+    cont. belt              61.3%   41.2%  51.4%   1.49   0.10
+    cont. full strength      0.1%    5.8%   0.7%   0.01   0.99
+    cont. other              0.5%    2.7%   1.9%   0.20   0.64
+    boundary cells 0-2 cells from the old boundary: 63.4% of all; y 27%, o 8%, m 3%, O 1%, a 2%, b 59%, f 0%, c 1%
+    boundary cells 3-5 cells from the old boundary: 26.8% of all; y 15%, o 13%, m 6%, O 3%, a 1%, b 62%, f 0%, c 1%
+    boundary cells >=6 cells from the old boundary:  9.8% of all; y 5%, o 12%, m 6%, O 3%, a 0%, b 73%, f 0%, c 1%
+  breakups by the dominant kind of their boundary: belt 97 (76%), ridge flank (ocean <50) 28 (22%), interior ocean (>50) 3 (2%)
+
+## rimbar: sections of plates >= 2% of the sphere, 200-1000 Myr (30724 analyses)
+  plates                      n | S any med   p90    >1 | S inner med   p90   p99     >1   >0.5 | rigid/sheet any med (p10-p90) | inner med (p10-p90) | inner: strength, rim share, depth
+  2-5% of sphere          12436 |      0.11  0.79  8.0% |        0.09  0.66 11.64  6.75%  12.5% | 1.000 (1.00-1.10) | 1.000 (1.00-1.11) | 0.51, 0.34, 4.4
+  5-15%                   12464 |      0.18  1.37 13.3% |        0.11  0.59 12.45  6.82%  11.1% | 1.000 (1.00-1.21) | 1.000 (1.00-1.21) | 0.62, 0.23, 7.6
+  15-30%                   4518 |      0.25  1.36 12.9% |        0.14  0.32  1.62  1.28%   4.0% | 1.000 (1.00-1.21) | 1.000 (1.00-1.19) | 0.68, 0.13, 14.1
+  >= 30%                   1306 |      0.16  0.70  6.0% |        0.10  0.31  0.64  0.31%   3.5% | 1.075 (1.00-1.64) | 1.075 (1.00-1.64) | 0.58, 0.08, 21.7
+  >= 15%                   5824 |      0.23  1.17 11.4% |        0.14  0.32  1.12  1.06%   3.9% | 1.001 (1.00-1.31) | 1.001 (1.00-1.28) | 0.66, 0.12, 15.8
+  plates >= 15%: their most overloaded section cuts off a piece of median 1.59% of the sphere (15.4% of the plate on average), section depth mean 9.0 cells, 25% of it within 3 cells, strength 0.58
+    continental share 0.0-0.2: n=2796, S inner med 0.14, S any med 0.20
+    continental share 0.2-0.5: n=299, S inner med 0.08, S any med 0.34
+    continental share 0.5-1.0: n=2729, S inner med 0.14, S any med 0.28
+
+## minpart: stress breakups, 200-1000 Myr, seeds [0, 1, 2, 3, 4, 5, 6, 7]
+n = 147 (121 opening, 26 other; plume rifts 3; before 200 Myr: 28)
+per seed: 0:6 1:30 2:11 3:26 4:8 5:16 6:31 7:19
+  all                          n= 147 | piece/parent med 0.348 (p10 0.249, p90 0.461), >=25%:  89% | piece/sphere med 0.72% (p90 1.86%) | section depth med 1.0 cells, 68% of its cells within 3 of the old boundary | piece depth med 7 (p90 10), /parent depth med 0.78 | mean section strength 0.22
+  parent < 5% of sphere        n= 128 | piece/parent med 0.349 (p10 0.252, p90 0.463), >=25%:  91% | piece/sphere med 0.66% (p90 1.22%) | section depth med 1.0 cells, 70% of its cells within 3 of the old boundary | piece depth med 6 (p90 9), /parent depth med 0.81 | mean section strength 0.18
+  parent 5-15%                 n=  16 | piece/parent med 0.346 (p10 0.240, p90 0.440), >=25%:  75% | piece/sphere med 2.26% (p90 3.64%) | section depth med 2.0 cells, 53% of its cells within 3 of the old boundary | piece depth med 10 (p90 14), /parent depth med 0.72 | mean section strength 0.43
+  parent >= 15%                n=   3 | piece/parent med 0.255 (p10 0.240, p90 0.276), >=25%:  67% | piece/sphere med 5.01% (p90 5.11%) | section depth med 3.0 cells, 41% of its cells within 3 of the old boundary | piece depth med 14 (p90 16), /parent depth med 0.45 | mean section strength 0.64
+  parent = largest plate       n=0
+  piece >= 50% continental     n=  93 | piece/parent med 0.348 (p10 0.248, p90 0.468), >=25%:  86% | piece/sphere med 0.58% (p90 1.30%) | section depth med 2.0 cells, 63% of its cells within 3 of the old boundary | piece depth med 7 (p90 10), /parent depth med 0.82 | mean section strength 0.14
+  piece < 10% continental      n=  48 | piece/parent med 0.349 (p10 0.266, p90 0.445), >=25%:  94% | piece/sphere med 1.00% (p90 2.63%) | section depth med 1.0 cells, 78% of its cells within 3 of the old boundary | piece depth med 6 (p90 11), /parent depth med 0.71 | mean section strength 0.34
+  breakups that cut a plate >= 15% of the sphere into parts >= 25%: 2 (seed 3 t=937 18%->5%, seed 4 t=491 19%->5%)
+  composition of the new boundary (144 cells per breakup, both sides):
+    kind                 boundary  parent  rim<3 enrich mean s
+    ocean <20 Myr           28.8%   20.0%  26.0%   1.44   0.23
+    ocean 20-50              9.3%   15.7%  11.0%   0.59   0.55
+    ocean 50-100             4.1%    9.7%   5.3%   0.42   0.82
+    ocean >100               3.6%    4.3%   3.5%   0.84   1.00
+    arc/transitional         2.5%    3.0%   3.8%   0.82   0.91
+    cont. belt              48.4%   43.5%  48.4%   1.11   0.12
+    cont. full strength      2.0%    2.1%   0.5%   0.95   0.99
+    cont. other              1.3%    1.6%   1.5%   0.79   0.71
+    boundary cells 0-2 cells from the old boundary: 62.6% of all; y 36%, o 7%, m 3%, O 2%, a 3%, b 47%, f 1%, c 1%
+    boundary cells 3-5 cells from the old boundary: 24.3% of all; y 20%, o 11%, m 5%, O 4%, a 2%, b 54%, f 3%, c 1%
+    boundary cells >=6 cells from the old boundary: 13.1% of all; y 10%, o 15%, m 7%, O 9%, a 2%, b 47%, f 7%, c 3%
+  breakups by the dominant kind of their boundary: belt 94 (64%), ridge flank (ocean <50) 50 (34%), interior continent 2 (1%), interior ocean (>50) 1 (1%)
+
+## minpart: sections of plates >= 2% of the sphere, 200-1000 Myr (28639 analyses)
+  plates                      n | S any med   p90    >1 | S inner med   p90   p99     >1   >0.5 | rigid/sheet any med (p10-p90) | inner med (p10-p90) | inner: strength, rim share, depth
+  2-5% of sphere          10053 |      0.10  1.34 12.3% |        0.10  1.34 45.20 12.31%  19.1% | 1.000 (1.00-1.09) | 1.000 (1.00-1.09) | 0.51, 0.39, 4.2
+  5-15%                   12119 |      0.10  0.56  6.3% |        0.10  0.55 16.57  6.30%  10.5% | 1.000 (1.00-1.20) | 1.000 (1.00-1.20) | 0.62, 0.23, 7.5
+  15-30%                   4948 |      0.18  0.44  2.3% |        0.17  0.43  2.00  2.32%   7.4% | 1.000 (1.00-1.16) | 1.000 (1.00-1.16) | 0.69, 0.13, 13.8
+  >= 30%                   1519 |      0.09  0.27  0.0% |        0.08  0.25  0.39  0.00%   0.3% | 1.070 (1.00-2.04) | 1.061 (1.00-2.03) | 0.61, 0.08, 23.9
+  >= 15%                   6467 |      0.15  0.38  1.8% |        0.14  0.38  1.65  1.78%   5.7% | 1.002 (1.00-1.32) | 1.002 (1.00-1.31) | 0.67, 0.12, 16.2
+  plates >= 15%: their most overloaded section cuts off a piece of median 7.57% of the sphere (33.9% of the plate on average), section depth mean 16.3 cells, 12% of it within 3 cells, strength 0.67
+    continental share 0.0-0.2: n=3182, S inner med 0.17, S any med 0.20
+    continental share 0.2-0.5: n=562, S inner med 0.14, S any med 0.15
+    continental share 0.5-1.0: n=2723, S inner med 0.11, S any med 0.12
+
+## rigid: stress breakups, 200-1000 Myr, seeds [0, 1, 2, 3, 4, 5, 6, 7]
+n = 159 (125 opening, 34 other; plume rifts 2; before 200 Myr: 55)
+per seed: 0:17 1:16 2:32 3:14 4:23 5:13 6:27 7:17
+  all                          n= 159 | piece/parent med 0.248 (p10 0.075, p90 0.411), >=25%:  49% | piece/sphere med 0.84% (p90 2.09%) | section depth med 1.0 cells, 72% of its cells within 3 of the old boundary | piece depth med 6 (p90 12), /parent depth med 0.56 | mean section strength 0.39
+  parent < 5% of sphere        n=  86 | piece/parent med 0.295 (p10 0.165, p90 0.427), >=25%:  69% | piece/sphere med 0.76% (p90 1.24%) | section depth med 1.0 cells, 77% of its cells within 3 of the old boundary | piece depth med 6 (p90 8), /parent depth med 0.67 | mean section strength 0.34
+  parent 5-15%                 n=  58 | piece/parent med 0.158 (p10 0.070, p90 0.389), >=25%:  26% | piece/sphere med 1.17% (p90 2.59%) | section depth med 1.0 cells, 69% of its cells within 3 of the old boundary | piece depth med 8 (p90 12), /parent depth med 0.43 | mean section strength 0.43
+  parent >= 15%                n=  15 | piece/parent med 0.052 (p10 0.018, p90 0.296), >=25%:  27% | piece/sphere med 1.39% (p90 6.41%) | section depth med 2.0 cells, 56% of its cells within 3 of the old boundary | piece depth med 9 (p90 19), /parent depth med 0.23 | mean section strength 0.49
+  parent = largest plate       n=   8 | piece/parent med 0.045 (p10 0.015, p90 0.281), >=25%:  25% | piece/sphere med 1.25% (p90 5.39%) | section depth med 2.0 cells, 55% of its cells within 3 of the old boundary | piece depth med 8 (p90 18), /parent depth med 0.21 | mean section strength 0.43
+  piece >= 50% continental     n=  22 | piece/parent med 0.175 (p10 0.043, p90 0.303), >=25%:  32% | piece/sphere med 0.93% (p90 4.37%) | section depth med 2.0 cells, 60% of its cells within 3 of the old boundary | piece depth med 7 (p90 17), /parent depth med 0.56 | mean section strength 0.40
+  piece < 10% continental      n= 130 | piece/parent med 0.256 (p10 0.089, p90 0.422), >=25%:  52% | piece/sphere med 0.84% (p90 2.08%) | section depth med 1.0 cells, 74% of its cells within 3 of the old boundary | piece depth med 6 (p90 11), /parent depth med 0.57 | mean section strength 0.39
+  breakups that cut a plate >= 15% of the sphere into parts >= 25%: 4 (seed 0 t=485 27%->8%, seed 1 t=679 20%->8%, seed 2 t=347 16%->4%, seed 7 t=209 15%->5%)
+  composition of the new boundary (177 cells per breakup, both sides):
+    kind                 boundary  parent  rim<3 enrich mean s
+    ocean <20 Myr           51.1%   24.7%  43.8%   2.07   0.23
+    ocean 20-50             20.8%   22.0%  17.8%   0.95   0.56
+    ocean 50-100             7.5%   14.1%  11.5%   0.53   0.82
+    ocean >100               4.7%    9.0%   6.0%   0.53   1.00
+    arc/transitional         2.4%    3.5%   4.4%   0.67   0.88
+    cont. belt               9.4%   11.7%  11.7%   0.81   0.36
+    cont. full strength      2.0%    8.8%   0.9%   0.23   1.00
+    cont. other              2.1%    6.2%   3.8%   0.33   0.66
+    boundary cells 0-2 cells from the old boundary: 63.0% of all; y 63%, o 15%, m 6%, O 4%, a 3%, b 8%, f 0%, c 2%
+    boundary cells 3-5 cells from the old boundary: 24.0% of all; y 40%, o 29%, m 9%, O 6%, a 1%, b 11%, f 1%, c 2%
+    boundary cells >=6 cells from the old boundary: 12.9% of all; y 16%, o 36%, m 11%, O 7%, a 1%, b 14%, f 11%, c 5%
+  breakups by the dominant kind of their boundary: ridge flank (ocean <50) 128 (81%), belt 20 (13%), interior ocean (>50) 8 (5%), interior continent 3 (2%)
+
+## rigid: sections of plates >= 2% of the sphere, 200-1000 Myr (27243 analyses)
+  plates                      n | S any med   p90    >1 | S inner med   p90   p99     >1   >0.5 | rigid/sheet any med (p10-p90) | inner med (p10-p90) | inner: strength, rim share, depth
+  2-5% of sphere          10882 |      0.11  0.66  6.9% |        0.08  0.42  6.23  4.57%   8.1% | 1.000 (1.00-1.00) | 1.000 (1.00-1.00) | 0.56, 0.38, 4.2
+  5-15%                   10252 |      0.15  0.80  7.9% |        0.09  0.30  2.48  2.57%   4.9% | 1.000 (1.00-1.00) | 1.000 (1.00-1.00) | 0.66, 0.23, 7.6
+  15-30%                   4365 |      0.18  0.52  3.9% |        0.11  0.29  1.03  1.08%   3.1% | 1.000 (1.00-1.00) | 1.000 (1.00-1.00) | 0.74, 0.13, 13.2
+  >= 30%                   1744 |      0.31  1.47 16.0% |        0.14  0.37  3.16  4.53%   5.8% | 1.000 (1.00-1.00) | 1.000 (1.00-1.00) | 0.71, 0.11, 18.3
+  >= 15%                   6109 |      0.20  0.71  7.4% |        0.12  0.31  1.55  2.06%   3.8% | 1.000 (1.00-1.00) | 1.000 (1.00-1.00) | 0.73, 0.12, 14.7
+  plates >= 15%: their most overloaded section cuts off a piece of median 2.61% of the sphere (17.0% of the plate on average), section depth mean 8.6 cells, 26% of it within 3 cells, strength 0.65
+    continental share 0.0-0.2: n=2168, S inner med 0.14, S any med 0.19
+    continental share 0.2-0.5: n=215, S inner med 0.09, S any med 0.25
+    continental share 0.5-1.0: n=3726, S inner med 0.11, S any med 0.21
+
+## Plates and continents per seed, time means over 200-1000 Myr (10 Myr samples); tests against base
+
+largest plate, time mean (% of sphere)
+  base             mean   30.2  sd   4.7  [ 29.0  32.2  34.2  27.0  26.9  37.5  22.7  32.6]
+  rimstrong        mean   30.8  sd   6.2  [ 29.0  32.0  34.3  26.9  20.3  40.6  27.8  35.2]  diff   +0.5 | MWU p=0.878 | paired diff +0.5 ± 1.2 s.e., Wilcoxon p=0.742
+  rimbar           mean   28.8  sd   3.9  [ 31.7  30.8  23.8  26.3  33.6  33.3  24.6  26.6]  diff   -1.4 | MWU p=0.442 | paired diff -1.4 ± 1.9 s.e., Wilcoxon p=0.641
+  minpart          mean   28.0  sd   6.4  [ 35.5  21.6  28.7  16.1  31.7  30.6  27.0  32.7]  diff   -2.3 | MWU p=0.574 | paired diff -2.3 ± 2.5 s.e., Wilcoxon p=0.383
+  rigid            mean   33.7  sd   6.5  [ 30.2  31.6  25.1  35.5  37.0  26.6  44.4  39.2]  diff   +3.5 | MWU p=0.442 | paired diff +3.5 ± 3.8 s.e., Wilcoxon p=0.547
+
+largest plate, maximum
+  base             mean   43.7  sd   5.7  [ 42.9  40.0  45.1  47.4  46.0  44.4  32.2  51.6]
+  rimstrong        mean   42.7  sd   4.8  [ 41.4  42.8  47.7  46.8  36.0  47.8  36.0  43.5]  diff   -1.0 | MWU p=0.798 | paired diff -1.0 ± 1.9 s.e., Wilcoxon p=1.000
+  rimbar           mean   42.6  sd   5.3  [ 48.3  44.5  38.9  40.4  48.9  45.6  33.2  40.7]  diff   -1.2 | MWU p=0.798 | paired diff -1.2 ± 2.1 s.e., Wilcoxon p=0.742
+  minpart          mean   38.9  sd   9.1  [ 46.4  35.0  37.3  21.1  47.3  49.2  36.9  37.9]  diff   -4.8 | MWU p=0.382 | paired diff -4.8 ± 3.9 s.e., Wilcoxon p=0.312
+  rigid            mean   48.2  sd   7.9  [ 42.4  49.0  45.2  57.4  52.9  34.7  58.2  45.8]  diff   +4.5 | MWU p=0.234 | paired diff +4.5 ± 3.9 s.e., Wilcoxon p=0.383
+
+time with largest plate >= 30% (%)
+  base             mean   48.6  sd  23.0  [ 42.5  62.5  56.2  43.8  36.2  86.2   6.2  55.0]
+  rimstrong        mean   45.6  sd  23.8  [ 42.5  41.2  63.7  26.2   7.5  77.5  35.0  71.2]  diff   -3.0 | MWU p=0.798 | paired diff -3.0 ± 7.0 s.e., Wilcoxon p=0.609
+  rimbar           mean   37.0  sd  19.6  [ 50.0  46.2   7.5  25.0  58.8  61.3  26.2  21.2]  diff  -11.6 | MWU p=0.442 | paired diff -11.6 ± 9.1 s.e., Wilcoxon p=0.312
+  minpart          mean   43.3  sd  28.2  [ 76.2   2.5  61.3   0.0  58.8  46.2  38.8  62.5]  diff   -5.3 | MWU p=1.000 | paired diff -5.3 ± 13.1 s.e., Wilcoxon p=0.742
+  rigid            mean   53.6  sd  30.0  [ 40.0  42.5  22.5  40.0  73.8  21.2 100.0  88.8]  diff   +5.0 | MWU p=1.000 | paired diff +5.0 ± 17.4 s.e., Wilcoxon p=1.000
+
+second-largest plate, mean
+  base             mean   19.9  sd   4.1  [ 17.7  23.9  19.6  21.8  14.3  26.8  18.8  16.5]
+  rimstrong        mean   20.1  sd   3.8  [ 18.8  23.1  17.2  18.5  13.9  25.8  22.1  21.8]  diff   +0.2 | MWU p=0.959 | paired diff +0.2 ± 1.0 s.e., Wilcoxon p=1.000
+  rimbar           mean   17.7  sd   3.8  [ 24.0  16.1  12.4  19.1  18.9  21.2  14.7  15.2]  diff   -2.2 | MWU p=0.382 | paired diff -2.2 ± 1.8 s.e., Wilcoxon p=0.312
+  minpart          mean   19.3  sd   3.7  [ 22.5  18.3  21.7  14.3  16.9  15.4  21.0  24.6]  diff   -0.6 | MWU p=0.878 | paired diff -0.6 ± 2.4 s.e., Wilcoxon p=0.945
+  rigid            mean   17.2  sd   4.5  [ 21.1  17.1  14.3  21.2  13.4  21.8   9.4  19.2]  diff   -2.7 | MWU p=0.328 | paired diff -2.7 ± 1.6 s.e., Wilcoxon p=0.148
+
+plates
+  base             mean   18.4  sd   5.5  [ 17.3   9.2  19.8  19.7  21.1  13.0  27.3  19.9]
+  rimstrong        mean   15.8  sd   4.5  [ 14.4  10.4  16.0  22.0  23.1  12.9  14.8  13.0]  diff   -2.6 | MWU p=0.382 | paired diff -2.6 ± 1.8 s.e., Wilcoxon p=0.250
+  rimbar           mean   19.7  sd   3.6  [ 17.1  14.6  24.1  18.4  17.9  18.5  24.3  22.5]  diff   +1.3 | MWU p=0.878 | paired diff +1.3 ± 1.3 s.e., Wilcoxon p=0.461
+  minpart          mean   18.1  sd   4.6  [ 12.7  21.6  18.7  26.5  17.0  19.4  16.4  12.5]  diff   -0.3 | MWU p=0.574 | paired diff -0.3 ± 2.8 s.e., Wilcoxon p=0.945
+  rigid            mean   22.8  sd   4.1  [ 16.5  26.3  27.3  21.9  26.6  21.1  24.5  17.9]  diff   +4.4 | MWU p=0.130 | paired diff +4.4 ± 2.4 s.e., Wilcoxon p=0.148
+
+largest continental mass (% of cont. crust), mean
+  base             mean   96.0  sd   2.7  [ 96.8  99.7  93.7  96.3  93.1  99.1  97.0  92.6]
+  rimstrong        mean   96.4  sd   4.6  [ 99.3  99.5  96.1  85.7  94.8  98.9  98.6  98.6]  diff   +0.4 | MWU p=0.574 | paired diff +0.4 ± 1.7 s.e., Wilcoxon p=0.383
+  rimbar           mean   96.8  sd   2.2  [ 95.2  99.6  92.3  96.8  97.8  98.3  97.6  96.4]  diff   +0.7 | MWU p=0.645 | paired diff +0.7 ± 0.8 s.e., Wilcoxon p=0.844
+  minpart          mean   95.5  sd   4.0  [ 98.5  93.2  94.9  86.8  95.6  98.0  98.2  98.6]  diff   -0.6 | MWU p=1.000 | paired diff -0.6 ± 1.8 s.e., Wilcoxon p=0.844
+  rigid            mean   95.4  sd   3.6  [ 99.4  96.5  94.5  96.4  92.5  88.5  95.9  99.4]  diff   -0.7 | MWU p=0.721 | paired diff -0.7 ± 1.8 s.e., Wilcoxon p=0.844
+
+largest continental mass, minimum
+  base             mean   74.0  sd  20.4  [ 82.6  99.1  51.5  52.0  57.7  97.9  89.4  61.5]
+  rimstrong        mean   76.3  sd  24.3  [ 98.7  97.6  68.8  36.0  44.3  84.1  92.3  88.9]  diff   +2.4 | MWU p=0.959 | paired diff +2.4 ± 5.8 s.e., Wilcoxon p=0.547
+  rimbar           mean   83.8  sd  12.2  [ 93.9  99.1  65.2  65.8  85.0  85.4  88.6  87.6]  diff   +9.9 | MWU p=0.328 | paired diff +9.9 ± 4.8 s.e., Wilcoxon p=0.109
+  minpart          mean   74.4  sd  13.3  [ 78.6  76.4  51.4  60.9  68.0  85.1  88.1  87.0]  diff   +0.5 | MWU p=0.878 | paired diff +0.5 ± 5.2 s.e., Wilcoxon p=0.945
+  rigid            mean   73.5  sd  19.4  [ 98.7  54.4  51.0  71.4  82.4  53.0  79.7  97.8]  diff   -0.4 | MWU p=0.798 | paired diff -0.4 ± 10.9 s.e., Wilcoxon p=1.000
+
+time with largest mass < 75% (%)
+  base             mean    5.3  sd   6.8  [  0.0   0.0  15.0   5.0   6.2   0.0   0.0  16.2]
+  rimstrong        mean    4.8  sd   9.9  [  0.0   0.0   5.0  28.7   5.0   0.0   0.0   0.0]  diff   -0.5 | MWU p=0.645 | paired diff -0.5 ± 4.1 s.e., Wilcoxon p=0.875
+  rimbar           mean    2.2  sd   5.3  [  0.0   0.0  15.0   2.5   0.0   0.0   0.0   0.0]  diff   -3.1 | MWU p=0.382 | paired diff -3.1 ± 2.0 s.e., Wilcoxon p=0.250
+  minpart          mean    6.6  sd  12.2  [  0.0   0.0  10.0  35.0   7.5   0.0   0.0   0.0]  diff   +1.2 | MWU p=0.878 | paired diff +1.2 ± 4.6 s.e., Wilcoxon p=1.000
+  rigid            mean    6.1  sd   8.7  [  0.0   2.5  12.5  10.0   0.0  23.8   0.0   0.0]  diff   +0.8 | MWU p=1.000 | paired diff +0.8 ± 4.0 s.e., Wilcoxon p=1.000
+
+most continent on one plate (% of cont.), mean
+  base             mean   62.8  sd  18.0  [ 60.6  82.4  72.8  47.9  53.8  87.0  33.2  65.0]
+  rimstrong        mean   64.4  sd  19.6  [ 58.1  75.8  73.7  47.9  29.3  88.2  59.4  82.7]  diff   +1.6 | MWU p=0.798 | paired diff +1.6 ± 5.4 s.e., Wilcoxon p=0.844
+  rimbar           mean   58.9  sd  14.7  [ 64.9  74.8  40.5  54.4  70.2  75.7  38.5  52.6]  diff   -3.9 | MWU p=0.721 | paired diff -3.9 ± 5.4 s.e., Wilcoxon p=0.547
+  minpart          mean   60.3  sd  18.4  [ 81.2  33.0  64.0  34.1  69.1  55.6  66.1  79.4]  diff   -2.5 | MWU p=0.878 | paired diff -2.5 ± 10.0 s.e., Wilcoxon p=0.945
+  rigid            mean   64.6  sd  14.5  [ 65.0  60.2  43.0  66.8  69.0  47.3  80.9  84.5]  diff   +1.8 | MWU p=1.000 | paired diff +1.8 ± 10.5 s.e., Wilcoxon p=1.000
