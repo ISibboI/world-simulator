@@ -56,7 +56,7 @@ fn add_crystalline(receiver: &mut Crust, thickness: f64, crust: &Crust) {
     let mut floor = FloorMix::default();
     floor.add(receiver, receiver.thickness);
     floor.add(crust, thickness);
-    receiver.floor_birth = floor.birth();
+    floor.apply(receiver);
     let mass = receiver.thickness * receiver.density + thickness * crust.density;
     let orogenic = (receiver.thickness * receiver.density * receiver.orogenic
         + thickness * crust.density * crust.orogenic)
@@ -518,6 +518,7 @@ mod tests {
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,

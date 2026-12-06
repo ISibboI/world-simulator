@@ -443,6 +443,14 @@ pub struct TectonicDrivers {
     pub new_sea_floor_area: f64,
     /// Subducted oceanic and transitional crust.
     pub subducted_crust: f64,
+    /// Corrections (kg) of the new and the subducted crust for the degassing per melt (#208
+    /// phase 3): the ridge degasses `ridge_carbon` per kg of `new_sea_floor + ridge_melt_extra`
+    /// (the hotter mantle's melt carries less CO₂ per kg: its melting column grows less than
+    /// its melt), the arcs' mantle wedge `wedge_carbon` per kg of `subducted_crust +
+    /// wedge_extra` (per subducted area, at the areal mass of reference crust). 0 at the
+    /// reference mantle temperature.
+    pub ridge_melt_extra: f64,
+    pub wedge_extra: f64,
     /// Subducted sediment.
     pub subducted_sediment: f64,
     /// Sediment metamorphosed by burial and stacked onto the upper plate in collisions.
@@ -697,6 +705,10 @@ struct WeatheringCell {
 #[derive(Clone, Copy, Debug, Default)]
 struct Rates {
     ridge: f64,
+    /// New crust (kg/yr) at the CO₂ per kg of the reference mantle's melt, and subducted crust
+    /// at the areal mass of reference crust (see [`TectonicDrivers::ridge_melt_extra`]).
+    ridge_melt: f64,
+    wedge: f64,
     /// New sea floor (m²/yr).
     ridge_area: f64,
     subducted: f64,
@@ -710,6 +722,8 @@ impl Rates {
         let mix = |a: f64, b: f64| a + weight * (b - a);
         Rates {
             ridge: mix(self.ridge, other.ridge),
+            ridge_melt: mix(self.ridge_melt, other.ridge_melt),
+            wedge: mix(self.wedge, other.wedge),
             ridge_area: mix(self.ridge_area, other.ridge_area),
             subducted: mix(self.subducted, other.subducted),
             sediment: mix(self.sediment, other.sediment),
@@ -883,6 +897,14 @@ impl CarbonCycle {
         let lip_crust = rate(drivers.lip_crust, previous.lip_crust);
         let raw = Rates {
             ridge: rate(drivers.new_sea_floor, previous.new_sea_floor),
+            ridge_melt: rate(
+                drivers.new_sea_floor + drivers.ridge_melt_extra,
+                previous.new_sea_floor + previous.ridge_melt_extra,
+            ),
+            wedge: rate(
+                drivers.subducted_crust + drivers.wedge_extra,
+                previous.subducted_crust + previous.wedge_extra,
+            ),
             ridge_area: rate(drivers.new_sea_floor_area, previous.new_sea_floor_area),
             subducted: rate(drivers.subducted_crust, previous.subducted_crust),
             sediment: rate(drivers.subducted_sediment, previous.subducted_sediment),
@@ -954,15 +976,15 @@ impl CarbonCycle {
             let plumes = params.plume_carbon * drivers.plume_flux + params.lip_carbon * lip_crust;
             if carbonate {
                 Sources {
-                    ridges: params.ridge_carbon * rates.ridge,
-                    arcs: params.wedge_carbon * rates.subducted + carbonate_arcs,
+                    ridges: params.ridge_carbon * rates.ridge_melt,
+                    arcs: params.wedge_carbon * rates.wedge + carbonate_arcs,
                     plumes,
                     metamorphic: carbonate_metamorphic,
                 }
             } else {
                 Sources {
-                    ridges: params.ridge_carbon * rates.ridge,
-                    arcs: params.wedge_carbon * rates.subducted
+                    ridges: params.ridge_carbon * rates.ridge_melt,
+                    arcs: params.wedge_carbon * rates.wedge
                         + params.slab_sediment_carbon * rates.sediment,
                     plumes,
                     metamorphic: params.metamorphic_carbon * rates.metamorphic,
@@ -1059,7 +1081,7 @@ impl CarbonCycle {
             let budget = &mut self.budget;
             let years = input.years;
             budget.mantle_degassing +=
-                years * (sources.ridges + params.wedge_carbon * rates.subducted + sources.plumes);
+                years * (sources.ridges + params.wedge_carbon * rates.wedge + sources.plumes);
             if !carbonate {
                 // The fixed sediment terms count as degassed from the mantle (no carbonate is
                 // tracked).
@@ -1069,7 +1091,7 @@ impl CarbonCycle {
             }
             budget.land_burial += years * land_burial;
             budget.seafloor_burial += years * seafloor_burial;
-            budget.wedge_arcs += years * params.wedge_carbon * rates.subducted;
+            budget.wedge_arcs += years * params.wedge_carbon * rates.wedge;
             if !altered {
                 // #196's booked reservoir; with the samples (#234) the crust holds the carbon.
                 let subducted = years * rates.subducted * slab_carbon;
@@ -1108,15 +1130,13 @@ impl CarbonCycle {
             deep_water_temperature: input.deep_water_temperature,
             weathering_intensity: intensity,
             new_sea_floor: rates.ridge_area,
-            arc_plume_mantle_degassing: params.wedge_carbon * rates.subducted
+            arc_plume_mantle_degassing: params.wedge_carbon * rates.wedge
                 + params.plume_carbon * drivers.plume_flux
                 + params.lip_carbon * lip_crust,
             land_burial,
             seafloor_burial,
-            arc_wedge: params.wedge_carbon * rates.subducted,
-            arc_carbonate: sources.arcs
-                - params.wedge_carbon * rates.subducted
-                - altered_crust_return,
+            arc_wedge: params.wedge_carbon * rates.wedge,
+            arc_carbonate: sources.arcs - params.wedge_carbon * rates.wedge - altered_crust_return,
             arc_altered: altered_crust_return,
             seafloor_uptake: law_seafloor_uptake,
             alteration_depth: params.alteration_depth(self.ratio * REFERENCE_PRESSURE),
@@ -1391,6 +1411,8 @@ mod tests {
             new_sea_floor: step * 65e18 * rate,
             new_sea_floor_area: step * 65e18 * rate / NEW_CRUST_AREAL_MASS,
             subducted_crust: step * 65e18 * rate,
+            ridge_melt_extra: 0.0,
+            wedge_extra: 0.0,
             subducted_sediment: step * 2e18,
             metamorphic_sediment: step * 1e18,
             lip_crust: 0.0,

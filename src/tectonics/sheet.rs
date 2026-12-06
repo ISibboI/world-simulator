@@ -481,6 +481,7 @@ impl Mixture {
             },
             birth,
             floor_birth: self.floor.birth(),
+            excess_melt: self.floor.excess(),
             sediment: self.sediment,
             felsic: (self.felsic / mass).clamp(0.0, 1.0),
             metasediment: (self.metasediment / mass).clamp(0.0, 1.0),
@@ -1999,6 +2000,7 @@ mod tests {
             felsic: 1.0,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             ..new_oceanic_crust(0.0)
         };
         let mut mixture = Mixture::new();
@@ -2039,6 +2041,7 @@ mod tests {
             felsic: 1.0,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             ..new_oceanic_crust(0.0)
         };
         let mut mixture = Mixture::new();
