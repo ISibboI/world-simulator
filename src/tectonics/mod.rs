@@ -53,6 +53,7 @@ mod matching;
 mod polarity;
 mod sheet;
 mod statistics;
+mod thermal;
 mod topology;
 mod volcanism;
 mod weak_zones;
@@ -74,6 +75,7 @@ pub use mantle::{MantleParams, Plume};
 pub use matching::{MatchingParams, MatchingStatistics};
 pub use sheet::{SheetParams, SheetStatistics};
 pub use statistics::*;
+pub use thermal::{ThermalParams, radiogenic_factor};
 pub use volcanism::{PLUME_CRUST_DENSITY, VolcanismParams, VolcanismRecord};
 pub use weak_zones::{
     MIN_STRENGTH, combine_strength, fabric_strength, orogenic_strength, thermal_strength,
@@ -323,6 +325,8 @@ pub struct TectonicParams {
     pub volcanism: VolcanismParams,
     /// Eclogitisation and foundering of thick mafic crust (see [`eclogite`], #228).
     pub eclogite: EclogiteParams,
+    /// Radiogenic heat and the mantle temperature (see [`thermal`], #208 phase 3).
+    pub thermal: ThermalParams,
     /// How plates are matched to cells.
     pub matching: MatchingParams,
     /// Rifting, subduction initiation and suturing.
@@ -410,6 +414,7 @@ impl Default for TectonicParams {
             mantle: MantleParams::default(),
             volcanism: VolcanismParams::default(),
             eclogite: EclogiteParams::default(),
+            thermal: ThermalParams::default(),
             matching: MatchingParams::default(),
             events: PlateEventParams::default(),
             polarity_memory: 20.0,
@@ -438,6 +443,9 @@ impl TectonicParams {
         }
         if let Some(name) = name.strip_prefix("eclogite.") {
             return self.eclogite.set(name, value);
+        }
+        if let Some(name) = name.strip_prefix("thermal.") {
+            return self.thermal.set(name, value);
         }
         let field = match name {
             "matching.distinct" => {
@@ -860,6 +868,8 @@ pub struct Simulation {
     section_records: Vec<SectionRecord>,
     /// When the sections were last analysed (NaN: never).
     last_section_analysis: f64,
+    /// The mantle's temperature and heat flows (see [`thermal`], #208 phase 3).
+    thermal: thermal::MantleThermal,
 }
 
 /// A tectonic step in progress (see [`Simulation::begin_step`]).
@@ -886,6 +896,9 @@ impl Simulation {
         assert!(plate_count >= 1, "there must be at least one plate");
         assert!(plate_count <= mesh.len(), "more plates than cells");
         let cell_count = mesh.len();
+        // The sea floor of the start formed over the start's mantle (#208 phase 3).
+        let start_excess =
+            params.thermal.start_temperature - eclogite::REFERENCE_MANTLE_TEMPERATURE;
 
         // Place the continents.
         let continental_cells =
@@ -949,6 +962,7 @@ impl Simulation {
                     density: CONTINENTAL_DENSITY,
                     birth: -1000.0,
                     floor_birth: NO_SEA_FLOOR,
+                    excess_melt: 0.0,
                     sediment: 0.0,
                     felsic: 1.0,
                     metasediment: 0.0,
@@ -959,7 +973,7 @@ impl Simulation {
                     cohort: Cohort::NONE,
                 }
             } else {
-                new_oceanic_crust(-ocean_age[cell])
+                new_normal_ridge_crust(-ocean_age[cell], start_excess)
             };
             plates[plate_of_cell[cell] as usize].crust[cell] = Some(crust);
         }
@@ -1004,7 +1018,8 @@ impl Simulation {
         let ocean_age = triangular_ages(&ridge_distance, &is_continental);
         for (cell, &age) in ocean_age.iter().enumerate() {
             if !is_continental[cell] {
-                plates[plate_of_cell[cell] as usize].crust[cell] = Some(new_oceanic_crust(-age));
+                plates[plate_of_cell[cell] as usize].crust[cell] =
+                    Some(new_normal_ridge_crust(-age, start_excess));
             }
         }
 
@@ -1020,6 +1035,7 @@ impl Simulation {
             .collect();
 
         let mantle = mantle::MantleFlow::new(params.mantle.clone());
+        let thermal = thermal::MantleThermal::new(&params.thermal);
         let dynamic_topography = vec![0.0; mesh.len()];
         let mut simulation = Self {
             dynamic_topography,
@@ -1063,6 +1079,7 @@ impl Simulation {
             breakup_statistics: BreakupStatistics::default(),
             section_records: Vec::new(),
             last_section_analysis: f64::NAN,
+            thermal,
         };
         simulation.sheet_geometry = sheet::SheetGeometry::new(&simulation.mesh);
         simulation.ledger = MassLedger::new(simulation.total_mass());
@@ -1075,6 +1092,7 @@ impl Simulation {
         for (pair, overriding) in initial_subduction {
             simulation.seed_subduction(pair, overriding, max_slab_length);
         }
+        simulation.start_thermal();
         simulation
     }
 
@@ -1326,6 +1344,8 @@ impl Simulation {
         self.volcanism_step(dt);
         // Thick mafic lower crust turns to eclogite and founders (#228).
         self.founder_eclogite(dt);
+        // The mantle's heat loss of the step, and its temperature (#208 phase 3).
+        self.evolve_mantle(dt);
 
         let sea_level = self.solve_sea_level();
         self.sea_level_budget.tectonics += sea_level - self.sea_level;
@@ -1420,6 +1440,8 @@ impl Simulation {
             new_sea_floor_area: self.gap_statistics.new_sea_floor_area * cell_area,
             subducted_crust: -(ledger.subducted_oceanic + ledger.subducted_transitional)
                 * cell_area,
+            ridge_melt_extra: self.thermal.ridge_carbon_extra * cell_area,
+            wedge_extra: -self.trench_sediment.excess_melt_subducted * cell_area,
             subducted_sediment: -ledger.subducted_sediment * cell_area,
             metamorphic_sediment: (self.metamorphosed.0 + self.metamorphosed.1) * 1e12
                 + self.trench_sediment.stacked * cell_area,
@@ -2953,6 +2975,7 @@ mod tests {
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -2983,6 +3006,7 @@ mod tests {
                         density,
                         birth: -age,
                         floor_birth: -age,
+                        excess_melt: 0.0,
                         sediment: 0.0,
                         felsic: 1.0,
                         metasediment: 0.0,
@@ -3017,6 +3041,7 @@ mod tests {
                     density: ARC_DENSITY,
                     birth: -age,
                     floor_birth: -age,
+                    excess_melt: 0.0,
                     sediment: 0.0,
                     felsic: 1.0,
                     metasediment: 0.0,
@@ -3039,6 +3064,7 @@ mod tests {
             density: CONTINENTAL_DENSITY,
             birth: -age,
             floor_birth: -age,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -3065,6 +3091,7 @@ mod tests {
                 density: CONTINENTAL_DENSITY,
                 birth: -1000.0,
                 floor_birth: NO_SEA_FLOOR,
+                excess_melt: 0.0,
                 sediment: 0.0,
                 felsic: 1.0,
                 metasediment: 0.0,
@@ -3100,6 +3127,7 @@ mod tests {
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,

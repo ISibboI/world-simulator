@@ -12,11 +12,11 @@ given one.
 Every run starts with a **barren planet right after its oceans rained out** (epoch 0, 4.0 Ga;
 #190, #239, #245): a sun at 74% of today's brightness, which brightens with the simulated time
 (~1% per 100 Myr), and a planet without life (bare land, no transpiration, braided rivers, no
-biogenic pelagic sediment). The ocean holds 1.5 times today's water (a hotter mantle held less;
+biogenic pelagic sediment). The ocean holds 1.25 times today's water (a hotter mantle held less;
 the continents, ~40% of the surface, start largely under water), there is no sediment yet, the
 sea floor is unaltered, and the exogenic carbon is one prescribed inventory, 2.02 × 10²¹ mol:
-10 bar of CO₂ in equilibrium with the ocean by the real laws, which the model's trace-gas laws
-count as ~7.3 bar (#250, #247;
+10 bar of CO₂ in equilibrium with a 1.5× ocean by the real laws (~10.7 bar with 1.25×), which
+the model's trace-gas laws count as ~7.7 bar (#250, #247;
 `--set carbon.start_carbon=` or `--co2` change it; `src/presets.rs`, `notes/issue-245/`). The
 start's CO₂ sets its greenhouse forcing (far beyond the range of the forcing fit, #243; the
 climate model keeps a 1 atm atmosphere); then a **carbon cycle** (#154) changes the CO₂ in every step: tectonic degassing (ridges, arcs, plumes, metamorphism) against silicate weathering on
@@ -31,7 +31,14 @@ carbon cycle follows the regolith (`--set erosion.regolith=0` turns it off; `src
 precipitates where the sea floor is most supersaturated (warm, shallow shelves), the plates carry
 it, eroded carbonate dissolves and precipitates again, and the arc and metamorphic CO₂ follow the
 carbonate that subducts or decarbonates (`--set carbon.carbonate_sediment=0` turns it off;
-`src/carbonate.rs`, `notes/issue-200/`).
+`src/carbonate.rs`, `notes/issue-200/`). The **mantle** starts hot (1550 °C potential
+temperature, ~200 K above today's) and evolves (#208 phase 3): the decay of U, Th and K heats it
+(3.7 times today's radiogenic heat at the start), the plates cool it through the sea floor (the
+GDH1 plate model's heat flow of the sea floor's ages). A hotter mantle melts more at the ridges:
+the oceanic crust is thicker (23 km at 1550 °C) and denser, the sea floor stands higher and
+floods the continents, the ridges degas more CO₂ per area, and thick mafic crust founders faster.
+Each snapshot logs a `mantle:` line (temperature, heat flows); `--set thermal.NAME=VALUE`
+changes its parameters (`src/tectonics/thermal.rs`, `notes/issue-208/phase3/`).
 
 The planet builds its continental cover, carbonate and carbon reservoirs itself: starting at a
 later epoch, with an invented state of a planet with a history (`--epoch`,
