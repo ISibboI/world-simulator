@@ -30,9 +30,9 @@ LOG = {
     "arc cumulates (implied) Gt/yr": r"arc cumulates foundered \(implied\) ([-\d.]+)",
     "felsic of continental (log)": r"felsic fraction of continental crust ([\d.]+)",
     "felsic of transitional (log)": r"of transitional crust\s+([\d.]+)",
-    "continental crust mass Gt (crust line)": r"crust mass \(Gt\): continental ([\d.e+]+)",
+    "buoyant (is_continental) crust mass Gt": r"crust mass \(Gt\): continental ([\d.e+]+)",
     "transitional crust mass Gt": r"crust mass \(Gt\): .*transitional ([\d.e+]+), oceanic",
-    "felsic mass Gt": r"crust mass \(Gt\): .*felsic ([\d.e+]+), hidden",
+    "crust lighter than 2850 kg/m³ Gt (log \"felsic\")": r"crust mass \(Gt\): .*felsic ([\d.e+]+), hidden",
     "carbon closure mol": r"closure residual ([-\d.e+]+)",
 }
 ZERO_IF_MISSING = {"eclogite foundering Gt/yr", "additions lost Gt/yr"}

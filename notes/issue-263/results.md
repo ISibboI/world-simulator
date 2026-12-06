@@ -47,9 +47,20 @@ and erodes.
   lower part through #261's eclogite step (Tibet/Puna/Sierra Nevada type), so continents
   become more felsic (0.63 → 0.68 over 1000 Myr). On main it drifts down (0.63 → 0.60), since
   nothing removes mafic material from continents.
-- Continental foundering, ~0.9 km³/yr, is of the order of estimates of lower-crust
-  delamination on Earth (~1 km³/yr; Clift et al. 2009, *mem.*), plus the cumulates foundered
-  under arcs (implied ~3 km³/yr; Jagoutz & Schmidt 2013 give 6–8 km³/yr for all arcs).
+- **Part of the rise is a tracer artefact** (found by the evaluation): erosion removes crust
+  with the column's mean composition (`thin_from_top`), but sediment comes back as felsic
+  crust (burial metamorphism, accretion, collision stacking). So every tonne of continental
+  crust eroded and returned turns 0.37 t of mafic into felsic material (~1 Gt/yr in seed 0 at
+  1000 Myr; on main the same path existed with a smaller mafic share). Physically, erosion
+  takes the felsic upper crust first and sediment is upper-crust-like, so the mass goes the
+  right way but the column's mafic lower crust should not shrink. Fixing it (erosion takes
+  felsic first) changes the dynamics and is left as a follow-up.
+- Continental foundering, ~0.9 km³/yr, plus the cumulates foundered under arcs (implied
+  ~3 km³/yr; Jagoutz & Schmidt 2013 give 6–8 km³/yr for all of Earth's arcs).
+- Where it founders (`tools/founder_by_thickness.py`, instantaneous rates of the continental
+  cells in the dumps 500–1000 Myr, re-implemented from `eclogite.rs`): 34% from 40–45 km
+  columns, 52% from 45–50 km, 13% from 50–55 km, 2% from 35–40 km, none thinner. Thicker
+  columns founder within a step, so they are rare in the dumps.
 - Earth's bulk crust (0.63) lies between the start and the 1000 Myr value. An Earth-like
   planet need not match it.
 
@@ -65,12 +76,12 @@ and erodes.
 | highest land (log) | 3.04 km [2.2..4.5] | 3.65 | **3.49** [2.6..4.6] | 3.30 |
 | land p50 / p90 / p99 (pooled) | 224 / 1648 / 3629 m | 192 / 1896 / 3778 | **187 / 1658 / 3995** | 160 / 1386 / 3056 |
 
-- Thickened continental crust is trimmed to ~45–55 km, where its Moho is hot enough and the
-  mafic root lies below the transition; > 60 km columns almost vanish. The roots leave at
-  2950 kg/m³, so the remaining crust is lighter and stands higher: the highest land and land
-  p99 rise a little although the crust is thinner (uplift after root loss, as in the Puna and
-  Sierra Nevada). Mann–Whitney U on per-seed means (base vs final, two-sided): land p90
-  p = 0.96, p99 p = 0.16, continental > 50 km p = 0.88: within seed noise.
+- Thickened continental crust is trimmed back to ~40–50 km, where its mafic root lies below
+  the transition and the Moho is warm enough; > 60 km columns almost vanish (thickest column
+  59.6 → 55.6 km, Mann–Whitney p = 0.04). The roots leave at 2950 kg/m³, so the remaining
+  crust is lighter; the highest land and land p99 are higher, but not significantly
+  (Mann–Whitney U on per-seed means, base vs final, two-sided: land p90 p = 0.96, p99
+  p = 0.16, highest land p = 0.80, continental > 50 km p = 0.88).
 - **Plateau runaway (#256):** none here: no crust above 75 km, and the thickest column is
   lower than on main. The #256/#260 branches were not combined with this one.
 
@@ -81,15 +92,21 @@ and erodes.
 | continental volume (km × cells), dumps 500–1000 | 5.03e5 | 4.49e5 | **4.53e5** | 4.28e5 |
 | … at 1000 Myr (start 5.22e5) | 5.03e5 (−4%) | 4.36e5 | **4.40e5 (−16%)** | 4.09e5 (−22%) |
 | crust of continental origin (log) | 34.9% | 31.8% | **32.0%** | 31.8% |
-| continental crust mass (log) | 1.63e10 Gt | 1.43e10 | **1.42e10** | 1.41e10 |
+| buoyant (is_continental) crust mass (log) | 1.63e10 Gt | 1.43e10 | **1.42e10** | 1.41e10 |
 
 All eight seeds have less continental crust on the branch (−10% over 500–1000 Myr;
-Mann–Whitney U on per-seed means, p = 0.0002). Main keeps the volume roughly constant after
+Mann–Whitney U on per-seed means, p = 0.0002; the evaluation's paired t = −6.65). The loss
+matches the integrated continental foundering (~2.2 × 10⁹ Gt). It shows in area (continental
+crust 36.7 → 35.0% of the cells) and thickness (mean 33.4 → 31.6 km; the 35–45 km share falls
+from 31.7 to 24.3% of continental cells, < 20 km rises from 6.5 to 10.3%): crust that is
+thickened to 40–50 km is trimmed back instead of spreading and eroding, so less crust is left
+to keep the margins and interiors thick. Main keeps the volume roughly constant after
 the first 100 Myr; the branch loses ~1.5% per 100 Myr, slowing a little towards 1000 Myr. The
 continental foundering (~2.6 Gt/yr) is a new sink that the arcs (7.7 Gt/yr, unchanged) do not
 make up. Likely reasons it is too large:
 - **No thermal lag** (#228 simplification): freshly thickened crust gets its steady Moho
-  temperature at once (65 km → ~1180 °C), so every root above ~45–55 km founders within Myr.
+  temperature at once (65 km → ~1180 °C, 45 km → ~700 °C), so roots above ~40–50 km founder
+  within Myr to tens of Myr.
   On Earth thickened crust warms over ~h²/κ, tens of Myr, during which it also erodes and
   spreads (Tibet has held 70 km crust for > 30 Myr).
 - **All mafic crust below the transition counts as eclogite denser than the mantle.**
@@ -116,7 +133,7 @@ proposed.
 | mean ocean age | 58 Myr | 63 | **65** | 67 |
 | runtime | 1180 s [875..1380] | 1024 | **1148** | 1227 |
 
-Sea level is ~120 m lower (less continental crust displaces less water); land, climate and
+Sea level is ~120 m lower (Mann–Whitney p = 0.01) (less continental crust displaces less water); land, climate and
 plates are within seed noise. Runtimes mix GitHub runners and tktie and are not comparable to
 better than ±20%; the code adds one `is_continental_origin` call per sample and step in the
 foundering pass and a per-snapshot log loop.
@@ -126,7 +143,8 @@ foundering pass and a per-snapshot log loop.
 - Crust mass ledger: no snapshot shows a residual ≥ 0.005 Gt/yr (base, comp, final, altx).
 - Carbon closure residual 1.4e8 mol on the branch, 1.2e8 on main (both ~1e-10 of the
   reservoirs).
-- Felsic mass: see `felsic-budget.md` (two seeds with `--material-budget`).
+- Felsic mass: see `felsic-budget.md` (two seeds with `--material-budget`) and the erosion
+  artefact in §2.
 - The cap removal keeps mass (test `crust_beyond_the_cap_is_kept`); `add_crust` no longer
   trims columns that were already thicker than the cap.
 
@@ -135,3 +153,13 @@ foundering pass and a per-snapshot log loop.
 Columns are ~110 km cell means: a foundering "root" is a cell's mean mafic thickness below the
 transition, while real drips are 10–50 km wide; the thickened belts that founder are one to a
 few cells wide.
+
+## 8. Smaller points (from the evaluation, `evaluation.md`)
+
+- Intra-oceanic arcs stay at 2800 kg/m³ with felsic 0.25, though the end members imply ~2890
+  (older than this branch; `altx` tested the consistent density).
+- `remove_mafic_from_below` treats the mafic mass fraction as a thickness fraction, so a fully
+  stripped continental column keeps 2800 kg/m³ instead of ~2720 (older, minor).
+- The plume cap (40 km of mafic crust per column) now counts the continental lower crust, so
+  flood basalts on 40 km continents have ~27 km of room instead of 40.
+- `additions_lost_events` now counts additions placed beyond the cap.
