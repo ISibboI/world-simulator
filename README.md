@@ -31,7 +31,14 @@ carbon cycle follows the regolith (`--set erosion.regolith=0` turns it off; `src
 precipitates where the sea floor is most supersaturated (warm, shallow shelves), the plates carry
 it, eroded carbonate dissolves and precipitates again, and the arc and metamorphic CO₂ follow the
 carbonate that subducts or decarbonates (`--set carbon.carbonate_sediment=0` turns it off;
-`src/carbonate.rs`, `notes/issue-200/`).
+`src/carbonate.rs`, `notes/issue-200/`). The **mantle** starts hot (1550 °C potential
+temperature, ~200 K above today's) and evolves (#208 phase 3): the decay of U, Th and K heats it
+(3.7 times today's radiogenic heat at the start), the plates cool it through the sea floor (the
+GDH1 plate model's heat flow of the sea floor's ages). A hotter mantle melts more at the ridges:
+the oceanic crust is thicker (23 km at 1550 °C) and denser, the sea floor stands higher and
+floods the continents, the ridges degas more CO₂ per area, and thick mafic crust founders faster.
+Each snapshot logs a `mantle:` line (temperature, heat flows); `--set thermal.NAME=VALUE`
+changes its parameters (`src/tectonics/thermal.rs`, `notes/issue-208/phase3/`).
 
 The planet builds its continental cover, carbonate and carbon reservoirs itself: starting at a
 later epoch, with an invented state of a planet with a history (`--epoch`,

@@ -72,7 +72,7 @@ fn primary_melt_mgo(potential: f64) -> f64 {
 /// the reference (#208 phase 3). Hotter mantle melts more and makes MgO-richer melts, which
 /// crystallise olivine cumulates; by mass balance with Fo90 olivine ([`OLIVINE_MGO`],
 /// [`OLIVINE_DENSITY`]) and the reference crust ([`OCEANIC_DENSITY`], the MgO of the reference
-/// melt), the olivine share is `(MgO − MgO₀) / (49.4 − MgO₀)`: 0.20 at 200 K, 2975 kg/m³
+/// melt), the olivine share is `(MgO − MgO₀) / (49.4 − MgO₀)`: 0.20 at 200 K, 2972 kg/m³
 /// (2941 at 100 K). A lower bound: picritic gabbro is also richer in pyroxene than MORB
 /// gabbro. Exactly [`OCEANIC_DENSITY`] at the reference (and below it).
 pub fn ridge_crust_density(mantle_excess: f64) -> f64 {
@@ -100,7 +100,7 @@ pub fn ridge_excess_melt(mantle_excess: f64) -> f64 {
 
 /// Density (kg/m³) at which the extra melt of hot ridge crust ([`Crust::excess_melt`]) is taken
 /// out of a column to judge it against reference crust (see [`Crust::reference_equivalent`]):
-/// the extra melt of 200 K hotter mantle has 3008 kg/m³ (23 km of 2975 less 7 km of 2900), that
+/// the extra melt of 200 K hotter mantle has 3008 kg/m³ (23 km of 2972 less 7 km of 2900), that
 /// of 100 K 2977. With 3000 the reference crust left over from normal hot ridge crust is within
 /// ~60 m of its 7 km.
 const EXCESS_MELT_DENSITY: f64 = 3000.0;
@@ -1276,7 +1276,7 @@ mod tests {
     fn hot_ridge_crust_is_dense_and_normal() {
         assert_eq!(ridge_crust_density(0.0), OCEANIC_DENSITY);
         assert_eq!(ridge_crust_density(-50.0), OCEANIC_DENSITY);
-        assert!((ridge_crust_density(200.0) - 2975.0).abs() < 3.0);
+        assert!((ridge_crust_density(200.0) - 2972.0).abs() < 1.0);
         assert!(ridge_crust_density(100.0) < ridge_crust_density(200.0));
         assert_eq!(ridge_excess_melt(0.0), 0.0);
         let reference = new_oceanic_crust(-30.0);

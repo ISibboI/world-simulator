@@ -410,4 +410,37 @@ mod tests {
         assert_eq!(flow.mean_surface(), 1.0);
         assert!((flow.urey_ratio() - 13.0 / 36.0).abs() < 1e-12);
     }
+
+    #[test]
+    fn the_mantle_temperature_follows_its_heat_budget() {
+        let params = TectonicParams::default();
+        let mut simulation = Simulation::new(crate::sphere::SphereMesh::icosphere(4), 8, params, 3);
+        // The start's sea floor formed over the start's mantle.
+        let start = simulation.mantle_temperature();
+        assert_eq!(start, 1550.0);
+        let ocean = (0..simulation.mesh.len() as u32)
+            .map(|cell| simulation.surface_crust(cell))
+            .find(|crust| crust.is_oceanic())
+            .expect("the start has sea floor");
+        assert!((ocean.thickness - 23_000.0).abs() < 1.0, "{ocean:?}");
+        let flow = simulation.heat_flow();
+        assert!(flow.oceanic > 25e12 && flow.oceanic < 60e12, "{flow:?}");
+        assert!(
+            flow.continental > 2e12 && flow.continental < 10e12,
+            "{flow:?}"
+        );
+        assert!((flow.mantle_production / 13e12 - radiogenic_factor(0.0)).abs() < 1e-9);
+        simulation.step(1.0);
+        let flow = simulation.heat_flow();
+        let expected = start
+            + (flow.mantle_production + flow.core - flow.mantle_loss()) * SECONDS_PER_MYR
+                / simulation.params.thermal.heat_capacity;
+        assert!((simulation.mantle_temperature() - expected).abs() < 1e-9);
+        // Kept with `evolve = 0`.
+        let mut params = TectonicParams::default();
+        params.thermal.evolve = false;
+        let mut fixed = Simulation::new(crate::sphere::SphereMesh::icosphere(4), 8, params, 3);
+        fixed.step(1.0);
+        assert_eq!(fixed.mantle_temperature(), 1550.0);
+    }
 }

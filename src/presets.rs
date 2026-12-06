@@ -23,9 +23,12 @@
 //! Starts at a later epoch, with a state invented for a planet with a history, were removed
 //! (#245): the planet builds its continental cover, carbonate and carbon reservoirs itself.
 //!
-//! Not covered (#208's later phases): dynamic vegetation, soils, ocean chemistry beyond the
-//! carbonate buffer, the shorter day of a young planet (tidal braking), and its radiogenic heat
-//! and hotter mantle.
+//! The time-dependent inputs evolve from epoch 0: the Sun ([`crate::sun`]), the day
+//! ([`crate::rotation`]) and the radiogenic heat, which keeps the mantle hot (1550 °C at the
+//! start, [`crate::tectonics::ThermalParams`], #208 phase 3).
+//!
+//! Not covered: dynamic vegetation, soils, ocean chemistry beyond the carbonate buffer, the
+//! ocean's exchange of water with the mantle (#235).
 
 use crate::carbon::CarbonParams;
 use crate::climate::ClimateParams;

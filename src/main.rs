@@ -2727,12 +2727,15 @@ fn log_sediment_reservoirs(statistics: &PlanetStatistics) {
 /// start's 1.5 times as much, under which the continents start mostly flooded, on an altered sea
 /// floor, with the CO₂ of the forcing that offsets the faint Sun (+61.8 W/m², ~0.5 bar) instead
 /// of the start's inventory, as the removed `--present-day-start` gave (without its generated
-/// sediment cover). For tests of the view that need land or lakes at once; not a start of the
-/// simulation.
+/// sediment cover), and today's mantle (1350 °C, #208 phase 3: the start's hot mantle makes thick
+/// sea floor that stands higher and floods the continents). For tests of the view that need land
+/// or lakes at once; not a start of the simulation.
 #[cfg(test)]
-pub(crate) const TODAY_LIKE_START: [&str; 8] = [
+pub(crate) const TODAY_LIKE_START: [&str; 10] = [
     "--set",
     "ocean_volume=1.335e18",
+    "--set",
+    "thermal.start_temperature=1350",
     "--set",
     "carbon.start_carbon=0",
     "--set",

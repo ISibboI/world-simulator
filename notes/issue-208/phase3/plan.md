@@ -136,7 +136,7 @@ the ocean decision undone: `--set ocean_volume=…`), the plumbing test.
   `T_p = 1463 + 12.74 MgO − 2924/MgO`: 11.3 wt% at 1350 °C, 19.0 at 1550 °C), which crystallise
   olivine cumulates. Mass balance with Fo90 olivine (49.4 wt% MgO, 3300 kg/m³) and the reference
   crust (the model's 2900): olivine share `x = (MgO − 11.3)/(49.4 − 11.3)` = 0.20 at 1550 °C,
-  density `1/((1−x)/2900 + x/3300)` = **2975 kg/m³** (2941 at 1450 °C). A lower bound: picritic
+  density `1/((1−x)/2900 + x/3300)` = **2972 kg/m³** (2941 at 1450 °C). A lower bound: picritic
   gabbro is also pyroxene-richer than MORB gabbro. Without it, the 23 km crust would stand 2.8 km
   higher than 7 km crust instead of 2.1 km.
 - **Initial sea floor** of the generator: the start's ridge crust (thickness at fast spreading
@@ -245,7 +245,7 @@ model is missing here. Step 2 can change this.
   `evolve = 0`; cooling when the loss exceeds the input.
 - GDH1 cumulative heat: continuous at 55 Myr; step mean equals q at mid-step for old crust; a cell
   born in the step gives E(age)/dt.
-- Ridge crust density: 2900 at the reference, 2975 ± 2 at 1550 °C, monotone.
+- Ridge crust density: 2900 at the reference, 2972 ± 2 at 1550 °C, monotone.
 - Classification: new ridge crust at 1550 °C (23 km, 2975) is oceanic, does not resist
   subduction and is not continental; a 23 km plateau on reference crust resists; mixtures carry
   the tracer by mafic mass; at excess 0 every existing classification test passes unchanged.
@@ -285,7 +285,7 @@ Physics available in the model's terms (all from `T_p`, each documented):
   direction).
 - **Buoyancy of thick crust** against slab pull: the neutral-buoyancy age (10 Myr today) where the
   thermal contraction balances the crust's deficit grows as `(h_c Δρ_c / (ρ α ΔT))²`: ~60 Myr for
-  23 km of 2975 at 1550 °C: young slabs pull less (Korenaga's direction, β < 0), against the
+  23 km of 2972 at 1550 °C: young slabs pull less (Korenaga's direction, β < 0), against the
   eclogite pull of the slab at depth (which the model lacks).
 - **Lithosphere strength** (`weak_zones`, the sheet): a hotter mantle thins the lithosphere at a
   given age (the depth of a fixed isotherm in the half-space solution).
@@ -327,3 +327,46 @@ Left as a stated follow-up issue (labelled `geology`, `enhancement`, `complexity
   (ablation switch).
 - Literal edits for the tracer in files that #263 also changes (mechanical; conflicts are left to
   whoever merges second, as instructed).
+
+## Changes after the review ([review-plan.md](review-plan.md))
+
+- **§5 tracer (M1, taken).** The tracer is not a temperature but `Crust::excess_melt`: the mass
+  fraction of the sample's *mafic* crust that is the hot mantle's extra melt (`1 − H₀ρ₀/(Hρ)`
+  for new ridge crust, 0.70 at 1550 °C, the same at every spreading rate). It mixes by mafic mass
+  through `FloorMix` (now over all contributions, also those without sea floor), is diluted by
+  mafic crust added on top (`add_crust`), and keeps its fraction where crust is removed. The
+  classes judge `Crust::reference_equivalent()`: the column with that mass taken out (at 3000
+  kg/m³; the remainder of normal hot crust is reference crust within ~60 m). This handles slow
+  spreading (hot thin crust → thin reference crust), stacking (2 × 23 km judged like 2 × 7 km),
+  stretching and erosion (fraction kept), and plateaus or arcs on top (no extra melt of their
+  own). At `excess_melt = 0` it returns the sample itself (bit identity).
+- **Plumbing test (M2, taken).** `ridge_crust_density` is exactly 2900 at an excess ≤ 0 and its
+  olivine share is relative to the reference melt's MgO; the hash check also sets
+  `thermal.crust_heat_decay=0`. `T_p` is not in the state hash (it enters through the crust).
+- **Wedge carbon (S1, taken).** The subducted extra melt is booked per sample
+  (`TrenchSediment::excess_melt_subducted`) and taken off the wedge's driver, instead of a factor
+  of the current `T_p`.
+- **Ridge CO₂ (S2, partly).** ×1.87 per area (Hirschmann's solidus would give ×1.73; carbonated
+  melting starts deeper and depends less on `T_p`) is an upper bound; the range ×1.1–1.9 is
+  stated in the results. No extra switch (the carbon cycle is not the main effect here).
+- **Omitted freeboard effects (S3, taken as text).** A thicker depleted residue raises the sea
+  floor (+0.5–1.4 km at 200 K by the reviewer's estimate), a larger subsidence amplitude lowers
+  old floor (~0.3 km), and slower plates (Korenaga) would deepen it; together ±~1 km. Stated with
+  the ocean numbers.
+- **Ocean (S4, taken).** The default stays phase 1's 1.5× (the water-inventory evidence alone
+  spans 1–2×; it is Sebastian's decision); runs with 1.5× and 1.0× are both reported with land as
+  the result; "near water world" (< 5% land over 200–1000 Myr) is a guardrail.
+- **Thick-crust buoyancy (S5, planned).** A tracer-based neutral-buoyancy age (the slab pull of
+  young thick crust, `dynamics.rs` `slab_buoyancy`) belongs with step 2's plate speed; stated as
+  the main caveat of the relative classification.
+- **Other thresholds (S6, taken).** `thermal_weight`, `is_continental` and the felsic branch of
+  `resists_subduction` judge the reference equivalent; the subduction-erosion floor is the
+  sample's normal crust (`7 km + extra melt`).
+- **Crust heat ×3.7 (S7, taken as text).** Reported (Moho, continental heat flow) with the
+  inconsistency: the early crust would differentiate (or be less enriched), §11.
+- **Assumptions of 7 km (S9, partly).** The rift melt in the activity uses the normal ridge
+  thickness; plume crust density (2950) stays (plume crust following the plume's temperature is
+  #141 option C).
+- **Ablations (S11, partly).** `thermal.evolve=0` at 1550 °C and `thermal.crust_heat_decay=0` if
+  the first runs need attribution; the absolute-threshold variant is described, not run (it stops
+  all subduction of new crust by construction at > ~1480 °C).
