@@ -1051,8 +1051,10 @@ impl Simulation {
 
     /// Distributes new crust over the cells of the receiving plate around each addition,
     /// following the arc or collision profile. Crust that does not fit below the maximum
-    /// thickness spills further outwards over up to [`SPILL_RINGS`] more rings, and is only
-    /// removed (delamination) when there is no room left there either.
+    /// thickness spills further outwards over up to [`SPILL_RINGS`] more rings; when there is
+    /// no room left there either, it stays on the profile's samples beyond the maximum
+    /// thickness (#263; it was removed before). Additions that reach no crust of their plate
+    /// are lost.
     pub(super) fn apply_additions(&mut self, additions: &[CrustAddition]) {
         let mut nominal = 0.0;
         for addition in additions {
@@ -1295,8 +1297,48 @@ impl Simulation {
                 change += crust.mass() - before;
                 remaining -= fitting;
             }
+            // No room below the cap within reach: the rest stays on the samples of the
+            // profile, by its weights, beyond the cap (#263). Thick crust is then thinned by
+            // physical processes: its mafic root founders (`eclogite`), and the crust flows
+            // laterally (`crustal_flow`) and erodes.
             if remaining > addition.thickness * 1e-9 {
                 self.ledger.additions_lost_events += 1;
+                let profile: f64 = reached
+                    .iter()
+                    .zip(&first_seen)
+                    .map(|(&(_, _, weight), &first)| if first { weight } else { 0.0 })
+                    .sum();
+                for (index, (&(owner, _, weight), &first)) in
+                    reached.iter().zip(&first_seen).enumerate()
+                {
+                    let share = if profile > 0.0 {
+                        if first {
+                            remaining * weight / profile
+                        } else {
+                            0.0
+                        }
+                    } else if index == 0 {
+                        remaining
+                    } else {
+                        0.0
+                    };
+                    if share <= 0.0 {
+                        continue;
+                    }
+                    let crust = self.plates[owner.plate as usize].crust[owner.local as usize]
+                        .as_mut()
+                        .expect("owners always point to existing crust");
+                    let before = crust.mass();
+                    crust.floor_birth = addition.mixed_floor_birth(crust, share);
+                    crust.add_crust_with_carbon(
+                        share,
+                        addition.density,
+                        (addition.felsic, addition.metasediment),
+                        addition.carbon,
+                        f64::INFINITY,
+                    );
+                    change += crust.mass() - before;
+                }
             }
         }
         change
@@ -2661,6 +2703,32 @@ mod tests {
         assert!(beyond);
         let lost = simulation.ledger.additions_lost;
         assert!((simulation.total_mass() - mass - added - lost).abs() < 1e-9 * added);
+    }
+
+    /// Crust that finds no room below the maximum thickness stays beyond it, and later
+    /// additions do not trim it back (#263): no mass is lost at the cap.
+    #[test]
+    fn crust_beyond_the_cap_is_kept() {
+        let mut simulation = banded_continent();
+        simulation.params.max_crust_thickness = 36e3;
+        let cell = 100u32;
+        let mass = simulation.total_mass();
+        let mut added = 0.0;
+        for _ in 0..20 {
+            let arc = CrustAddition {
+                kind: AdditionKind::Arc,
+                thickness: 2000.0,
+                ..collision_addition(cell, 0.0)
+            };
+            for addition in [collision_addition(cell, 35e3), arc] {
+                added += addition.thickness * addition.density;
+                simulation.apply_additions(&[addition]);
+            }
+        }
+        assert!(simulation.ledger.additions_lost.abs() < 1e-9 * added);
+        assert!(simulation.ledger.additions_lost_events > 0);
+        assert!((simulation.total_mass() - mass - added).abs() < 1e-9 * added);
+        assert!(simulation.surface_crust(cell).thickness > 40e3);
     }
 
     #[test]

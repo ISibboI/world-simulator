@@ -584,8 +584,9 @@ impl Crust {
     }
 
     /// Adds crust of the given thickness, density, felsic and metasediment mass fractions,
-    /// mixing densities and tracers by mass. Crust beyond `max_thickness` is removed from below
-    /// (with the mean composition).
+    /// mixing densities and tracers by mass. Crust that would take the column beyond
+    /// `max_thickness` is removed from below (with the mean composition); a column already
+    /// thicker keeps its crust (#263).
     pub(super) fn add_crust(
         &mut self,
         thickness: f64,
@@ -611,6 +612,7 @@ impl Crust {
         carbon: CrustCarbon,
         max_thickness: f64,
     ) {
+        let before = self.thickness;
         let total = self.thickness + thickness;
         let (mass, added) = (self.thickness * self.density, thickness * density);
         if mass + added > 0.0 {
@@ -622,7 +624,7 @@ impl Crust {
             self.density = (mass + added) / total;
         }
         self.thickness = total;
-        self.thin_from_below(total.min(max_thickness));
+        self.thin_from_below(total.min(max_thickness.max(before)));
     }
 
     /// Thins the crystalline crust to `thickness` (not thicker than now) from the top, as

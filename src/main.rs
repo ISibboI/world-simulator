@@ -1350,8 +1350,8 @@ fn snapshot(
             .collect();
         info!("    crust mass budget (Gt/yr): {}", rates.join(", "));
         info!(
-            "    thickness cap: {} additions lost crust since the last snapshot, {} so far | {} \
-             additions without receiving crust, {} so far",
+            "    thickness cap: {} additions did not fit below it since the last snapshot, {} \
+             so far | {} additions without receiving crust, {} so far",
             statistics.ledger.additions_lost_events - previous.additions_lost_events,
             statistics.ledger.additions_lost_events,
             statistics.ledger.additions_unplaced_events - previous.additions_unplaced_events,
