@@ -789,7 +789,7 @@ impl Simulation {
     /// asthenosphere of the step: it scales with the asthenosphere's viscosity (#208 step 2;
     /// see [`lithosphere::Coupling::viscosity`]).
     pub(super) fn basal_drag(&self) -> f64 {
-        self.params.basal_drag * self.coupling().viscosity
+        self.params.basal_drag * self.coupling().drag
     }
 
     /// Strength (N per boundary cell) with which the plate of a boundary cell resists being

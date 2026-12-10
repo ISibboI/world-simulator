@@ -120,6 +120,10 @@ pub struct LithosphereParams {
     /// models (*mem.*; less in Buffett 2006, more in Korenaga 2003's parameterisation, where
     /// the plates' speed is set by bending). A sensitivity parameter, not a calibration.
     pub bending_share: f64,
+    /// Whether the basal drag follows the asthenosphere's viscosity (with
+    /// [`LithosphereParams::viscosity`]); off, only the slab's sinking does. For the
+    /// sensitivity of the result to the drag, which dominates it (see the results).
+    pub drag_viscosity: bool,
 }
 
 impl Default for LithosphereParams {
@@ -131,6 +135,7 @@ impl Default for LithosphereParams {
             arc_melt: true,
             bending_exponent: 3.0,
             bending_share: 0.4,
+            drag_viscosity: true,
         }
     }
 }
@@ -146,6 +151,7 @@ impl LithosphereParams {
             "arc_melt" => self.arc_melt = on,
             "bending_exponent" => self.bending_exponent = value,
             "bending_share" => self.bending_share = value.clamp(0.0, 1.0),
+            "drag_viscosity" => self.drag_viscosity = on,
             _ => anyhow::bail!("unknown lithosphere parameter {name}"),
         }
         Ok(())
@@ -349,6 +355,8 @@ pub struct Coupling {
     pub mantle_temperature: f64,
     /// Asthenosphere viscosity relative to the reference (1 with the switch off).
     pub viscosity: f64,
+    /// The basal drag's factor: the viscosity, or 1 with `drag_viscosity` off.
+    pub drag: f64,
     /// Thermal contraction of the lithosphere relative to the reference, `α ΔT` (1 with the
     /// column off): slab pull, ridge push and the slabs' mass for the mantle flow.
     pub thermal: f64,
@@ -402,6 +410,11 @@ impl Coupling {
         let mut coupling = Self {
             mantle_temperature,
             viscosity,
+            drag: if params.drag_viscosity {
+                viscosity
+            } else {
+                1.0
+            },
             thermal: 1.0,
             unreacted_length: 1.0,
             lid: Lid::new(mantle_temperature, params.lid),
