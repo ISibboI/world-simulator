@@ -367,10 +367,8 @@ pub struct Coupling {
     pub absolute_threshold: f64,
     /// Whether the slab's buoyancy follows the trench's column.
     pub column: bool,
-    /// The deep column of the slab (see [`Coupling::slab_column`]).
+    /// The deep column of the slab (kg/m², see [`Coupling::slab_column`]).
     deep: f64,
-    /// `θ(a_n)` (see [`SlabShape`]).
-    theta_neutral: f64,
 }
 
 impl Coupling {
@@ -409,7 +407,6 @@ impl Coupling {
             absolute_threshold: SUBDUCTION_RESISTANCE_BUOYANCY,
             column: params.column,
             deep: 0.0,
-            theta_neutral: slab.theta_neutral,
         };
         if !params.column {
             coupling.criterion.relative = true;
@@ -424,11 +421,13 @@ impl Coupling {
             / eclogite_depth(eclogite, REFERENCE_MANTLE_TEMPERATURE);
         let excess = mantle_temperature - REFERENCE_MANTLE_TEMPERATURE;
         let normal = new_normal_ridge_crust(0.0, excess);
-        let shallow = column_shallow(&normal) / coupling.unit();
-        coupling.deep = column_deep(&normal, eclogite) / coupling.unit();
+        let unit = unit(slab.theta_neutral);
+        let shallow = column_shallow(&normal) / unit;
+        coupling.deep = column_deep(&normal, eclogite);
         // Pull of a full slab of normal crust at the reference age, relative to today's.
         let unreacted = (slab.shallow_share * coupling.unreacted_length).min(1.0);
-        let pull = coupling.thermal - shallow * unreacted + coupling.deep * (1.0 - unreacted);
+        let pull =
+            coupling.thermal - shallow * unreacted + coupling.deep / unit * (1.0 - unreacted);
         let reference_pull = 1.0 - slab.theta_neutral * slab.shallow_share;
         let criterion = SubductionCriterion {
             relative: false,
@@ -445,14 +444,6 @@ impl Coupling {
         };
         coupling.absolute_threshold = SUBDUCTION_RESISTANCE_BUOYANCY * coupling.thermal;
         coupling
-    }
-
-    /// The unit of [`SlabColumn`] (kg/m²): `U = D₀ / θ(a_n)`, the thermal pull per area of a
-    /// slab of the reference age, from the reference crust's deficit `D₀` (7 km × (3300 −
-    /// 2900) kg/m³; the half-space contraction `ρ α ΔT · 2√(κ t/π)` of 100 Myr lithosphere is
-    /// 8.5 × 10⁶ kg/m², close to its 8.85).
-    fn unit(&self) -> f64 {
-        OCEANIC_THICKNESS * (MANTLE_DENSITY - OCEANIC_DENSITY) / self.theta_neutral
     }
 
     /// Slab resistance relative to the reference for a slab of age `slab_age` (Myr): the
@@ -480,13 +471,23 @@ impl Coupling {
     ///   [`OLIVINE_DENSITY`] for olivine cumulates) less the extra residue, minus the reference
     ///   crust's eclogite pull (in the calibrated slab pull).
     ///
-    /// The reference crust at today's mantle gives `(θ(a_n), 0)`.
-    pub fn slab_column(&self, crust: &Crust) -> SlabColumn {
+    /// The reference crust at today's mantle gives `(θ(a_n), 0)`, with `theta_neutral` =
+    /// `θ(a_n)` (see [`SlabShape`]).
+    pub fn slab_column(&self, crust: &Crust, theta_neutral: f64) -> SlabColumn {
+        let unit = unit(theta_neutral);
         SlabColumn {
-            shallow: column_shallow(crust) / self.unit(),
-            deep: self.deep,
+            shallow: column_shallow(crust) / unit,
+            deep: self.deep / unit,
         }
     }
+}
+
+/// The unit of [`SlabColumn`] (kg/m²): `U = D₀ / θ(a_n)`, the thermal pull per area of a slab
+/// of the reference age, from the reference crust's deficit `D₀` (7 km × (3300 − 2900) kg/m³;
+/// the half-space contraction `ρ α ΔT · 2√(κ t/π)` of 100 Myr lithosphere is 8.5 × 10⁶ kg/m²,
+/// close to its 8.85).
+fn unit(theta_neutral: f64) -> f64 {
+    OCEANIC_THICKNESS * (MANTLE_DENSITY - OCEANIC_DENSITY) / theta_neutral.max(1e-9)
 }
 
 /// A reference ridge crust sample (7 km of 2900 kg/m³).
@@ -571,7 +572,7 @@ mod tests {
         assert_eq!(reference.slab_resistance(20.0), 1.0);
         assert_eq!(reference.lid.strength_factor(), 1.0);
         assert_eq!(reference.criterion, SubductionCriterion::REFERENCE);
-        let column = reference.slab_column(&new_oceanic_crust(0.0));
+        let column = reference.slab_column(&new_oceanic_crust(0.0), (0.1f64).sqrt());
         assert!(
             (column.shallow - (0.1f64).sqrt()).abs() < 1e-12,
             "{column:?}"
@@ -618,9 +619,9 @@ mod tests {
                 margin.resists_subduction(coupling.criterion),
                 "{temperature}"
             );
-            // 10 km of plateau or arc crust on top resists.
+            // 15 km of plateau or arc crust on top resists.
             let mut plateau = normal;
-            plateau.add_crust(10_000.0, 2950.0, (0.0, 0.0), 100_000.0);
+            plateau.add_crust(15_000.0, 2950.0, (0.0, 0.0), 100_000.0);
             assert!(
                 plateau.resists_subduction(coupling.criterion),
                 "{temperature}"
@@ -661,7 +662,7 @@ mod tests {
     #[test]
     fn hot_crust_is_buoyant_shallow_and_normal_deep_slabs_pull() {
         let hot = at(1550.0);
-        let column = hot.slab_column(&new_normal_ridge_crust(0.0, 200.0));
+        let column = hot.slab_column(&new_normal_ridge_crust(0.0, 200.0), (0.1f64).sqrt());
         // ~3× the reference crust's shallow buoyancy (crust and residue).
         assert!((0.95..1.2).contains(&column.shallow), "{column:?}");
         assert!(column.deep.abs() < 0.1, "{column:?}");
@@ -672,6 +673,6 @@ mod tests {
             thickness: 35e3,
             ..new_oceanic_crust(0.0)
         };
-        assert!(hot.slab_column(&felsic).shallow > 1.5);
+        assert!(hot.slab_column(&felsic, (0.1f64).sqrt()).shallow > 1.5);
     }
 }

@@ -584,13 +584,21 @@ impl Simulation {
 
 #[cfg(test)]
 mod tests {
+    /// Today's mantle (1350 °C, fixed): these tests check the present-day mechanics, which
+    /// the mantle coupling of #208 step 2 leaves unchanged there.
+    fn reference_params() -> TectonicParams {
+        let mut params = TectonicParams::default();
+        params.thermal.start_temperature = 1350.0;
+        params.thermal.evolve = false;
+        params
+    }
+
     use super::*;
 
     /// Plate 0 of old ocean with a young band along the meridian at azimuth `band` (radians)
     /// and its antipode, plate 1 a cap around −z (so that plate 0 has a boundary).
     fn banded_ocean(band: f64) -> Simulation {
-        let mut simulation =
-            Simulation::new(SphereMesh::icosphere(4), 1, TectonicParams::default(), 0);
+        let mut simulation = Simulation::new(SphereMesh::icosphere(4), 1, reference_params(), 0);
         let band_normal = DVec3::new(-math::sin(band), math::cos(band), 0.0);
         for (local, crust) in simulation.plates[0].crust.iter_mut().enumerate() {
             let r = simulation.mesh.vertex(local as u32);
@@ -956,8 +964,7 @@ mod tests {
 
     #[test]
     fn orogenic_weakening_heals_and_commutes_with_mixing() {
-        let mut simulation =
-            Simulation::new(SphereMesh::icosphere(3), 1, TectonicParams::default(), 0);
+        let mut simulation = Simulation::new(SphereMesh::icosphere(3), 1, reference_params(), 0);
         for crust in simulation.plates[0].crust.iter_mut().flatten() {
             crust.orogenic = 1.0;
         }
@@ -1029,7 +1036,7 @@ mod tests {
 
     #[test]
     fn steps_carry_plume_heating_with_the_plate() {
-        let mut params = TectonicParams::default();
+        let mut params = reference_params();
         // No new plumes, so that every reset after the plume died was carried by the crust.
         params.mantle.plume_interval = 1e12;
         let mut simulation = Simulation::new(SphereMesh::icosphere(4), 4, params, 1);

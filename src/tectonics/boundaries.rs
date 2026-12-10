@@ -1952,12 +1952,20 @@ pub(super) fn choose_overriding(
 
 #[cfg(test)]
 mod tests {
+    /// Today's mantle (1350 °C, fixed): these tests check the present-day mechanics, which
+    /// the mantle coupling of #208 step 2 leaves unchanged there.
+    fn reference_params() -> TectonicParams {
+        let mut params = TectonicParams::default();
+        params.thermal.start_temperature = 1350.0;
+        params.thermal.evolve = false;
+        params
+    }
+
     use super::*;
 
     /// One oceanic plate covering the sphere.
     fn single_plate() -> Simulation {
-        let mut simulation =
-            Simulation::new(SphereMesh::icosphere(4), 1, TectonicParams::default(), 3);
+        let mut simulation = Simulation::new(SphereMesh::icosphere(4), 1, reference_params(), 3);
         for crust in simulation.plates[0].crust.iter_mut().flatten() {
             *crust = new_oceanic_crust(-50.0);
         }
@@ -3559,7 +3567,7 @@ mod tests {
 
     #[test]
     fn duplicated_overriding_samples_are_eroded_once() {
-        let amount = TectonicParams::default().subduction_erosion;
+        let amount = reference_params().subduction_erosion;
         let cell = 100u32;
         let twin = single_continent().mesh.neighbors(cell)[0];
         // One event per cell at both cells showing the sample: thinned once; the other cell's

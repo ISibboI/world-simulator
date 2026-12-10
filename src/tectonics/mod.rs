@@ -2894,7 +2894,7 @@ mod tests {
         let ocean = crust(&simulation, oceanic);
         assert!((ocean.sediment - keep).abs() < 1e-6, "{}", ocean.sediment);
         assert!(
-            !ocean.resists_subduction(SubductionCriterion::REFERENCE),
+            !ocean.resists_subduction(simulation.criterion()),
             "{ocean:?}"
         );
         assert!(simulation.metamorphosed.1 > 0.0);
