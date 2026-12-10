@@ -1,5 +1,7 @@
 # #267: K = 4 and depletion runs, per-seed tables (`tools/metric_tests.py`, `tools/volume_tests.py`)
 
+Note: the "log: Moho °C (> 50 km)" rows below include the 0 °C the log prints when no cell is thicker than 50 km (biased low; `tools/analyse.py` now skips them). Use the dump rows.
+
 ## All against k2b
 | metric (per-seed means 500–1000 Myr) | k2b | k4d | k4 | k3b | main |
 |---|---|---|---|---|---|

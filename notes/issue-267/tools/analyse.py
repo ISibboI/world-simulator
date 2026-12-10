@@ -149,7 +149,8 @@ def run_summary(run):
             per_seed_log.setdefault("_bins", []).append([st.mean(b[i] for b in bins) for i in range(len(bins[0]))])
         late = [s for s in snaps if 500 <= s["t"] <= 1000]
         for k in LOG:
-            v = [s[k] for s in late if k in s]
+            # The log prints 0 °C for the Moho of thick crust when there is none.
+            v = [s[k] for s in late if k in s and not (k == "Moho °C (> 50 km)" and s[k] == 0)]
             if v:
                 per_seed_log.setdefault(k, []).append(st.mean(v))
         if cap:

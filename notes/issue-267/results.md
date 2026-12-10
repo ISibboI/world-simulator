@@ -59,10 +59,14 @@ seed (the seeds share their initial state), against k2b.
 | felsic melt moved up, Gt/yr | – | 0 | 0 | 12.8 | 5.1 |
 | tonalitic melt of foundering eclogite, Gt/yr | – | 0 | 0.29 | 0.73 | 0.14 |
 | bottom layer felsic (continental) | – | 0.37 | 0.38 | 0.31 | 0.31 |
-| Moho of continental crust > 50 km | (steady) | 701 °C | 765 °C | 1020 °C | 690 °C |
+| Moho of continental crust > 50 km (log; biased low, see note) | (steady) | 701 °C | 765 °C | 1020 °C | 690 °C |
 | thickest column (mean per dump) | 55.6 km | 67.2 | 66.5 | **58.9** | 66.4 |
 | foundered by column thickness < 40/40–45/45–50/50–55/55–65/> 65 km, Gt/yr | – | .00/.12/.44/.48/.30/.09 | .00/.10/.58/.93/.65/.12 | .01/.14/.67/.40/.73/.22 | .01/.15/.65/.76/.44/.08 |
 
+- Note (2026-12-10, `evaluation-k4.md`): the log's "Moho > 50 km" prints 0 °C when no cell is
+  thicker than 50 km, and the per-seed means included those zeros, so the log row above is biased
+  low (k2b: 690 °C from the log, 745 °C from the dumps). The comparison with lag0b keeps its
+  direction; `tools/analyse.py` now skips the zeros.
 - **The thermal lag does not change the continental volume** (lag0b vs k2b p = 0.57/0.95) but
   it does change where and when crust founders: thickened crust keeps a Moho ~330 K cooler
   (690 against 1020 °C), founders less from > 55 km columns, and the thickest column is 66 km
@@ -211,7 +215,7 @@ Runs (8 seeds × 1000 Myr, same arguments as k2b, GitHub runners):
 | `k4` | 3994c72, `eclogite.depletion=0` | K = 4 without depletion |
 | `k2d` | 3994c72, `crust_layers=2` | K = 2 with the new code (separates K from the other changes) |
 
-All three also lack the latent cooling, so k4/k4d against k2b mixes K with that change; k2d
+(Evaluated independently: `evaluation-k4.md`; its findings are taken in.) All three also lack the latent cooling, so k4/k4d against k2b mixes K with that change; k2d
 separates them. Per-seed means over 500–1000 Myr (log snapshots; dumps for volume, area,
 thickest column, bottom layer), mean over seeds. Tests: exact two-sided Mann–Whitney U and
 Wilcoxon signed-rank paired by seed (`tools/metric_tests.py`, `tools/volume_tests.py`), given as
@@ -222,14 +226,14 @@ MW / paired p.
 | **continental volume at 1000 Myr** | 4.76e5 (−8.8%) | 4.59e5 (−12.1%) | 4.67e5 (−10.7%) | 4.65e5 (−11.0%) | **4.63e5 (−11.4%)** | 5.05e5 (−3.4%) |
 | continental volume 500–1000 | 4.79e5 | 4.69e5 | 4.77e5 | 4.70e5 | **4.69e5** | 5.01e5 |
 | continental area (cells %) | 36.0 | 36.5 | 35.9 | 35.3 | **35.2** | 36.9 |
-| land % | 22.0 | 20.3 | 21.8 | 22.1 | **22.7** | 21.4 |
+| land % (dumps) | 22.0 | 20.3 | 22.0 | 22.1 | **22.7** | 21.4 |
 | **felsic melt moved up, Gt/yr** | 5.1 | 9.0 | 7.4 | 11.4 | **12.7** | – |
 | … from fully mobile layers (m = 1) | – | – | 6.8 | 8.3 | **11.5** | – |
 | foundering (all / continental), Gt/yr | 2.09 / 1.87 | 2.25 / 2.10 | 2.47 / 2.31 | 2.19 / 2.00 | **2.53 / 2.37** | 1.36 / – |
 | tonalitic melt of foundering eclogite, Gt/yr | 0.14 | 0.16 | 0.33 | 0.20 | **0.33** | – |
 | bottom layer felsic (dumps, by column mass) | 0.297 | 0.288 | 0.339 | 0.247 | **0.278** | – |
 | bottom layer depletion δ (log) | – | – | 0.23 | 0.34 | **0.30** | – |
-| Moho of continental crust > 50 km (dumps) | 745 °C | 737 | 844 | 826 | **824** | – |
+| Moho of continental crust > 50 km (dumps, unweighted) | 745 °C | 737 | 844 | 826 | **824** | – |
 | thickest column | 66.4 km | 64.2 | 64.6 | 66.3 | **65.8** | 58.6 |
 | runtime (GitHub) | 1270 s | 1236 | 1245 | 1196 | **1212** | 1112 |
 
@@ -243,24 +247,41 @@ Tests (MW / paired p):
   100 Myr intervals 0–63 Gt/yr; one or two seeds with long hot orogens dominate each run), so
   no difference is significant.
 - **Bottom layer felsic**: depletion keeps it more felsic (k4d 0.278 against k4 0.247,
-  paired p = 0.008; k2d 0.339 against k2b 0.297, p = 0.008); K = 4 makes it more mafic than
-  K = 2 (0.278 against 0.339, p = 0.008): with more layers the bottom one is a thinner, purer
+  paired p = 0.008, the clean test; k2d 0.339 against k2b 0.297, p = 0.008, mixes depletion with
+  the latent-heat change); K = 4 makes it more mafic than
+  K = 2 (0.278 against 0.339, MW 0.015, paired 0.008, lower in all 8 seeds): with more layers the bottom one is a thinner, purer
   slice of the lower crust.
-- **Moho of thick continental crust**: ~100 K hotter without the latent cooling (k2d 844 against
-  k2b 745 °C, paired p = 0.023); K does not change it (k4d against k2d p = 0.84).
+- **Moho of thick continental crust** (unweighted mean over the cells > 50 km): k2d 844 against
+  k2b 745 °C (paired p = 0.023, MW 0.16), but k4 and k4d against k2b are not significant
+  (paired 0.078, 0.74; three seeds +250…+300 K, the rest −10…−110 K). The mean follows how much
+  young, thick crust a seed has; at a fixed thickness k2d is only ~20–60 K hotter than k2b
+  (p 0.08–0.3). Attributing it to the removed latent cooling rests on the mechanism (it was the
+  only direct coupling of melt to the Moho temperature), not on a decisive test.
+- **Partly mobile flux**: depletion cuts the melt from layers with m < 1 from 3.0 (k4) to
+  1.2 Gt/yr (k4d; MW 0.050, paired 0.016), the only significant effect of the depletion on the
+  flux.
 - Foundering, land, area, thickest column: no significant difference (p ≥ 0.28).
 
 **Why the churn did not drop** (the review's prediction, B1): 90% of k4d's flux (11.5 of
 12.7 Gt/yr) comes from fully mobile layers, whose middle is above solidus + range (800 °C).
-There the rule takes all fertile felsic material at once, with or without depletion; what
-returns is fertile upper-crust material carried down by lateral mixing (the deforming sheet and
-crustal flow, which are active exactly in thick, hot crust), relative-depth re-cutting and Ward
-merges, and it leaves again within a step. Depletion acts only on partly mobile layers: their
-flux falls from 3.0 (k4) to 1.2 Gt/yr (k4d). Two changes push the other way:
-- the latent cooling is gone, so the base of thick crust is ~100 K hotter and more layers are
-  fully mobile (k2d against k2b); the old cooling, though not physical for melt crystallising
-  in the same column, acted as a brake on this numerical flux;
-- with K = 4 there are more layer boundaries to blur by mixing.
+There the rule takes all fertile felsic material at once, whatever the depletion (it is
+mathematically inert at m = 1: a layer heated past 800 °C gives up everything, depletion only
+defers it). What returns is most likely fertile upper-crust material carried down by lateral
+mixing (the deforming sheet and crustal flow, active exactly in thick, hot crust),
+relative-depth re-cutting and Ward merges; no diagnostic separates that from new fertile crust
+underthrust at the base (which should melt), so this is the likely cause, not a measured one.
+Depletion acts only on partly mobile layers (3.0 → 1.2 Gt/yr, significant). Other sources and
+changes that push the other way:
+- the latent cooling is gone, so thick crust is likely somewhat hotter at its base (see above;
+  the old cooling, though not physical for melt crystallising in the same column, acted as a
+  brake on this flux);
+- with K = 4 there are more layer boundaries to blur, and the bottom layer is thinner, so its
+  middle (by which it is judged) sits closer to the Moho and is hotter;
+- foundering removes mafic mass from a residue and so raises its felsic fraction above the
+  floor, creating up to ~0.5 Gt/yr of new fertile material (named in the plan review).
+- A minor inconsistency, not the cause: extracting pure felsic lowers φ by only (1 − f_res) per
+  unit, so a partly mobile layer converges to ~m·φ₀ / (1 − m·f_res) instead of m·φ₀ (+11–22%);
+  irrelevant at m = 1.
 
 So the churn is set by how fast mixing re-fertilises hot lower layers, a resolution effect, and
 by how much of the crust counts as fully mobile. A depletion state cannot remove it. Options,
@@ -270,10 +291,11 @@ fertile crust at 800–950 °C, with 20–50% melt, not all of the fertile part 
 Vielzeuf 1987, Vielzeuf & Montel 1994, Patiño Douce & Harris 1998); or keep layer boundaries
 sharper when columns mix.
 
-**Runtime.** On GitHub runners k4d is within noise of k2b (1212 against 1270 s, p = 0.31).
-Local, back to back on tktie (seed 0, 300 Myr, the same binary, `cores run 1`): K = 2 363 s and
-304 s, K = 4 293 s and 310 s (order K2, K4, K2, K4; the first run probably met other load).
-**K = 4 costs nothing measurable** (≲ 5%).
+**Runtime.** On GitHub runners k4d against k2d (the same code) 1212 against 1245 s (p = 0.30);
+runner batches dominate (seeds 0–3 and 4–7 differ by 100–250 s in every run set). Local, back to
+back on tktie (seed 0, 300 Myr, the same binary, `cores run 1`): K = 2 363 s and 304 s, K = 4
+293 s and 310 s (order K2, K4, K2, K4; the first run probably met other load): +2% without the
+first run, −10% with it. **No runtime cost of K = 4 detected** (resolution ~10%).
 
 **Caveats.** The runs differ from k2b in two ways at once (latent heat and depletion); k2d
 separates K but not those two. The depletion's bottom-layer effect is significant, its flux and
