@@ -33,8 +33,9 @@
 //! temperature gradients: the Coriolis force is small and gravity waves even out its temperature
 //! within a day), and the Hadley and Walker circulations bring heat into the air above bright,
 //! cold land. Every surface inside the Hadley cell therefore exchanges heat with the air of its
-//! latitude band (#65): `k (T_band − T)`, where `T_band` is the mean of the band's surfaces
-//! weighted like the exchange, so it only moves heat along the band and sums to zero (see
+//! latitude band (#65): `k (T_band − T)`, where `T_band` is the band's sea surface, which sets
+//! the free troposphere by convection. The heat comes from the band as a whole, evenly, so the
+//! coupling only moves heat along the band and sums to zero (see
 //! [`TemperatureParams::tropical_coupling`]). Without it, tropical land would have to balance its
 //! higher albedo with its own outgoing radiation and stay ~10 K colder than the sea beside it.
 //!
@@ -174,19 +175,19 @@ pub struct TemperatureParams {
     /// cell (Held & Hou, 1980) hold the air above a bright desert at the temperature of the air
     /// above the sea of its latitude; what limits the exchange of a surface with that air is its
     /// boundary layer: longwave radiation (`4 σ T³` ≈ 5.8 W/m²/K at 295 K) and sensible heat
-    /// (`ρ c_p C_H U` ≈ 1.2 · 1005 · 1.2e-3 · 5 m/s ≈ 7.2 W/m²/K; Garratt, 1992). Open water
-    /// also exchanges latent heat ([`Self::tropical_evaporative_coupling`]). Full strength
-    /// inside the Hadley cell, fading out over ±5° around its edge (see
-    /// [`tropical_coupling_weight`]); zero-sum within every band (see
-    /// [`TemperatureModel::update`]). Zero turns the coupling off.
+    /// (`ρ c_p C_H U` ≈ 1.2 · 1005 · 1.2e-3 · 5 m/s ≈ 7.2 W/m²/K; Garratt, 1992); 8–25 W/m²/K
+    /// is plausible for dry land. The sea sets the band's air and supplies the heat, spread
+    /// evenly over the band, so its own pattern along the band stays; lakes also exchange latent
+    /// heat ([`Self::tropical_evaporative_coupling`]). Full strength inside the Hadley cell,
+    /// fading out over ±5° around its edge (see [`tropical_coupling_weight`]); zero-sum within
+    /// every band (see `tropical_exchange`). Zero turns the coupling off.
     pub tropical_coupling: f64,
-    /// Latent heat exchange of open water (ocean and lakes) with the air of its band in the
-    /// tropical band coupling, as `ρ L C_E U` in W/m² per unit of specific humidity (1.2 kg/m³ ·
-    /// 2.5e6 J/kg · 1.2e-3 · 5 m/s): times the slope `dq_s/dT` of the saturation humidity at the
-    /// surface temperature it adds ~20 W/m²/K at 25 °C, ~30 at 32 °C, scaled by the open share of
-    /// the water. The convecting sea thereby sets the air of the band, as it sets the free
-    /// troposphere in the tropics. Land evaporates too, but the model has no soil moisture, so
-    /// land (bare on a barren planet) exchanges only dry heat.
+    /// Latent heat exchange of open lake water with the air of its band in the tropical band
+    /// coupling, as `ρ L C_E U` in W/m² per unit of specific humidity (1.2 kg/m³ · 2.5e6 J/kg ·
+    /// 1.2e-3 · 5 m/s): times the slope `dq_s/dT` of the saturation humidity at the surface
+    /// temperature it adds ~20 W/m²/K at 25 °C, ~30 at 32 °C, scaled by the open share of the
+    /// water. Land evaporates too, but the model has no soil moisture, so land (bare on a barren
+    /// planet) exchanges only dry heat.
     pub tropical_evaporative_coupling: f64,
     /// Length of the day in hours (#208): positive for a fixed day, 0 for the tidal history of
     /// [`crate::rotation::day_length`], which the start of a run sets
@@ -583,7 +584,7 @@ pub struct TemperatureFields {
     pub planetary_albedo: f64,
     /// Heat (global mean W/m²) that the tropical band coupling (#65,
     /// [`TemperatureParams::tropical_coupling`]) moved into the land over the last simulated
-    /// year of the update, from the sea and the lakes of the same bands.
+    /// year of the update, from the sea and the air of the same bands.
     pub tropical_land_heating: f64,
     /// What the tropical band coupling added to all surfaces together over the last simulated
     /// year (global mean W/m²): zero but for rounding, since it only moves heat along the bands.
@@ -1047,7 +1048,8 @@ impl TemperatureModel {
             .map(|latitude| tropical_coupling_weight(latitude.to_degrees(), &rotation))
             .collect();
         let mut coupled = vec![[TropicalSurface::default(); 3]; coarse_count];
-        let mut band_air = vec![0.0; bands];
+        let mut coupled_flux = vec![[0.0; 3]; coarse_count];
+        let mut tropical_air = vec![0.0; bands];
         // Heat the coupling moved into the land, and the sum over all surfaces (zero but for
         // rounding), in the last year (summed W/m² of the cells over cells and steps).
         let (mut coupling_land, mut coupling_sum) = (0.0, 0.0);
@@ -1392,6 +1394,8 @@ impl TemperatureModel {
                                         * open
                                         * saturation_humidity_slope(surface))
                         };
+                        // The sea sets the band's air and gives the heat through it; its
+                        // own pattern stays (see `tropical_exchange`).
                         *surfaces = [
                             TropicalSurface {
                                 share: land_fraction[cell],
@@ -1400,7 +1404,7 @@ impl TemperatureModel {
                             },
                             TropicalSurface {
                                 share: ocean_fraction[cell],
-                                conductance: water(self.ocean[cell], self.ocean_surface[cell]),
+                                conductance: 0.0,
                                 temperature: self.ocean_surface[cell],
                             },
                             TropicalSurface {
@@ -1410,7 +1414,13 @@ impl TemperatureModel {
                             },
                         ];
                     }
-                    tropical_band_air(&coupled, &self.band, &mut band_air);
+                    tropical_exchange(
+                        &coupled,
+                        &tropical,
+                        &self.band,
+                        &mut tropical_air,
+                        &mut coupled_flux,
+                    );
 
                     band_temperature.fill(0.0);
                     for cell in 0..coarse_count {
@@ -1448,9 +1458,7 @@ impl TemperatureModel {
                             (k * f, k * ocean_fraction[cell], k * lake_fraction[cell]);
                         // Exchange with the air of the band (#65), from the temperatures at the
                         // start of the substep, so that it sums to zero over the band.
-                        let air = band_air[self.band[cell]];
-                        let [land_exchange, ocean_exchange, lake_exchange] =
-                            coupled[cell].map(|s| s.conductance * (air - s.temperature));
+                        let [land_exchange, ocean_exchange, lake_exchange] = coupled_flux[cell];
                         if last_year {
                             coupling_land += f * land_exchange;
                             coupling_sum += f * land_exchange
@@ -1642,7 +1650,7 @@ impl TemperatureModel {
                 band_air[band].1 += 1.0;
             }
             // A band with little sea leans on the mean of all its surfaces instead.
-            const AIR_SHARE: f64 = 0.05;
+            const AIR_SHARE: f64 = FREE_AIR_SHARE;
             let free_air: Vec<f64> = (0..bands)
                 .map(|band| {
                     (band_sea[band].0 + AIR_SHARE * band_air[band].0)
@@ -2020,23 +2028,57 @@ struct TropicalSurface {
     temperature: f64,
 }
 
-/// The air of every latitude band that the tropical band coupling (#65) relaxes the band's
-/// surfaces to: the mean temperature of the `surfaces` of the band's coarse cells, weighted with
-/// their area shares times their conductances. With this weighting, the exchange
-/// `conductance (air − T)` of all surfaces of a band sums to zero over the band's area (the coarse
-/// cells count with equal areas, as everywhere in the model). A band without coupling gets 0,
-/// which no surface sees.
-fn tropical_band_air(surfaces: &[[TropicalSurface; 3]], band: &[usize], air: &mut [f64]) {
-    let mut weight = vec![0.0; air.len()];
-    air.fill(0.0);
-    for (cell, &b) in surfaces.iter().zip(band) {
-        for s in cell {
-            air[b] += s.share * s.conductance * s.temperature;
-            weight[b] += s.share * s.conductance;
-        }
+/// Share of the mean of all surfaces in the air of a latitude band beside its sea surface (the
+/// free troposphere of #33 and the tropical band coupling of #65): a band with little sea leans on
+/// the mean of all its surfaces instead.
+const FREE_AIR_SHARE: f64 = 0.05;
+
+/// The tropical band coupling (#65) of one substep. The air of every band, `air`, is the mean sea
+/// surface of its coarse cells (with [`FREE_AIR_SHARE`] of the mean of all their surfaces),
+/// weighted with the coupling `weight` of every cell: the convecting sea sets the free
+/// troposphere. Every surface exchanges `conductance (air − T)` with it (the sea has no
+/// conductance: it is the air's source). The atmosphere takes the heat that the band's land and
+/// lakes gain from the band as a whole, as the band transport does: every surface of a coupled
+/// cell gives the same W/m², times the cell's weight. `flux` receives the W/m² of the land,
+/// ocean and lake of every cell. The sum over every band's area is exactly zero (the coarse
+/// cells have equal areas, as everywhere in the model), and the sea keeps its own pattern
+/// along the band (only a uniform offset).
+fn tropical_exchange(
+    surfaces: &[[TropicalSurface; 3]],
+    weight: &[f64],
+    band: &[usize],
+    air: &mut [f64],
+    flux: &mut [[f64; 3]],
+) {
+    let bands = air.len();
+    let mut sea = vec![0.0; bands];
+    let mut sea_weight = vec![0.0; bands];
+    for ((cell, &w), &b) in surfaces.iter().zip(weight).zip(band) {
+        let mean: f64 = cell.iter().map(|s| s.share * s.temperature).sum();
+        sea[b] += w * (cell[1].share * cell[1].temperature + FREE_AIR_SHARE * mean);
+        sea_weight[b] += w * (cell[1].share + FREE_AIR_SHARE);
     }
-    for (air, &weight) in air.iter_mut().zip(&weight) {
-        *air = if weight > 0.0 { *air / weight } else { 0.0 };
+    for ((air, &sea), &weight) in air.iter_mut().zip(&sea).zip(&sea_weight) {
+        *air = if weight > 0.0 { sea / weight } else { 0.0 };
+    }
+    // What the land and lakes of every band gain, and the band's total weight.
+    let mut gain = vec![0.0; bands];
+    let mut total = vec![0.0; bands];
+    for (((cell, out), &w), &b) in surfaces.iter().zip(flux.iter_mut()).zip(weight).zip(band) {
+        for (s, out) in cell.iter().zip(out.iter_mut()) {
+            *out = s.conductance * (air[b] - s.temperature);
+            gain[b] += s.share * *out;
+        }
+        total[b] += w;
+    }
+    for ((out, &w), &b) in flux.iter_mut().zip(weight).zip(band) {
+        if w == 0.0 {
+            continue;
+        }
+        let uniform = -w * gain[b] / total[b];
+        for out in out.iter_mut() {
+            *out += uniform;
+        }
     }
 }
 
@@ -2830,7 +2872,8 @@ mod tests {
 
     #[test]
     fn tropical_coupling_sums_to_zero_along_every_band() {
-        // Arbitrary temperatures, surface shares and conductances in 6 bands of 40 cells.
+        // Arbitrary temperatures, surface shares, weights and conductances in 6 bands of 40
+        // cells; the last band is not coupled.
         let cells = 240;
         let mut seed = 12345u64;
         let mut random = || {
@@ -2840,42 +2883,61 @@ mod tests {
             (seed >> 11) as f64 / (1u64 << 53) as f64
         };
         let band: Vec<usize> = (0..cells).map(|c| c / 40).collect();
+        let weight: Vec<f64> = (0..cells)
+            .map(|c| if band[c] == 5 { 0.0 } else { random() })
+            .collect();
         let surfaces: Vec<[TropicalSurface; 3]> = (0..cells)
             .map(|c| {
                 let land = random();
                 let lake = (1.0 - land) * 0.3 * random();
                 let ocean = 1.0 - land - lake;
-                let on = if band[c] == 5 { 0.0 } else { 1.0 };
-                let surface = |share: f64, low: f64, span: f64, random: &mut dyn FnMut() -> f64| {
-                    TropicalSurface {
+                let mut surface =
+                    |share: f64, conductance: f64, low: f64, span: f64| TropicalSurface {
                         share,
-                        conductance: on * 40.0 * random(),
+                        conductance: weight[c] * conductance * random(),
                         temperature: low + span * random(),
-                    }
-                };
+                    };
                 [
-                    surface(land, -30.0, 70.0, &mut random),
-                    surface(ocean, -2.0, 32.0, &mut random),
-                    surface(lake, 0.0, 35.0, &mut random),
+                    surface(land, 13.0, -30.0, 70.0),
+                    surface(ocean, 0.0, -2.0, 32.0),
+                    surface(lake, 40.0, 0.0, 35.0),
                 ]
             })
             .collect();
         let mut air = vec![0.0; 6];
-        tropical_band_air(&surfaces, &band, &mut air);
+        let mut flux = vec![[0.0; 3]; cells];
+        tropical_exchange(&surfaces, &weight, &band, &mut air, &mut flux);
         let mut gained = [0.0; 6];
         let mut moved = [0.0; 6];
         for cell in 0..cells {
-            for s in &surfaces[cell] {
-                let flux = s.share * s.conductance * (air[band[cell]] - s.temperature);
-                gained[band[cell]] += flux;
-                moved[band[cell]] += flux.abs();
+            for (s, f) in surfaces[cell].iter().zip(flux[cell]) {
+                gained[band[cell]] += s.share * f;
+                moved[band[cell]] += (s.share * f).abs();
+            }
+            // The sea of a cell only gets the band's uniform share, scaled by the weight: its
+            // pattern along the band stays.
+            let uniform = flux[cell][1];
+            assert!(
+                (flux[cell][0]
+                    - uniform
+                    - surfaces[cell][0].conductance
+                        * (air[band[cell]] - surfaces[cell][0].temperature))
+                    .abs()
+                    < 1e-9
+            );
+            if weight[cell] > 0.0 && cell > 0 && band[cell - 1] == band[cell] {
+                let per_weight = |c: usize| flux[c][1] / weight[c];
+                assert!((per_weight(cell) - per_weight(cell - 1)).abs() < 1e-9);
             }
         }
         for b in 0..5 {
             assert!(moved[b] > 100.0, "{b}: {}", moved[b]);
             assert!(gained[b].abs() < 1e-12 * moved[b], "{b}: {}", gained[b]);
+            // The air is the weighted mean sea surface (with a little of all surfaces).
+            assert!((-2.0..30.0).contains(&air[b]), "{b}: {}", air[b]);
         }
         assert_eq!(gained[5], 0.0);
+        assert!(flux[200..].iter().all(|f| *f == [0.0; 3]));
     }
 
     #[test]
@@ -3042,7 +3104,8 @@ mod tests {
         // Alone, the bright land balances its sunlight with its own radiation and stays far
         // colder than the sea; the air of the band brings it close.
         assert!(alone < -8.0, "{alone}");
-        assert!(coupled > -5.0 && coupled < 2.0, "{coupled}");
+        assert!(coupled > -7.0 && coupled < 2.0, "{coupled}");
+        assert!(coupled - alone > 4.0, "{coupled} {alone}");
         // It keeps a seasonal cycle.
         assert!(
             coupled_range > 0.3 * alone_range,
