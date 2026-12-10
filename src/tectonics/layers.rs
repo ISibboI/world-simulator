@@ -50,6 +50,9 @@ pub struct Layers {
     len: u8,
     share: [f64; MAX_LAYERS],
     felsic: [f64; MAX_LAYERS],
+    /// Melt each layer has given up, per unit of its present mass (see
+    /// [`Layers::depletion_of`]).
+    extracted: [f64; MAX_LAYERS],
 }
 
 /// Where added crust goes in the receiving column.
@@ -79,6 +82,7 @@ impl Layers {
             len: 1,
             share: [0.0; MAX_LAYERS],
             felsic: [0.0; MAX_LAYERS],
+            extracted: [0.0; MAX_LAYERS],
         };
         layers.share[0] = 1.0;
         layers.felsic[0] = felsic.clamp(0.0, 1.0);
@@ -113,7 +117,7 @@ impl Layers {
     pub fn from_parts(parts: &[(f64, f64)]) -> Self {
         let mut profile = Profile::<{ MIX_CAPACITY }>::new();
         for &(share, felsic) in parts {
-            profile.push_bottom(share.max(0.0), share.max(0.0) * felsic.clamp(0.0, 1.0));
+            profile.push_bottom(share.max(0.0), share.max(0.0) * felsic.clamp(0.0, 1.0), 0.0);
         }
         profile.to_layers(MAX_LAYERS)
     }
@@ -156,10 +160,39 @@ impl Layers {
         self.felsic[index]
     }
 
+    /// Felsic melt the layer `index` (top first, #267) has given up, per unit of its present
+    /// mass. It is carried as a mass (mixed, merged and removed with the layer's material);
+    /// new crust has none.
+    pub fn extracted_of(&self, index: usize) -> f64 {
+        self.extracted[index]
+    }
+
+    /// Depletion of the bottom layer (see [`Layers::depletion_of`]).
+    pub fn bottom_depletion(&self, residual: f64) -> f64 {
+        self.depletion_of(self.count() - 1, residual)
+    }
+
+    /// Depletion of the layer `index` (#267): the share of its fertile felsic material (above
+    /// the refractory floor `residual`) that has left as melt, `e / (e + φ)` with `e` the
+    /// extracted melt and `φ` the fertile felsic mass it still has; 0 for a fertile layer, 1
+    /// for one drained to the floor by melting. Material at or below the floor (basalt,
+    /// cumulates, granulite) mixed in changes neither, so it leaves the depletion as it is;
+    /// fertile felsic material dilutes it.
+    pub fn depletion_of(&self, index: usize, residual: f64) -> f64 {
+        let extracted = self.extracted[index];
+        let fertile = (self.felsic[index] - residual).max(0.0);
+        if extracted + fertile > 0.0 {
+            extracted / (extracted + fertile)
+        } else {
+            0.0
+        }
+    }
+
     fn profile<const N: usize>(&self, mass: f64) -> Profile<N> {
         let mut profile = Profile::new();
-        for (share, felsic) in self.iter() {
-            profile.push_bottom(share * mass, share * mass * felsic);
+        for i in 0..self.count() {
+            let m = self.share[i] * mass;
+            profile.push_bottom(m, m * self.felsic[i], m * self.extracted[i]);
         }
         profile
     }
@@ -185,22 +218,24 @@ impl Layers {
         let mut profile = self.profile::<{ MIX_CAPACITY }>(mass);
         match placement {
             Placement::Top => {
-                for (share, felsic) in added.iter().rev() {
-                    profile.push_top(share * added_mass, share * added_mass * felsic);
+                for i in (0..added.count()).rev() {
+                    let (m, f, d) = added.part(i, added_mass);
+                    profile.push_top(m, f, d);
                 }
             }
             Placement::Bottom => {
-                for (share, felsic) in added.iter() {
-                    profile.push_bottom(share * added_mass, share * added_mass * felsic);
+                for i in 0..added.count() {
+                    let (m, f, d) = added.part(i, added_mass);
+                    profile.push_bottom(m, f, d);
                 }
             }
             Placement::Wrapped => {
-                for (index, (share, felsic)) in added.iter().enumerate() {
-                    let (m, f) = (share * added_mass, share * added_mass * felsic);
+                for index in 0..added.count() {
+                    let (m, f, d) = added.part(index, added_mass);
                     if index == 0 {
-                        profile.push_top(m, f);
+                        profile.push_top(m, f, d);
                     } else {
-                        profile.push_bottom(m, f);
+                        profile.push_bottom(m, f, d);
                     }
                 }
             }
@@ -209,6 +244,12 @@ impl Layers {
             }
         }
         *self = profile.to_layers(k);
+    }
+
+    /// Mass, felsic mass and extracted melt of the layer `index` of a column of `mass`.
+    fn part(&self, index: usize, mass: f64) -> (f64, f64, f64) {
+        let m = self.share[index] * mass;
+        (m, m * self.felsic[index], m * self.extracted[index])
     }
 
     /// Removes the top `fraction` (0 to 1) of the column's mass and returns the felsic mass
@@ -231,11 +272,10 @@ impl Layers {
         if fraction >= 1.0 {
             let felsic = self.felsic();
             // Nothing left: keep the composition of what went last.
-            *self = Self::uniform(if from_top {
-                self.bottom_felsic()
-            } else {
-                self.top_felsic()
-            });
+            let last = if from_top { self.count() - 1 } else { 0 };
+            let extracted = self.extracted[last];
+            *self = Self::uniform(self.felsic[last]);
+            self.extracted[0] = extracted;
             return felsic;
         }
         let mut profile = self.profile::<{ MAX_LAYERS }>(1.0);
@@ -253,6 +293,9 @@ impl Layers {
             } else {
                 0.0
             };
+            if profile.mass[i] > 0.0 {
+                profile.extracted[i] -= profile.extracted[i] * take / profile.mass[i];
+            }
             profile.mass[i] -= take;
             profile.felsic[i] -= felsic;
             removed += felsic;
@@ -269,6 +312,7 @@ impl Layers {
         let mut profile = self.profile::<{ MAX_LAYERS }>(1.0);
         let mafic = (profile.mass[index] - profile.felsic[index]).max(0.0);
         let amount = amount.clamp(0.0, mafic);
+        // The extracted melt stays with the felsic material, all of which stays.
         profile.mass[index] -= amount;
         if profile.total() > 0.0 {
             *self = profile.to_layers(MAX_LAYERS);
@@ -280,7 +324,8 @@ impl Layers {
 
     /// Moves `amount` (a fraction of the column's mass) of felsic material from the layer
     /// `index` into the top layer (melt rising through the crust), at most the layer's felsic
-    /// part; returns the amount moved. Mass and felsic mass of the column are unchanged.
+    /// part, and records it as the residue's extracted melt; returns the amount moved. The melt
+    /// arrives fertile. Mass and felsic mass of the column are unchanged.
     pub fn move_felsic_up(&mut self, index: usize, amount: f64) -> f64 {
         if index == 0 || index >= self.count() {
             return 0.0;
@@ -292,6 +337,7 @@ impl Layers {
         }
         profile.mass[index] -= amount;
         profile.felsic[index] -= amount;
+        profile.extracted[index] += amount;
         profile.mass[0] += amount;
         profile.felsic[0] += amount;
         *self = profile.to_layers(MAX_LAYERS);
@@ -306,6 +352,9 @@ impl Layers {
         let mut left = amount.max(0.0);
         for index in 0..profile.len {
             let taken = left.min(profile.felsic[index]);
+            if profile.mass[index] > 0.0 {
+                profile.extracted[index] *= (1.0 - taken / profile.mass[index]).max(0.0);
+            }
             profile.mass[index] -= taken;
             profile.felsic[index] -= taken;
             left -= taken;
@@ -342,6 +391,8 @@ struct Profile<const N: usize> {
     len: usize,
     mass: [f64; N],
     felsic: [f64; N],
+    /// Extracted melt (see [`Layers::extracted_of`]).
+    extracted: [f64; N],
 }
 
 impl<const N: usize> Profile<N> {
@@ -350,6 +401,7 @@ impl<const N: usize> Profile<N> {
             len: 0,
             mass: [0.0; N],
             felsic: [0.0; N],
+            extracted: [0.0; N],
         }
     }
 
@@ -357,23 +409,26 @@ impl<const N: usize> Profile<N> {
         self.mass[..self.len].iter().sum()
     }
 
-    fn push_bottom(&mut self, mass: f64, felsic: f64) {
+    fn push_bottom(&mut self, mass: f64, felsic: f64, extracted: f64) {
         if self.len == N {
             self.merge_to(N - 1);
         }
         self.mass[self.len] = mass;
         self.felsic[self.len] = felsic;
+        self.extracted[self.len] = extracted;
         self.len += 1;
     }
 
-    fn push_top(&mut self, mass: f64, felsic: f64) {
+    fn push_top(&mut self, mass: f64, felsic: f64, extracted: f64) {
         if self.len == N {
             self.merge_to(N - 1);
         }
         self.mass.copy_within(0..self.len, 1);
         self.felsic.copy_within(0..self.len, 1);
+        self.extracted.copy_within(0..self.len, 1);
         self.mass[0] = mass;
         self.felsic[0] = felsic;
+        self.extracted[0] = extracted;
         self.len += 1;
     }
 
@@ -401,8 +456,10 @@ impl<const N: usize> Profile<N> {
             }
             self.mass[best] += self.mass[best + 1];
             self.felsic[best] += self.felsic[best + 1];
+            self.extracted[best] += self.extracted[best + 1];
             self.mass.copy_within(best + 2..self.len, best + 1);
             self.felsic.copy_within(best + 2..self.len, best + 1);
+            self.extracted.copy_within(best + 2..self.len, best + 1);
             self.len -= 1;
         }
     }
@@ -417,7 +474,7 @@ impl<const N: usize> Profile<N> {
         if a <= 0.0 {
             let mut out = Self::new();
             for i in 0..other.len {
-                out.push_bottom(other.mass[i], other.felsic[i]);
+                out.push_bottom(other.mass[i], other.felsic[i], other.extracted[i]);
             }
             return out;
         }
@@ -448,7 +505,15 @@ impl<const N: usize> Profile<N> {
             } else {
                 0.0
             };
-            out.push_bottom((a + b) * interval, a * interval * fa + b * interval * fb);
+            let (pa, pb) = (
+                ratio(self.extracted[i], self.mass[i]),
+                ratio(other.extracted[j], other.mass[j]),
+            );
+            out.push_bottom(
+                (a + b) * interval,
+                a * interval * fa + b * interval * fb,
+                a * interval * pa + b * interval * pb,
+            );
             if last_a && last_b {
                 break;
             }
@@ -479,6 +544,10 @@ impl<const N: usize> Profile<N> {
             .unwrap_or(0);
         out.felsic[largest] =
             (out.felsic[largest] + felsic_target - felsic).clamp(0.0, out.mass[largest]);
+        let extracted_target: f64 = self.extracted[..self.len].iter().sum::<f64>()
+            + other.extracted[..other.len].iter().sum::<f64>();
+        let extracted: f64 = out.extracted[..out.len].iter().sum();
+        out.extracted[largest] = (out.extracted[largest] + extracted_target - extracted).max(0.0);
         out
     }
 
@@ -491,6 +560,7 @@ impl<const N: usize> Profile<N> {
             len: 0,
             share: [0.0; MAX_LAYERS],
             felsic: [0.0; MAX_LAYERS],
+            extracted: [0.0; MAX_LAYERS],
         };
         if total <= 0.0 || self.len == 0 {
             let felsic = if self.len > 0 && self.mass[0] > 0.0 {
@@ -507,10 +577,16 @@ impl<const N: usize> Profile<N> {
             let n = usize::from(layers.len);
             layers.share[n] = self.mass[index] / total;
             layers.felsic[n] = (self.felsic[index] / self.mass[index]).clamp(0.0, 1.0);
+            layers.extracted[n] = (self.extracted[index] / self.mass[index]).max(0.0);
             layers.len += 1;
         }
         layers
     }
+}
+
+/// `a / b`, 0 for an empty `b`.
+fn ratio(a: f64, b: f64) -> f64 {
+    if b > 0.0 { a / b } else { 0.0 }
 }
 
 /// Accumulates columns mixed laterally (many contributors: the deforming sheet, healed gaps,
@@ -539,7 +615,7 @@ impl LayerMix {
         self.profile = if self.profile.len == 0 {
             let mut profile = Profile::new();
             for i in 0..added.len {
-                profile.push_bottom(added.mass[i], added.felsic[i]);
+                profile.push_bottom(added.mass[i], added.felsic[i], added.extracted[i]);
             }
             profile
         } else {
@@ -594,9 +670,112 @@ mod tests {
     fn assert_valid(layers: &Layers) {
         let sum: f64 = layers.iter().map(|(share, _)| share).sum();
         assert!((sum - 1.0).abs() < 1e-12, "{layers:?}");
-        for (share, felsic) in layers.iter() {
+        for (index, (share, felsic)) in layers.iter().enumerate() {
             assert!(share > 0.0 && (0.0..=1.0).contains(&felsic), "{layers:?}");
+            assert!(layers.extracted_of(index) >= 0.0, "{layers:?}");
+            assert!((0.0..=1.0).contains(&layers.depletion_of(index, LOWER_FELSIC)));
         }
+    }
+
+    fn extracted_mass(mass: f64, layers: &Layers) -> f64 {
+        mass * layers
+            .iter()
+            .enumerate()
+            .map(|(i, (share, _))| share * layers.extracted_of(i))
+            .sum::<f64>()
+    }
+
+    /// A random stack with random depletions (the residue of melting in its lower layers).
+    fn depleted(rng: &mut rand::rngs::ChaCha8Rng) -> Layers {
+        use rand::RngExt;
+        let mut layers = Layers::from_parts(&[
+            (rng.random_range(0.0..1.0), rng.random_range(0.0..1.0)),
+            (rng.random_range(0.0..1.0), rng.random_range(0.0..1.0)),
+            (rng.random_range(0.0..1.0), rng.random_range(0.0..1.0)),
+        ]);
+        for index in 1..layers.count() {
+            let amount = rng.random_range(0.0..0.1);
+            layers.move_felsic_up(index, amount);
+        }
+        layers
+    }
+
+    /// Extracted melt is carried as a mass (#267): mixing, placements and merges conserve it,
+    /// removal takes it in proportion, and the depletion stays within 0 to 1.
+    #[test]
+    fn extracted_melt_is_conserved() {
+        use rand::rngs::ChaCha8Rng;
+        use rand::{RngExt, SeedableRng};
+        let mut rng = ChaCha8Rng::seed_from_u64(2671);
+        for k in 1..=MAX_LAYERS {
+            let mut layers = depleted(&mut rng);
+            layers.merge_to(k);
+            let mut mass = 1.0;
+            let mut d = extracted_mass(mass, &layers);
+            let mut mix = LayerMix::default();
+            let (mut mix_mass, mut mix_d) = (0.0, 0.0);
+            for _ in 0..300 {
+                let other = depleted(&mut rng);
+                let added = rng.random_range(0.0..1.0);
+                let placement = [
+                    Placement::Top,
+                    Placement::Bottom,
+                    Placement::Wrapped,
+                    Placement::Mixed,
+                ][rng.random_range(0..4)];
+                layers.add(mass, added, &other, placement, k);
+                mass += added;
+                d += extracted_mass(added, &other);
+                assert_valid(&layers);
+                assert!((extracted_mass(mass, &layers) - d).abs() < 1e-9 * mass);
+                // Erosion takes the top layers' depletion with them.
+                let removed = rng.random_range(0.0..0.5);
+                let before = layers;
+                layers.remove_top(removed);
+                let mut left = removed;
+                for (i, (share, _)) in before.iter().enumerate() {
+                    let take = left.min(share);
+                    d -= mass * take * before.extracted_of(i);
+                    left -= take;
+                }
+                mass *= 1.0 - removed;
+                assert!((extracted_mass(mass, &layers) - d).abs() < 1e-9);
+                mix.add(added, &other);
+                mix_mass += added;
+                mix_d += extracted_mass(added, &other);
+            }
+            let mixed = mix.layers(k);
+            assert_valid(&mixed);
+            assert!((extracted_mass(mix_mass, &mixed) - mix_d).abs() < 1e-9 * mix_mass);
+        }
+        // Melt arrives fertile; the residue records it.
+        let mut layers = Layers::from_parts(&[(0.5, 0.9), (0.5, 0.6)]);
+        layers.move_felsic_up(1, 0.1);
+        assert_eq!(layers.extracted_of(0), 0.0);
+        assert!((layers.extracted_of(1) - 0.1 / 0.4).abs() < 1e-12);
+        // Per unit of the residue's mass 0.25 extracted and 0.5 − 0.2 fertile left.
+        assert!((layers.depletion_of(1, LOWER_FELSIC) - 0.25 / 0.55).abs() < 1e-12);
+        // Basalt mixed in leaves the depletion as it is (nothing fertile added) …
+        let mut diluted = layers;
+        diluted.add(
+            1.0,
+            0.2,
+            &Layers::uniform(LOWER_FELSIC),
+            Placement::Bottom,
+            1,
+        );
+        let mut merged = layers;
+        merged.merge_to(1);
+        assert!(
+            (diluted.depletion_of(0, LOWER_FELSIC) - merged.depletion_of(0, LOWER_FELSIC)).abs()
+                < 1e-12
+        );
+        // … granite dilutes it.
+        let mut fresh = layers;
+        fresh.add(1.0, 0.2, &Layers::uniform(0.9), Placement::Bottom, 1);
+        assert!(fresh.depletion_of(0, LOWER_FELSIC) < merged.depletion_of(0, LOWER_FELSIC) - 0.01);
+        // New crust is fertile.
+        assert_eq!(Layers::differentiated(0.5).extracted_of(1), 0.0);
     }
 
     #[test]

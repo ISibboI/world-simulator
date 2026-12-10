@@ -430,6 +430,7 @@ mod tests {
             sea_floor_age: age,
             top_felsic: f32::NAN,
             bottom_felsic: f32::NAN,
+            bottom_depletion: f32::NAN,
             moho_temperature: f32::NAN,
         }
     }
@@ -525,6 +526,7 @@ mod tests {
                 sea_floor_age: f32::NAN,
                 top_felsic: f32::NAN,
                 bottom_felsic: f32::NAN,
+                bottom_depletion: f32::NAN,
                 moho_temperature: f32::NAN,
                 ..cell(20.0, Kind::Oceanic, 0)
             },

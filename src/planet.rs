@@ -1102,9 +1102,10 @@ impl Planet {
             }
             add(u64::from(owner.plate) << 32 | u64::from(owner.local));
             // The layers and the thermal state of the crust (#267).
-            for (share, felsic) in crust.layers.iter() {
+            for (index, (share, felsic)) in crust.layers.iter().enumerate() {
                 add(share.to_bits());
                 add(felsic.to_bits());
+                add(crust.layers.extracted_of(index).to_bits());
             }
             let moho = crust.moho_temperature;
             add(if moho.is_nan() { f64::NAN } else { moho }.to_bits());

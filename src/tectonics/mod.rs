@@ -153,8 +153,9 @@ pub struct TectonicParams {
     /// mature into continental crust once they have thickened.
     pub oceanic_arc_felsic: f64,
     /// Most layers of the crust a sample keeps (#267, 1 to [`MAX_LAYERS`]; see
-    /// [`Layers`]): continents start with 2, a felsic-dominated upper over a mafic-dominated
-    /// lower layer. With 1 the crust is one well-mixed column (as before #267, except that
+    /// [`Layers`]; default 4, Sebastian 2026-12-10): continents start with 2, a
+    /// felsic-dominated upper over a mafic-dominated lower layer, and stacks grow up to this
+    /// many as material is added on top and at the base. With 1 the crust is one well-mixed column (as before #267, except that
     /// erosion took its mean composition then too).
     pub crust_layers: usize,
     /// Sediment buried deeper than this (bulk thickness, m) metamorphoses into felsic crust (greenschist facies, ~250–300 °C at 10–12 km under
@@ -374,7 +375,7 @@ impl Default for TectonicParams {
             arc_crust_per_subduction: 500.0,
             subduction_erosion: 300.0,
             oceanic_arc_felsic: 0.25,
-            crust_layers: 2,
+            crust_layers: 4,
             metamorphic_depth: 11_000.0,
             metamorphic_decarbonation: 0.5,
             arc_profile: vec![0.0, 1.0, 0.5],

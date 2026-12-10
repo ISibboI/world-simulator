@@ -2,8 +2,8 @@
 //! encoding of a frame as a keyframe or as the difference to the previous one, compressed with
 //! lz4 ([`encode`], [`decode`]).
 //!
-//! Each attribute of [`CellInfo`] becomes a channel of 1 or 2 bytes per cell (69 bytes per cell
-//! instead of 184, see [`CHANNELS`]). A 2-byte channel is stored as two planes, the low bytes of
+//! Each attribute of [`CellInfo`] becomes a channel of 1 or 2 bytes per cell (70 bytes per cell
+//! instead of 188, see [`CHANNELS`]). A 2-byte channel is stored as two planes, the low bytes of
 //! all cells and then the high bytes, so that the high bytes, which rarely change, form long runs.
 //! A delta frame is the byte-wise difference (wrapping) of its planes to those of the previous
 //! frame: zero where nothing changed. lz4 then compresses the runs.
@@ -52,7 +52,7 @@ impl Code {
 }
 
 /// The channels in the order of the planes: the attributes of [`CellInfo`] in its order.
-const CHANNELS: [Code; 46] = [
+const CHANNELS: [Code; 47] = [
     // Elevation: 1 m, ±32 km.
     Code::Signed(1.0),
     // Crust thickness: 10 m, up to 655 km.
@@ -147,6 +147,8 @@ const CHANNELS: [Code; 46] = [
     Code::Share,
     // Moho temperature: 0.5 K, ±16000 °C.
     Code::Signed(0.5),
+    // Depletion of the bottom crust layer (#267).
+    Code::Share,
 ];
 
 /// The channels of the integer attributes: plate, flags, drainage and climate class.
@@ -228,6 +230,7 @@ fn attributes(cell: &CellInfo) -> [f32; CHANNELS.len()] {
         cell.top_felsic,
         cell.bottom_felsic,
         cell.moho_temperature,
+        cell.bottom_depletion,
     ]
 }
 
@@ -453,6 +456,7 @@ impl Planes {
                     top_felsic: value(43),
                     bottom_felsic: value(44),
                     moho_temperature: value(45),
+                    bottom_depletion: value(46),
                 }
             })
             .collect()
@@ -477,7 +481,7 @@ pub struct State {
 }
 
 /// Version of the format, the first byte of every frame.
-const VERSION: u8 = 20;
+const VERSION: u8 = 21;
 /// Bytes per plate: its rotation (angular velocity), id and orientation.
 pub const PLATE_BYTES: usize = 32;
 /// Bytes before the compressed part: version, kind, time, cells, plates and the global state
@@ -720,6 +724,7 @@ mod tests {
             },
             top_felsic: (index % 11) as f32 / 10.0,
             bottom_felsic: (index % 5) as f32 / 4.0,
+            bottom_depletion: (index % 7) as f32 / 6.0,
             moho_temperature: if index.is_multiple_of(4) {
                 f32::NAN
             } else {
@@ -748,6 +753,11 @@ mod tests {
             (original.sea_floor_age, decoded.sea_floor_age, 0.125),
             (original.top_felsic, decoded.top_felsic, 0.5 / 254.0),
             (original.bottom_felsic, decoded.bottom_felsic, 0.5 / 254.0),
+            (
+                original.bottom_depletion,
+                decoded.bottom_depletion,
+                0.5 / 254.0,
+            ),
             (original.moho_temperature, decoded.moho_temperature, 0.25),
             (original.sediment, decoded.sediment, 0.5),
             (original.orogenic, decoded.orogenic, 0.5 / 254.0),
@@ -889,7 +899,7 @@ mod tests {
         for (original, decoded) in original.iter().zip(&decoded) {
             assert_close(original, decoded);
         }
-        assert_eq!(BYTES_PER_CELL, 69);
+        assert_eq!(BYTES_PER_CELL, 70);
     }
 
     #[test]

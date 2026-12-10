@@ -132,6 +132,11 @@ pub struct EclogiteParams {
     /// the dry granulite of the lower crust (Rudnick & Gao's mafic lower crust, the lower layer
     /// of the start continents). Only felsic material above it is fertile.
     pub residual_felsic: f64,
+    /// Whether melting depletes the layers (#267, Sebastian 2026-12-10): a layer that has given
+    /// up the melt of a temperature does not melt again until it gets hotter or fertile
+    /// material is mixed into it (`eclogite.depletion=0` drains it again every step, as
+    /// before).
+    pub depletion: bool,
 }
 
 /// Mantle potential temperature (°C) that the plate model of the oceanic heat flow (GDH1)
@@ -194,6 +199,7 @@ impl Default for EclogiteParams {
             mafic_melt_fraction: 0.4,
             melt_segregation_time: 1.0,
             residual_felsic: LOWER_FELSIC,
+            depletion: true,
         }
     }
 }
@@ -224,6 +230,7 @@ impl EclogiteParams {
             "mafic_melt_fraction" => self.mafic_melt_fraction = value.clamp(0.0, 1.0),
             "melt_segregation_time" => self.melt_segregation_time = value.max(0.0),
             "residual_felsic" => self.residual_felsic = value.clamp(0.0, 1.0),
+            "depletion" => self.depletion = value != 0.0,
             _ => anyhow::bail!("unknown eclogite parameter {name}"),
         }
         Ok(())
@@ -396,11 +403,29 @@ pub fn relax_moho_temperature(params: &EclogiteParams, crust: &mut Crust, steady
 /// Felsic melting at the base of hot crust (#267) for `dt` Myr: with a linear geotherm from
 /// the surface to the Moho temperature, the fertile felsic material (above
 /// [`EclogiteParams::residual_felsic`]) deeper than the felsic solidus is mobile in proportion
-/// to its overstep (fully above the solidus plus the melting range) and rises into the top
+/// to its overstep `m` (fully above the solidus plus the melting range) and rises into the top
 /// layer with the segregation time. Each layer melts by the temperature at its middle (its
-/// composition is uniform; judged by its hot base alone it would drain whole over many steps). Returns the felsic mass moved (kg/m²).
-/// Mass and felsic mass of the column are unchanged; the composition of the layers changes.
-pub fn melt_felsic(params: &EclogiteParams, crust: &mut Crust, dt: f64) -> f64 {
+/// composition is uniform; judged by its hot base alone it would drain whole over many steps).
+///
+/// With [`EclogiteParams::depletion`], `m` is the degree of melting a layer can give up at that
+/// temperature: a layer of depletion δ = e / (e + φ) (see [`super::Layers::depletion_of`]; `e`
+/// the melt it has given up, `φ` its fertile felsic mass left) melts only while `m > δ`; its
+/// depletion rises towards `m` with the segregation time, `δ' = δ + (m − δ) (1 − e^{−dt/t_seg})`,
+/// so it gives up the share `(δ' − δ) / (1 − δ)` of the fertile felsic material it still has,
+/// which is added to `e`. The residue does not melt again at the same temperature (dehydration
+/// melting exhausts the hydrous minerals; the residual granulite is refractory until hotter);
+/// fertile felsic material mixed into it melts by `m`, basalt, cumulates or granulite mixed into
+/// it change nothing. Without it the layer gives up the share `m (1 − e^{−dt/t_seg})` of its
+/// fertile material every step and drains to the floor at any overstep (the churn of
+/// `notes/issue-267/results.md` §8).
+///
+/// The melt crystallises in the same column (in the top layer), so the latent heat it took at
+/// depth is released there: the column's heat content and the Moho temperature are not changed
+/// (#267, Sebastian 2026-12-10; the base would cool only transiently, within the thermal time
+/// constant). Returns the felsic mass moved (kg/m²) in total and from layers that are fully
+/// mobile (`m = 1`, a diagnostic). Mass and felsic mass of the column are unchanged; the
+/// composition of the layers changes.
+pub fn melt_felsic(params: &EclogiteParams, crust: &mut Crust, dt: f64) -> (f64, f64) {
     let t = crust.moho_temperature;
     let h = crust.thickness;
     if !params.basal_melting
@@ -410,13 +435,13 @@ pub fn melt_felsic(params: &EclogiteParams, crust: &mut Crust, dt: f64) -> f64 {
         || t <= params.felsic_solidus
         || crust.layers.count() < 2
     {
-        return 0.0;
+        return (0.0, 0.0);
     }
     let mass = h * crust.density;
     let rise = -math::exp_m1(-dt / params.melt_segregation_time.max(1e-9));
     let gradient = (t - SURFACE_TEMPERATURE) / h;
     let solidus_depth = (params.felsic_solidus - SURFACE_TEMPERATURE) / gradient;
-    let mut moved = 0.0;
+    let (mut moved, mut full) = (0.0, 0.0);
     // Layer boundaries before any change, from the bottom (moving felsic mass from layer i
     // into layer 0 keeps the indices of the layers above i).
     let mut bounds = [(0.0, 0.0); MAX_LAYERS];
@@ -438,26 +463,24 @@ pub fn melt_felsic(params: &EclogiteParams, crust: &mut Crust, dt: f64) -> f64 {
         let mobile =
             ((temperature - params.felsic_solidus) / params.felsic_melting_range).clamp(0.0, 1.0);
         // Only the felsic material above the residual granulite is fertile.
-        let felsic = crust.layers.share(index)
+        let fertile = crust.layers.share(index)
             * (crust.layers.felsic_of(index) - params.residual_felsic).max(0.0);
-        let fraction = crust.layers.move_felsic_up(index, felsic * mobile * rise);
+        let amount = if params.depletion {
+            let depletion = crust.layers.depletion_of(index, params.residual_felsic);
+            if mobile <= depletion || depletion >= 1.0 {
+                continue;
+            }
+            fertile * (mobile - depletion) * rise / (1.0 - depletion)
+        } else {
+            fertile * mobile * rise
+        };
+        let fraction = crust.layers.move_felsic_up(index, amount);
         moved += fraction * mass;
+        if mobile >= 1.0 {
+            full += fraction * mass;
+        }
     }
-    moved
-}
-
-/// Latent heat of crystallisation of silicate melt (J/kg) and heat capacity of crust
-/// (J/(kg K)).
-const LATENT_HEAT: f64 = 3.5e5;
-const HEAT_CAPACITY: f64 = 1100.0;
-
-/// Lowers the Moho temperature of `crust` by the latent heat of `melt` (kg/m²) taken from the
-/// column (#267): melting 5% of a column cools it by ~16 K.
-fn cool_by_melting(crust: &mut Crust, melt: f64) {
-    let mass = crust.thickness * crust.density;
-    if melt > 0.0 && mass > 0.0 && crust.moho_temperature.is_finite() {
-        crust.moho_temperature -= LATENT_HEAT / HEAT_CAPACITY * melt / mass;
-    }
+    (moved, full)
 }
 
 /// Melt fraction of mafic crust at `temperature` (°C, #267).
@@ -479,13 +502,15 @@ pub fn felsic_density() -> f64 {
 
 /// What the deep-crust pass of a step did to one sample: crystalline mass that foundered
 /// (kg/m², the residue that left the crust), carbon of the altered crust that left with it
-/// (mol/m²), felsic melt that rose from the lower layers into the top layer, and tonalitic melt
+/// (mol/m²), felsic melt that rose from the lower layers into the top layer (and the part of it
+/// from fully mobile layers), and tonalitic melt
 /// of foundering eclogite that stayed in the crust as felsic material (kg/m², #267).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Foundered {
     pub mass: f64,
     pub altered: f64,
     pub felsic_melt: f64,
+    pub felsic_melt_full: f64,
     pub mafic_melt: f64,
 }
 
@@ -510,14 +535,14 @@ pub(super) fn founder(
     let steady = moho_temperature(params, crust, time, mantle);
     relax_moho_temperature(params, crust, steady, dt);
     let temperature = crust.moho_temperature;
-    let felsic_melt = melt_felsic(params, crust, dt);
-    cool_by_melting(crust, felsic_melt);
+    let (felsic_melt, felsic_melt_full) = melt_felsic(params, crust, dt);
     let depth = transition_depth(params, crust, temperature);
     let eclogite = mafic_below(crust, depth);
     let total: f64 = eclogite.iter().sum();
     if total <= 0.0 {
         return Foundered {
             felsic_melt,
+            felsic_melt_full,
             ..Foundered::default()
         };
     }
@@ -526,6 +551,7 @@ pub(super) fn founder(
     if fraction <= 0.0 {
         return Foundered {
             felsic_melt,
+            felsic_melt_full,
             ..Foundered::default()
         };
     }
@@ -533,12 +559,14 @@ pub(super) fn founder(
     let removed = eclogite.map(|thickness| thickness * fraction);
     let foundered = crust.remove_mafic(&removed, MAFIC_DENSITY.max(crust.density));
     let melt = foundered * mafic_melt_fraction(params, temperature);
+    // The tonalitic melt crystallises in the column too: no net latent heat (see
+    // `melt_felsic`).
     crust.add_felsic_melt(melt, felsic_density());
-    cool_by_melting(crust, melt);
     Foundered {
         mass: before.thickness * before.density - crust.thickness * crust.density,
         altered: before.altered_carbon() - crust.altered_carbon(),
         felsic_melt,
+        felsic_melt_full,
         mafic_melt: melt,
     }
 }
@@ -577,6 +605,7 @@ impl Simulation {
                 total.mass += foundered.mass;
                 total.altered += foundered.altered;
                 total.felsic_melt += foundered.felsic_melt;
+                total.felsic_melt_full += foundered.felsic_melt_full;
                 total.mafic_melt += foundered.mafic_melt;
                 if origin {
                     continental += foundered.mass;
@@ -588,6 +617,7 @@ impl Simulation {
             self.ledger.foundered_continental -= continental;
         }
         self.ledger.felsic_melt += total.felsic_melt;
+        self.ledger.felsic_melt_full += total.felsic_melt_full;
         self.ledger.mafic_melt += total.mafic_melt;
         self.trench_sediment.altered_foundered += total.altered;
     }
@@ -820,7 +850,7 @@ mod tests {
         stacked.moho_temperature = 1100.0;
         let (mass, felsic) = (stacked.thickness * stacked.density, stacked.felsic_mass());
         let top = stacked.layers.top_felsic();
-        let moved = melt_felsic(&params, &mut stacked, 1.0);
+        let (moved, _) = melt_felsic(&params, &mut stacked, 1.0);
         assert!(moved > 0.0);
         assert!(stacked.layers.top_felsic() > top);
         assert!((stacked.thickness * stacked.density / mass - 1.0).abs() < 1e-12);
@@ -830,10 +860,10 @@ mod tests {
             moho_temperature: 900.0,
             ..continent(60e3, time)
         };
-        assert!(melt_felsic(&params, &mut residual, 1.0) < 1e-3);
+        assert!(melt_felsic(&params, &mut residual, 1.0).0 < 1e-3);
         // Cold crust does not melt.
         stacked.moho_temperature = 650.0;
-        assert_eq!(melt_felsic(&params, &mut stacked, 1.0), 0.0);
+        assert_eq!(melt_felsic(&params, &mut stacked, 1.0).0, 0.0);
         // Hot foundering: a melt fraction of the eclogite stays as felsic crust.
         let mut hot = continent(65e3, time);
         let before = hot;
@@ -850,6 +880,76 @@ mod tests {
         );
         assert!(mafic_melt_fraction(&params, 1000.0) > 0.39);
         assert_eq!(mafic_melt_fraction(&params, 840.0), 0.0);
+    }
+
+    /// Depletion (#267): at a constant temperature a hot layer gives up a finite amount of melt
+    /// and then nothing, more when it gets hotter; without depletion it drains every step;
+    /// fresh fertile crust mixed into a depleted layer melts again.
+    #[test]
+    fn depleted_layers_do_not_melt_again() {
+        let time = 1000.0;
+        let underthrust = || {
+            let mut stacked = continent(35e3, time);
+            stacked.add_crust_with(
+                &crate::tectonics::crust::AddedCrust {
+                    thickness: 30e3,
+                    density: crate::isostasy::CONTINENTAL_DENSITY,
+                    layers: Layers::continental(),
+                    metasediment: 0.0,
+                    carbon: CrustCarbon::NONE,
+                    moho_temperature: f64::NAN,
+                    placement: crate::tectonics::Placement::Bottom,
+                },
+                f64::INFINITY,
+                4,
+            );
+            // Hot enough that the underthrust upper crust is partly (not fully) mobile.
+            stacked.moho_temperature = 820.0;
+            stacked
+        };
+        let params = EclogiteParams::default();
+        let mut crust = underthrust();
+        let felsic = crust.felsic_mass();
+        let mut total = 0.0;
+        let mut last = 0.0;
+        for _ in 0..50 {
+            last = melt_felsic(&params, &mut crust, 1.0).0;
+            total += last;
+            assert!((crust.felsic_mass() / felsic - 1.0).abs() < 1e-12);
+            for index in 0..crust.layers.count() {
+                let depletion = crust.layers.depletion_of(index, params.residual_felsic);
+                assert!((0.0..=1.0).contains(&depletion));
+            }
+        }
+        assert!(total > 0.0);
+        assert!(last < 1e-6 * total, "still melting: {last} of {total}");
+        // Hotter: it melts again.
+        crust.moho_temperature = 900.0;
+        assert!(melt_felsic(&params, &mut crust, 1.0).0 > 0.0);
+        // Without depletion the same column keeps draining far more.
+        let old = EclogiteParams {
+            depletion: false,
+            ..EclogiteParams::default()
+        };
+        let mut drained = underthrust();
+        let drained_total: f64 = (0..50)
+            .map(|_| melt_felsic(&old, &mut drained, 1.0).0)
+            .sum();
+        assert!(drained_total > 1.2 * total, "{drained_total} vs {total}");
+        // Fresh fertile crust mixed into the depleted column melts.
+        let mut mixed = crust;
+        mixed.moho_temperature = 820.0;
+        let mass = mixed.thickness * mixed.density;
+        let mut probe = mixed;
+        let before = melt_felsic(&params, &mut probe, 1.0).0;
+        mixed.layers.add(
+            mass,
+            mass,
+            &Layers::from_parts(&[(0.5, 0.2), (0.5, 0.9)]),
+            crate::tectonics::Placement::Mixed,
+            4,
+        );
+        assert!(melt_felsic(&params, &mut mixed, 1.0).0 > before + 1e-6 * mass);
     }
 
     /// Foundering removes only mafic mass below the transition, keeps the felsic mass,

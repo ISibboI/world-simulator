@@ -900,6 +900,8 @@ fn log_composition(
     // bottom layers and the top layer's share, the mean Moho temperature, and the melt and
     // foundering since the last snapshot.
     let (mut top, mut bottom, mut share, mut moho, mut mass) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    let (mut bottom_mass, mut depletion) = (0.0, 0.0);
+    let residual = simulation.params().eclogite.residual_felsic;
     let mut thick_moho = (0.0, 0.0);
     for cell in 0..simulation.mesh().len() as u32 {
         let crust = simulation.surface_crust(cell);
@@ -917,6 +919,8 @@ fn log_composition(
             0.0
         };
         bottom += m * lower * layers.bottom_felsic();
+        bottom_mass += m * lower;
+        depletion += m * lower * layers.bottom_depletion(residual);
         mass += m;
         if crust.moho_temperature.is_finite() {
             moho += m * crust.moho_temperature;
@@ -926,7 +930,6 @@ fn log_composition(
             }
         }
     }
-    let lower_mass = mass - share;
     let rate = |now: f64, before: f64| (now - before) * cell_area / 1e12 / years;
     let ledger = &statistics.ledger;
     let bins: Vec<String> = ledger
@@ -937,15 +940,17 @@ fn log_composition(
         .collect();
     info!(
         "    layers: continental top layer felsic {:.3} ({:.2} of the mass), bottom layer felsic \
-         {:.3} | Moho {:.0} °C, > 50 km {:.0} °C | felsic melt up {:.2} Gt/yr, mafic melt \
-         {:.2} Gt/yr | foundered by column thickness < 40/40–45/45–50/50–55/55–65/> 65 km: {} \
+         {:.3}, depletion {:.3} | Moho {:.0} °C, > 50 km {:.0} °C | felsic melt up {:.2} Gt/yr \
+         ({:.2} fully mobile), mafic melt {:.2} Gt/yr | foundered by column thickness < 40/40–45/45–50/50–55/55–65/> 65 km: {} \
          Gt/yr",
         top / f64::max(share, 1e-9),
         share / f64::max(mass, 1e-9),
-        bottom / f64::max(lower_mass, 1e-9),
+        bottom / f64::max(bottom_mass, 1e-9),
+        depletion / f64::max(bottom_mass, 1e-9),
         moho / f64::max(mass, 1e-9),
         thick_moho.0 / f64::max(thick_moho.1, 1.0),
         rate(ledger.felsic_melt, previous.felsic_melt),
+        rate(ledger.felsic_melt_full, previous.felsic_melt_full),
         rate(ledger.mafic_melt, previous.mafic_melt),
         bins.join("/"),
     );
@@ -2480,7 +2485,7 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
         "cell,lat,elev,sed,bulk,thick,dens,felsic,meta,cls,plate,age,dup,coast,precip,discharge,\
              lon,t_annual,t_jan,t_jul,evap,p_jan,p_jul,orogeny,dyn,orogenic,rifted,strength_age,strength,ocean,strain,dil,u_east,u_north,lake,lake_evap,lake_air,sample,drain,ice,\
              regolith,bare,production,bed_erosion,carbonate,carb_dep,floor_age,top_felsic,bottom_felsic,\
-             upper_share,layers,moho_t,sed_mafic"
+             upper_share,layers,moho_t,sed_mafic,bottom_share,bottom_depl"
     )?;
     for cell in 0..cell_count {
         let crust = simulation.surface_crust(cell);
@@ -2508,7 +2513,7 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
             "{cell},{:.3},{e:.1},{:.1},{:.1},{:.1},{:.1},{:.3},{:.1},{class},{},{:.1},{},{},{:.4},{:.4e},\
              {:.3},{:.2},{:.2},{:.2},{:.4},{:.4},{:.4},{},{:.1},{:.3},{:.3},{:.1},{:.3},{},{:.3e},{:.3e},\
              {:.3},{:.3},{:.1},{:.4},{:.4},{},{:.1},{:.3},{:.3},{:.3},{:.3e},{:.3e},{:.4},{:.3},{},\
-             {:.4},{:.4},{:.4},{},{:.1},{:.4}",
+             {:.4},{:.4},{:.4},{},{:.1},{:.4},{:.4},{:.4}",
             math::asin(mesh.vertex(cell).z).to_degrees(),
             crust.sediment,
             isostasy::sediment_bulk_thickness(crust.sediment),
@@ -2580,6 +2585,10 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
             crust.layers.count(),
             crust.moho_temperature,
             crust.cohort.mafic,
+            crust.layers.share(crust.layers.count() - 1),
+            crust
+                .layers
+                .bottom_depletion(simulation.params().eclogite.residual_felsic),
         )?;
     }
     file.flush()?;
