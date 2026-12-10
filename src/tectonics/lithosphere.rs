@@ -271,7 +271,10 @@ impl Lid {
 /// resists where its column's buoyancy (crust and the extra residue of a hot mantle's melt)
 /// exceeds that of the normal ridge crust of the step's mantle by today's margin (2000 m less
 /// normal crust's 848 m), scaled with the pull of a full slab of normal crust relative to
-/// today's.
+/// today's. Felsic-dominated (continental) crust does not turn into dense eclogite and stays
+/// buoyant at depth (it rides on no "normal" plate of its own): it resists by Cloos's criterion
+/// on its absolute column, the fully cooled plate's contraction, 2000 m × the thermal
+/// contraction ([`SubductionCriterion::felsic_threshold`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SubductionCriterion {
     /// Judge the column relative to normal ridge crust of its time (phase 3's
@@ -279,8 +282,10 @@ pub struct SubductionCriterion {
     pub relative: bool,
     /// Count the extra residue's depletion buoyancy ([`depletion_buoyancy`]).
     pub residue: bool,
-    /// Threshold (dry m).
+    /// Threshold (dry m) for mafic crust.
     pub threshold: f64,
+    /// Threshold (dry m) for felsic-dominated crust (felsic mass fraction above one half).
+    pub felsic_threshold: f64,
 }
 
 impl SubductionCriterion {
@@ -289,7 +294,17 @@ impl SubductionCriterion {
         relative: false,
         residue: false,
         threshold: SUBDUCTION_RESISTANCE_BUOYANCY,
+        felsic_threshold: SUBDUCTION_RESISTANCE_BUOYANCY,
     };
+
+    /// The threshold for the crystalline column `crust` (its felsic fraction decides).
+    pub fn threshold_for(&self, crust: &Crust) -> f64 {
+        if crust.felsic > 0.5 {
+            self.felsic_threshold
+        } else {
+            self.threshold
+        }
+    }
 
     /// The buoyancy (dry m, at the reference mantle density) that the criterion judges for the
     /// crystalline column `crust`.
@@ -419,6 +434,7 @@ impl Coupling {
             relative: false,
             residue: true,
             threshold: 0.0,
+            felsic_threshold: SUBDUCTION_RESISTANCE_BUOYANCY * coupling.thermal,
         };
         let normal_buoyancy = criterion.buoyancy(&normal);
         let reference_buoyancy = new_oceanic_reference().crustal_buoyancy();
@@ -588,6 +604,18 @@ mod tests {
             let normal = new_normal_ridge_crust(0.0, excess);
             assert!(
                 !normal.resists_subduction(coupling.criterion),
+                "{temperature}"
+            );
+            // Continental crust and a thinned margin resist.
+            let margin = Crust {
+                felsic: 1.0,
+                density: 2800.0,
+                thickness: 22e3,
+                excess_melt: 0.0,
+                ..normal
+            };
+            assert!(
+                margin.resists_subduction(coupling.criterion),
                 "{temperature}"
             );
             // 10 km of plateau or arc crust on top resists.

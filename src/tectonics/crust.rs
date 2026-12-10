@@ -630,7 +630,8 @@ impl Crust {
     pub fn resists_subduction(&self, criterion: SubductionCriterion) -> bool {
         let basement = self.basement();
         let buoyancy = criterion.buoyancy(&basement);
-        buoyancy >= criterion.threshold
+        let threshold = criterion.threshold_for(&basement);
+        buoyancy >= threshold
             || (basement.felsic > 0.5
                 && !basement.is_oceanic_column()
                 && buoyancy
@@ -638,7 +639,7 @@ impl Crust {
                         * (1.0 - isostasy::SEDIMENT_POROSITY)
                         * isostasy::dry_response(isostasy::SEDIMENT_GRAIN_DENSITY)
                     + self.metasediment_thickness() * isostasy::dry_response(METASEDIMENT_DENSITY)
-                    >= criterion.threshold)
+                    >= threshold)
     }
 
     /// Whether the crystalline crust alone (as it is, metasediment included) is too buoyant to
