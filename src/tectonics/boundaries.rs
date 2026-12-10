@@ -381,6 +381,10 @@ impl Simulation {
         let time = *time;
         // New sea floor melts from the mantle of the step (#208 phase 3).
         let mantle_excess = thermal.excess();
+        // The subduct-or-resist decision at the step's mantle (#271).
+        let criterion = polarities.criterion;
+        // Arc crust per subducted sample follows the wedge's melt productivity (#208 step 2).
+        let arc_melt = thermal.coupling.arc_melt;
         let cell_count = mesh.len();
         let rotations: Vec<DQuat> = plates.iter().map(|p| p.rotation).collect();
         let inverse_rotations: Vec<DQuat> = rotations.iter().map(|r| r.inverse()).collect();
@@ -462,7 +466,7 @@ impl Simulation {
             // crust (arc–continent collision: Taiwan, Banda, Kohistan) until the segment flips.
             // Normal oceanic crust of the upper plate still subducts (obduction of ophiolites is
             // minor).
-            let overridden_upper_plate = !loser_crust.resists_subduction()
+            let overridden_upper_plate = !loser_crust.resists_subduction(criterion)
                 && !loser_crust.is_oceanic()
                 && polarities
                     .segment_at(
@@ -481,7 +485,7 @@ impl Simulation {
             // Overlaps where it does not (slow or oblique zones, resampling noise along
             // transforms, a segment the solve has not seen yet) are handled as everywhere else;
             // stacking them thickened oceanic crust to 40–60 km in a first version.
-            let diffuse = !loser_crust.resists_subduction()
+            let diffuse = !loser_crust.resists_subduction(criterion)
                 && !overridden_upper_plate
                 && polarities
                     .segment_at_mut(
@@ -496,7 +500,7 @@ impl Simulation {
             if overridden_upper_plate {
                 trench_sediment.upper_plate_accreted += loser_crust.mass();
             }
-            if loser_crust.resists_subduction() || overridden_upper_plate {
+            if loser_crust.resists_subduction(criterion) || overridden_upper_plate {
                 trench_sediment.stacked += sediment_mass;
             }
             if diffuse {
@@ -539,7 +543,7 @@ impl Simulation {
                     sediment: loser_crust.sediment,
                     cohort: loser_crust.cohort,
                 });
-            } else if loser_crust.resists_subduction() || overridden_upper_plate {
+            } else if loser_crust.resists_subduction(criterion) || overridden_upper_plate {
                 // Collision or terrane accretion: buoyant crust of the lower plate (continents,
                 // thick arcs, plateaus) is stacked onto the overriding plate instead of
                 // subducting, and so is the upper plate's crust overridden by it; sediment
@@ -660,7 +664,7 @@ impl Simulation {
                     cell: contact.cell,
                     plate: winner.plate,
                     partner: contact.loser.plate,
-                    thickness: params.arc_crust_per_subduction,
+                    thickness: params.arc_crust_per_subduction * arc_melt,
                     density: ARC_DENSITY,
                     felsic: if upper_is_oceanic {
                         params.oceanic_arc_felsic
@@ -1190,6 +1194,7 @@ impl Simulation {
             }
             seen.clear();
             let time = self.time;
+            let lid = self.coupling().lid;
             let crust_at = |plates: &[Plate], owner: Ownership| {
                 plates[owner.plate as usize].crust[owner.local as usize]
                     .expect("owners always point to existing crust")
@@ -1207,6 +1212,7 @@ impl Simulation {
                                 time,
                                 ring,
                                 band_rings,
+                                lid,
                             )
                         } else {
                             0.0
@@ -1986,7 +1992,10 @@ mod tests {
                             reheated: NO_REHEATING,
                             cohort: Cohort::NONE,
                         };
-                        assert!(crust.resists_subduction() && !crust.is_continental());
+                        assert!(
+                            crust.resists_subduction(SubductionCriterion::REFERENCE)
+                                && !crust.is_continental()
+                        );
                     } else if plate == 1 && continental_upper_plate && z < 0.3 {
                         *crust = Crust {
                             carbon: CrustCarbon::NONE,
@@ -2114,7 +2123,10 @@ mod tests {
         for crust in simulation.plates[0].crust.iter_mut().flatten() {
             crust.add_crust(15_000.0, METASEDIMENT_DENSITY, (1.0, 1.0), 75_000.0);
             crust.sediment = 2000.0;
-            assert!(crust.is_continental_origin_column() && !crust.resists_subduction());
+            assert!(
+                crust.is_continental_origin_column()
+                    && !crust.resists_subduction(SubductionCriterion::REFERENCE)
+            );
             assert!(crust.is_oceanic() && !crust.is_continental_origin());
         }
         for crust in simulation.plates[1].crust.iter_mut().flatten() {
@@ -2240,7 +2252,7 @@ mod tests {
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
         };
-        assert!(!arc.is_oceanic() && !arc.resists_subduction());
+        assert!(!arc.is_oceanic() && !arc.resists_subduction(SubductionCriterion::REFERENCE));
         // Most of it: after the segment flips (sustained arrival), the arc plate subducts.
         let ledger = wedged_margin_arriving_at_a_trench(Some(arc));
         assert!(

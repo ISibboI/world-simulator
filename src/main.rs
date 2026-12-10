@@ -1205,6 +1205,26 @@ fn snapshot(
             mean(ridge),
             mean(old),
         );
+        let lithosphere = simulation.lithosphere_diagnostics();
+        info!(
+            "    lithosphere: viscosity ×{:.3} | strength ×{:.2} | slab resistance ×{:.2} (20 \
+             Myr), ×{:.2} (80 Myr) | thermal pull ×{:.3} | unreacted slab ×{:.2} | arc melt \
+             ×{:.2} | trenches {} cells, buoyant {:.1}%, mean slab buoyancy {:.3} | lower-plate \
+             cells {}, resisting {:.1}%, absolute {:.1}%",
+            lithosphere.viscosity,
+            lithosphere.lid_strength,
+            lithosphere.bending_young,
+            lithosphere.bending_old,
+            lithosphere.thermal,
+            lithosphere.unreacted,
+            lithosphere.arc_melt,
+            lithosphere.trenches,
+            100.0 * lithosphere.buoyant_trenches,
+            lithosphere.mean_slab_buoyancy,
+            lithosphere.lower_plate_cells,
+            100.0 * lithosphere.resisting,
+            100.0 * lithosphere.resisting_absolute,
+        );
     }
     // Crust mass budget since the last snapshot, in Gt/yr.
     let cell_area =

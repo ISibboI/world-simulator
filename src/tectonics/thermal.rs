@@ -200,15 +200,19 @@ pub(super) struct MantleThermal {
     pub ridge_carbon_extra: f64,
     /// The ledger's new crust at the end of the last step.
     last_new_sea_floor: f64,
+    /// How the plates respond to the mantle temperature of the step (#208 step 2).
+    pub coupling: super::lithosphere::Coupling,
 }
 
 impl MantleThermal {
-    pub(super) fn new(params: &ThermalParams) -> Self {
+    pub(super) fn new(params: &TectonicParams) -> Self {
+        let temperature = params.thermal.start_temperature;
         Self {
-            temperature: params.start_temperature,
+            temperature,
             heat_flow: HeatFlow::default(),
             ridge_carbon_extra: 0.0,
             last_new_sea_floor: 0.0,
+            coupling: coupling_at(params, temperature),
         }
     }
 
@@ -235,10 +239,36 @@ pub fn ridge_carbon_per_melt(excess: f64) -> f64 {
         / (normal_ridge_thickness(excess) * ridge_crust_density(excess)).max(1.0)
 }
 
+/// How the plates respond to a mantle of potential temperature `mantle_temperature` (°C;
+/// #208 step 2, see [`super::lithosphere`]).
+fn coupling_at(params: &TectonicParams, mantle_temperature: f64) -> super::lithosphere::Coupling {
+    super::lithosphere::Coupling::new(
+        mantle_temperature,
+        &params.lithosphere,
+        &params.eclogite,
+        super::lithosphere::SlabShape {
+            theta_neutral: (params.neutral_buoyancy_age.max(0.0) / params.slab_pull_reference_age)
+                .sqrt(),
+            shallow_share: (params.self_sustaining_slab_length / params.max_slab_length)
+                .clamp(0.0, 1.0),
+        },
+    )
+}
+
 impl Simulation {
     /// The mantle potential temperature (°C, #208 phase 3).
     pub fn mantle_temperature(&self) -> f64 {
         self.thermal.temperature
+    }
+
+    /// How the plates respond to the mantle temperature of the step (#208 step 2).
+    pub(super) fn coupling(&self) -> &super::lithosphere::Coupling {
+        &self.thermal.coupling
+    }
+
+    /// The subduct-or-resist decision at the mantle temperature of the step (#271).
+    pub(super) fn criterion(&self) -> super::lithosphere::SubductionCriterion {
+        self.thermal.coupling.criterion
     }
 
     /// The mantle's excess potential temperature (K) over the reference (1350 °C).
@@ -344,7 +374,9 @@ impl Simulation {
             let net = flow.mantle_production + flow.core - flow.mantle_loss();
             self.thermal.temperature +=
                 net * dt * SECONDS_PER_MYR / self.params.thermal.heat_capacity;
+            self.thermal.coupling = coupling_at(&self.params, self.thermal.temperature);
         }
+        self.polarities.criterion = self.thermal.coupling.criterion;
     }
 
     /// Starts the thermal state's bookkeeping at the planet's first state (the heat flows
@@ -352,6 +384,7 @@ impl Simulation {
     pub(super) fn start_thermal(&mut self) {
         self.thermal.last_new_sea_floor = self.ledger.new_sea_floor;
         self.thermal.heat_flow = self.compute_heat_flow(1.0);
+        self.polarities.criterion = self.thermal.coupling.criterion;
     }
 }
 

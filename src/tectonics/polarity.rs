@@ -174,6 +174,8 @@ pub(super) struct Polarities {
     /// Segment radius as an angle (radians).
     radius: f64,
     pub(super) statistics: SegmentStatistics,
+    /// The subduct-or-resist decision at the mantle temperature of the step (#271).
+    pub(super) criterion: SubductionCriterion,
 }
 
 /// The bits of the state of a pair and its segments, for comparisons in tests.
@@ -211,6 +213,7 @@ impl Polarities {
             next_id: 0,
             radius,
             statistics: SegmentStatistics::default(),
+            criterion: SubductionCriterion::REFERENCE,
         }
     }
 
@@ -319,6 +322,7 @@ impl Polarities {
     ) -> u32 {
         let key = pair_key(a, b);
         let radius = self.radius;
+        let criterion = self.criterion;
         let found = self
             .pairs
             .get(&key)
@@ -348,7 +352,9 @@ impl Polarities {
                 } else {
                     (b_crust, a_crust)
                 };
-                if bottom_crust.resists_subduction() && !top_crust.resists_subduction() {
+                if bottom_crust.resists_subduction(criterion)
+                    && !top_crust.resists_subduction(criterion)
+                {
                     overriding = other_of(key, overriding);
                 }
                 // The thrust propagates only with its vergence: a new segment of the opposite
@@ -371,13 +377,15 @@ impl Polarities {
         } else {
             (b, b_crust, a, a_crust)
         };
-        if bottom_crust.resists_subduction() && !top_crust.resists_subduction() {
+        if bottom_crust.resists_subduction(criterion) && !top_crust.resists_subduction(criterion) {
             // Buoyant crust does not subduct: it stays on top here.
             segment.arrivals += 1;
             self.statistics.continental_overrides += 1;
             bottom
         } else {
-            if top_crust.resists_subduction() && !bottom_crust.resists_subduction() {
+            if top_crust.resists_subduction(criterion)
+                && !bottom_crust.resists_subduction(criterion)
+            {
                 segment.reverse_arrivals += 1;
             }
             top

@@ -113,8 +113,11 @@ pub(super) const UNBREAKABLE: f64 = 1e12;
 ///
 /// This is the one place where the strength history of the lithosphere is combined; code that
 /// needs the strength of a sample should call it.
-pub(super) fn lithosphere_strength(crust: &Crust, time: f64) -> f64 {
-    let terms = StrengthTerms::of(crust, time);
+///
+/// `lid` is the lithosphere's thickness relative to that over today's mantle (#208 step 2): a
+/// hotter mantle thins the thermal lid and thickens the stiff dehydrated one (see [`Lid`]).
+pub(super) fn lithosphere_strength(crust: &Crust, time: f64, lid: Lid) -> f64 {
+    let terms = StrengthTerms::of(crust, time, lid);
     combine_strength(terms.thermal, terms.thinning, crust.orogenic, crust.rifted)
 }
 
@@ -131,14 +134,14 @@ pub struct StrengthTerms {
 }
 
 impl StrengthTerms {
-    fn of(crust: &Crust, time: f64) -> Self {
+    fn of(crust: &Crust, time: f64, lid: Lid) -> Self {
         let thinning = if crust.is_continental_origin() {
             (crust.basement().thickness / REFERENCE_CONTINENTAL_THICKNESS).min(1.0)
         } else {
             1.0
         };
         Self {
-            thermal: thermal_strength(crust.strength_age(time)),
+            thermal: lid_strength(crust.strength_age(time), lid),
             thinning,
         }
     }
@@ -148,6 +151,17 @@ impl StrengthTerms {
 /// `√(age / FULL_STRENGTH_AGE)`, at most 1.
 pub fn thermal_strength(age: f64) -> f64 {
     (age.max(0.0) / FULL_STRENGTH_AGE).sqrt().min(1.0)
+}
+
+/// [`thermal_strength`] over a mantle whose lithosphere is `lid` times as thick as over
+/// today's (see [`Lid::factor`]), at most 1.
+pub(super) fn lid_strength(age: f64, lid: Lid) -> f64 {
+    let strength = thermal_strength(age);
+    if lid == Lid::REFERENCE {
+        strength
+    } else {
+        (strength * lid.strength_factor()).min(1.0)
+    }
 }
 
 /// The orogenic term of [`lithosphere_strength`] for an orogenic weakening `orogenic`
@@ -290,13 +304,13 @@ impl Simulation {
 
     /// Relative strength of the lithosphere at a world cell (see [`lithosphere_strength`]).
     pub fn lithosphere_strength(&self, cell: u32) -> f64 {
-        lithosphere_strength(&self.surface_crust(cell), self.time)
+        lithosphere_strength(&self.surface_crust(cell), self.time, self.coupling().lid)
     }
 
     /// The terms of the strength of the lithosphere at a world cell that the view cannot
     /// rebuild from what it shows (see [`StrengthTerms`]).
     pub fn lithosphere_strength_terms(&self, cell: u32) -> StrengthTerms {
-        StrengthTerms::of(&self.surface_crust(cell), self.time)
+        StrengthTerms::of(&self.surface_crust(cell), self.time, self.coupling().lid)
     }
 }
 
@@ -524,7 +538,9 @@ impl Simulation {
         }
         let strength: Vec<f64> = cells
             .iter()
-            .map(|&cell| lithosphere_strength(&self.surface_crust(cell), self.time))
+            .map(|&cell| {
+                lithosphere_strength(&self.surface_crust(cell), self.time, self.coupling().lid)
+            })
             .collect();
         let (source, sink) = (cells.len(), cells.len() + 1);
         let mut network = Network::new(cells.len() + 2);
@@ -766,10 +782,10 @@ mod tests {
             excess_melt: 0.0,
             ..craton
         };
-        assert_eq!(lithosphere_strength(&old_ocean, 0.0), 1.0);
-        assert_eq!(lithosphere_strength(&craton, 0.0), 1.0);
-        assert!(lithosphere_strength(&young_ocean, 0.0) < 0.25);
-        assert!(lithosphere_strength(&rifted, 0.0) < 0.25);
+        assert_eq!(lithosphere_strength(&old_ocean, 0.0, Lid::REFERENCE), 1.0);
+        assert_eq!(lithosphere_strength(&craton, 0.0, Lid::REFERENCE), 1.0);
+        assert!(lithosphere_strength(&young_ocean, 0.0, Lid::REFERENCE) < 0.25);
+        assert!(lithosphere_strength(&rifted, 0.0, Lid::REFERENCE) < 0.25);
         // Sutures are weak as long as their orogenic weakening lasts.
         let suture = Crust {
             orogeny: -400.0,
@@ -777,7 +793,10 @@ mod tests {
             rifted: 0.0,
             ..craton
         };
-        assert_eq!(lithosphere_strength(&suture, 0.0), SUTURE_WEAKENING);
+        assert_eq!(
+            lithosphere_strength(&suture, 0.0, Lid::REFERENCE),
+            SUTURE_WEAKENING
+        );
     }
 
     #[test]
@@ -798,7 +817,7 @@ mod tests {
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
         };
-        let strength = |orogenic: f64| lithosphere_strength(&craton(orogenic), 0.0);
+        let strength = |orogenic: f64| lithosphere_strength(&craton(orogenic), 0.0, Lid::REFERENCE);
         assert_eq!(strength(0.0), 1.0);
         assert_eq!(strength(1.0), SUTURE_WEAKENING);
         // A sample that received a tenth of a belt is weakened by a tenth of the belt's
@@ -842,19 +861,19 @@ mod tests {
         // become stronger, and a reset is never undone by a weaker heating.
         let mut old_ocean = new_oceanic_crust(-250.0);
         old_ocean.reheat(0.0, PLUME_HEAD_THERMAL_AGE);
-        assert!((lithosphere_strength(&old_ocean, 0.0) - 0.5).abs() < 1e-9);
+        assert!((lithosphere_strength(&old_ocean, 0.0, Lid::REFERENCE) - 0.5).abs() < 1e-9);
         old_ocean.reheat(0.0, 80.0);
-        assert!((lithosphere_strength(&old_ocean, 0.0) - 0.5).abs() < 1e-9);
+        assert!((lithosphere_strength(&old_ocean, 0.0, Lid::REFERENCE) - 0.5).abs() < 1e-9);
         let young_ocean = new_oceanic_crust(-4.0);
         let mut heated = young_ocean;
         heated.reheat(0.0, PLUME_HEAD_THERMAL_AGE);
         assert_eq!(
-            lithosphere_strength(&heated, 0.0),
-            lithosphere_strength(&young_ocean, 0.0)
+            lithosphere_strength(&heated, 0.0, Lid::REFERENCE),
+            lithosphere_strength(&young_ocean, 0.0, Lid::REFERENCE)
         );
         // The heated lithosphere cools again: full strength 75 Myr later.
-        assert!(lithosphere_strength(&old_ocean, 40.0) < 1.0);
-        assert_eq!(lithosphere_strength(&old_ocean, 75.0), 1.0);
+        assert!(lithosphere_strength(&old_ocean, 40.0, Lid::REFERENCE) < 1.0);
+        assert_eq!(lithosphere_strength(&old_ocean, 75.0, Lid::REFERENCE), 1.0);
     }
 
     #[test]
@@ -914,7 +933,10 @@ mod tests {
         assert!((rift.rifted - 0.4).abs() < 1e-12);
         rift.mark_extension(2.0);
         assert_eq!(rift.rifted, 1.0);
-        assert_eq!(lithosphere_strength(&rift, 0.0), RIFT_FABRIC_WEAKENING);
+        assert_eq!(
+            lithosphere_strength(&rift, 0.0, Lid::REFERENCE),
+            RIFT_FABRIC_WEAKENING
+        );
         // Oceanic crust carries none.
         let mut ocean = new_oceanic_crust(-50.0);
         ocean.mark_extension(1.0);
@@ -928,7 +950,7 @@ mod tests {
         // Heals with the orogenic weakening.
         rift.heal_orogenic(math::exp(-1.0f64));
         assert!((rift.rifted - math::exp(-1.0f64)).abs() < 1e-12);
-        let healed = lithosphere_strength(&rift, 0.0);
+        let healed = lithosphere_strength(&rift, 0.0, Lid::REFERENCE);
         assert!(healed > RIFT_FABRIC_WEAKENING && healed < 1.0, "{healed}");
     }
 
@@ -963,7 +985,7 @@ mod tests {
             cohort: Cohort::NONE,
         };
         let healed = 1.0 - (1.0 - SUTURE_WEAKENING) * math::exp(-1.0f64);
-        assert!((lithosphere_strength(&belt, 0.0) - healed).abs() < 1e-12);
+        assert!((lithosphere_strength(&belt, 0.0, Lid::REFERENCE) - healed).abs() < 1e-12);
         assert!(healed > 0.7 && healed < 0.75);
         // The decay is linear, so the orogenic mass decays exactly: the mixing by mass
         // (which conserves it) commutes with the healing.
