@@ -635,7 +635,9 @@ impl Simulation {
         for start in 0..cell_count as u32 {
             if !in_plate(start)
                 || component[start as usize] != u32::MAX
-                || !self.surface_crust(start).resists_subduction()
+                || !self
+                    .surface_crust(start)
+                    .resists_subduction(self.criterion())
             {
                 continue;
             }
@@ -647,7 +649,9 @@ impl Simulation {
                 for &neighbor in self.mesh.neighbors(cell) {
                     if in_plate(neighbor)
                         && component[neighbor as usize] == u32::MAX
-                        && self.surface_crust(neighbor).resists_subduction()
+                        && self
+                            .surface_crust(neighbor)
+                            .resists_subduction(self.criterion())
                     {
                         component[neighbor as usize] = id;
                         stack.push(neighbor);
@@ -873,7 +877,11 @@ impl Simulation {
     fn ocean_regions(&self) -> (Vec<u32>, Vec<usize>) {
         let cell_count = self.mesh.len();
         let ocean: Vec<bool> = (0..cell_count as u32)
-            .map(|cell| !self.surface_crust(cell).resists_subduction())
+            .map(|cell| {
+                !self
+                    .surface_crust(cell)
+                    .resists_subduction(self.criterion())
+            })
             .collect();
         let mut region = vec![u32::MAX; cell_count];
         let mut sizes = Vec::new();
@@ -1116,13 +1124,17 @@ impl Simulation {
         let (mut total, mut far) = (0.0, 0.0);
         for cell in 0..self.mesh.len() as u32 {
             if self.owners[cell as usize].plate != a
-                || !self.surface_crust(cell).resists_subduction()
+                || !self
+                    .surface_crust(cell)
+                    .resists_subduction(self.criterion())
             {
                 continue;
             }
             if self.mesh.neighbors(cell).iter().any(|&neighbor| {
                 self.owners[neighbor as usize].plate == b
-                    && self.surface_crust(neighbor).resists_subduction()
+                    && self
+                        .surface_crust(neighbor)
+                        .resists_subduction(self.criterion())
             }) {
                 total += km_per_cell;
                 if math::angle_between(self.mesh.vertex(cell), anchor) > radius {
@@ -1757,7 +1769,10 @@ impl Simulation {
         let resists: Vec<bool> = (0..cell_count as u32)
             .map(|cell| {
                 let plate = self.owners[cell as usize].plate;
-                (plate == from || plate == to) && self.surface_crust(cell).resists_subduction()
+                (plate == from || plate == to)
+                    && self
+                        .surface_crust(cell)
+                        .resists_subduction(self.criterion())
             })
             .collect();
         // Components of subduction-resisting crust of both plates.

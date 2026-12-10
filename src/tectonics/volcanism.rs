@@ -503,7 +503,7 @@ mod tests {
         let mut ocean = oceanic(80.0);
         let depth = ocean.surface_elevation(0.0, 0.0);
         ocean.add_crust(20_000.0, PLUME_CRUST_DENSITY, (0.0, 0.0), 75_000.0);
-        assert!(ocean.resists_subduction());
+        assert!(ocean.resists_subduction(SubductionCriterion::REFERENCE));
         assert!(!ocean.is_continental_origin());
         let rise = ocean.surface_elevation(0.0, 0.0) - depth;
         assert!((2000.0..4500.0).contains(&rise), "{rise}");

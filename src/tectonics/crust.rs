@@ -8,6 +8,7 @@ use crate::isostasy::{
 use crate::math;
 
 use super::eclogite::REFERENCE_MANTLE_TEMPERATURE;
+use super::lithosphere::SubductionCriterion;
 
 /// Oceanic crust is thinner than this (m); thicker crust is transitional or continental.
 const MAX_OCEANIC_THICKNESS: f64 = 12_000.0;
@@ -624,18 +625,21 @@ impl Crust {
     /// its accretionary wedge, pulled by the old mantle lithosphere (Makran, Cascadia), which
     /// this crustal criterion does not see. The sediment counts at its compacted grain density
     /// (metamorphosed at depth), not as porous bulk, and so does metasediment on such margins.
-    /// Judged on the basement (see [`Crust::is_continental`]).
-    pub fn resists_subduction(&self) -> bool {
+    /// Judged on the basement (see [`Crust::is_continental`]) by `criterion`, which follows the
+    /// mantle temperature (#271; [`SubductionCriterion::REFERENCE`] at today's mantle).
+    pub fn resists_subduction(&self, criterion: SubductionCriterion) -> bool {
         let basement = self.basement();
-        basement.crust_resists_subduction()
+        let buoyancy = criterion.buoyancy(&basement);
+        let threshold = criterion.threshold_for(&basement);
+        buoyancy >= threshold
             || (basement.felsic > 0.5
                 && !basement.is_oceanic_column()
-                && basement.relative_buoyancy()
+                && buoyancy
                     + self.sediment
                         * (1.0 - isostasy::SEDIMENT_POROSITY)
                         * isostasy::dry_response(isostasy::SEDIMENT_GRAIN_DENSITY)
                     + self.metasediment_thickness() * isostasy::dry_response(METASEDIMENT_DENSITY)
-                    >= SUBDUCTION_RESISTANCE_BUOYANCY)
+                    >= threshold)
     }
 
     /// Whether the crystalline crust alone (as it is, metasediment included) is too buoyant to
@@ -1043,6 +1047,12 @@ pub(super) fn new_ridge_crust(time: f64, thickness: f64, mantle_excess: f64) -> 
 mod tests {
     use super::*;
 
+    /// Phase 3's classification relative to normal ridge crust (`lithosphere.column=0`).
+    const RELATIVE: SubductionCriterion = SubductionCriterion {
+        relative: true,
+        ..SubductionCriterion::REFERENCE
+    };
+
     /// Ridge crust (#141): normal above ~3 cm/yr, thinner at slow and ultraslow spreading,
     /// thicker over hotter mantle.
     #[test]
@@ -1156,7 +1166,9 @@ mod tests {
         filled.add_crust(15_000.0, METASEDIMENT_DENSITY, (1.0, 1.0), 75_000.0);
         assert!(filled.felsic > 0.5 && filled.is_continental_origin_column());
         assert!(filled.is_oceanic() && !filled.is_continental_origin());
-        assert!(!filled.is_continental() && !filled.resists_subduction());
+        assert!(
+            !filled.is_continental() && !filled.resists_subduction(SubductionCriterion::REFERENCE)
+        );
         let basement = filled.basement();
         assert!((basement.thickness - OCEANIC_THICKNESS).abs() < 1e-6);
         assert!(basement.felsic.abs() < 1e-9);
@@ -1190,9 +1202,12 @@ mod tests {
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
         };
-        assert!(!margin.resists_subduction());
+        assert!(!margin.resists_subduction(SubductionCriterion::REFERENCE));
         margin.add_crust(8000.0, METASEDIMENT_DENSITY, (1.0, 1.0), 75_000.0);
-        assert!(!margin.is_continental_origin() && margin.resists_subduction());
+        assert!(
+            !margin.is_continental_origin()
+                && margin.resists_subduction(SubductionCriterion::REFERENCE)
+        );
         // Crust that is all metasediment is oceanic lithosphere.
         let pure = Crust {
             thickness: 5000.0,
@@ -1254,12 +1269,15 @@ mod tests {
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
         };
-        assert!(!margin.resists_subduction() && !margin.is_continental_origin());
+        assert!(
+            !margin.resists_subduction(SubductionCriterion::REFERENCE)
+                && !margin.is_continental_origin()
+        );
         let wedged = Crust {
             sediment: 8000.0,
             ..margin
         };
-        assert!(wedged.resists_subduction());
+        assert!(wedged.resists_subduction(SubductionCriterion::REFERENCE));
         // Its crust stays what it is: not of continental origin.
         assert!(!wedged.is_continental_origin());
         // Thick fill on oceanic crust still subducts.
@@ -1267,7 +1285,7 @@ mod tests {
             sediment: 8000.0,
             ..new_oceanic_crust(-100.0)
         };
-        assert!(!ocean.resists_subduction());
+        assert!(!ocean.resists_subduction(SubductionCriterion::REFERENCE));
     }
 
     /// Hot ridge crust (#208 phase 3): denser with the olivine of MgO-rich melts, and judged
@@ -1293,7 +1311,7 @@ mod tests {
         let hot = new_normal_ridge_crust(-30.0, 200.0);
         assert!((hot.thickness - 23_000.0).abs() < 1e-6);
         assert!(hot.crustal_buoyancy() > SUBDUCTION_RESISTANCE_BUOYANCY);
-        assert!(hot.is_oceanic() && !hot.resists_subduction() && !hot.is_continental());
+        assert!(hot.is_oceanic() && !hot.resists_subduction(RELATIVE) && !hot.is_continental());
         let equivalent = hot.reference_equivalent();
         assert!(
             (equivalent.thickness - OCEANIC_THICKNESS).abs() < 100.0,
@@ -1307,7 +1325,9 @@ mod tests {
         assert_eq!(hot.thermal_weight(), 1.0);
         // Even hotter: still normal.
         let hotter = new_normal_ridge_crust(-30.0, 300.0);
-        assert!(hotter.is_oceanic() && !hotter.resists_subduction() && !hotter.is_continental());
+        assert!(
+            hotter.is_oceanic() && !hotter.resists_subduction(RELATIVE) && !hotter.is_continental()
+        );
 
         // Slow spreading: thin hot crust is thin reference crust.
         let slow = new_ridge_crust(-30.0, ridge_crust_thickness(1.0, 200.0), 200.0);
@@ -1328,8 +1348,8 @@ mod tests {
         );
         assert_eq!(stacked.is_oceanic(), stacked_reference.is_oceanic());
         assert_eq!(
-            stacked.resists_subduction(),
-            stacked_reference.resists_subduction()
+            stacked.resists_subduction(RELATIVE),
+            stacked_reference.resists_subduction(RELATIVE)
         );
 
         // Crust added on top brings no extra melt: the extra melt's mass stays.

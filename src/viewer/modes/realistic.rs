@@ -1964,7 +1964,22 @@ mod tests {
         // (seed 0 has no lakes yet with #213's start; the seed and STEPS change when the climate
         // of the first steps does, e.g. with #207's snow or #232's active carbon cycle; today's
         // continents, #208, for land enough to hold lakes).
-        let cli = crate::today_like_cli(&["--subdivisions", "4", "--seed", "1"]);
+        let cli = crate::today_like_cli(&[
+            "--subdivisions",
+            "4",
+            "--seed",
+            "1",
+            // The mantle coupling of #208 step 2 off: the lakes of this seed and step count
+            // are those of the phase 3 dynamics.
+            "--set",
+            "lithosphere.column=0",
+            "--set",
+            "lithosphere.viscosity=0",
+            "--set",
+            "lithosphere.lid=0",
+            "--set",
+            "lithosphere.arc_melt=0",
+        ]);
         let mut planet = crate::build_planet(&cli).unwrap();
         for _ in 0..STEPS {
             planet.step(cli.dt);

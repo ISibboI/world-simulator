@@ -565,7 +565,7 @@ impl Simulation {
     /// it carries less weak crust over the same mantle lid (passive margins are strong).
     pub(super) fn sheet_strength(&self, crust: &Crust) -> f64 {
         let mut strength = super::weak_zones::combine_strength(
-            super::weak_zones::thermal_strength(crust.strength_age(self.time)),
+            super::weak_zones::lid_strength(crust.strength_age(self.time), self.coupling().lid),
             1.0,
             crust.orogenic,
             crust.rifted,
@@ -635,7 +635,7 @@ impl Simulation {
             if !deforming[plate as usize] {
                 continue;
             }
-            let coefficient = params.basal_drag
+            let coefficient = self.basal_drag()
                 * if crusts[cell as usize].is_continental() {
                     params.continental_drag_factor
                 } else {
@@ -697,6 +697,7 @@ impl Simulation {
         // length transmitted at age a is `ridge_push · min(a / A, 1)`. And the potential energy
         // of thickened continental crust (`deformation::excess_potential_energy`).
         let sheet = &params.sheet;
+        let thermal = self.coupling().thermal;
         let mut neighbours: Vec<(DVec3, f64)> = Vec::new();
         for cell in 0..cell_count as u32 {
             let crust = &crusts[cell as usize];
@@ -706,11 +707,14 @@ impl Simulation {
             }
             let r = self.mesh.vertex(cell);
             let basis = self.sheet_geometry.basis[cell as usize];
+            // Scaled with the thermal contraction of the step's mantle (#208 step 2).
             let push = |crust: &Crust| {
                 if crust.is_oceanic() {
-                    params.ridge_push * (crust.age(self.time) / sheet.ridge_push_age).min(1.0)
-                } else {
                     params.ridge_push
+                        * thermal
+                        * (crust.age(self.time) / sheet.ridge_push_age).min(1.0)
+                } else {
+                    params.ridge_push * thermal
                 }
             };
             if crust.is_oceanic() && crust.age(self.time) < sheet.ridge_push_age {
@@ -770,8 +774,9 @@ impl Simulation {
                     continue;
                 }
                 let thickness = SWELL_LITHOSPHERE_THICKNESS
-                    * super::weak_zones::thermal_strength(
+                    * super::weak_zones::lid_strength(
                         crusts[cell as usize].strength_age(self.time),
+                        self.coupling().lid,
                     );
                 force[cell as usize] -= g * (scale * thickness);
             }
@@ -843,6 +848,7 @@ impl Simulation {
                 self.magma_weakening_at(plate.rotation * mesh.vertex(local))
             }
         };
+        let basal_drag = self.basal_drag();
         for (plate, w) in self.plates.iter().zip(work.iter_mut()) {
             for (i, &local) in w.samples.iter().enumerate() {
                 let l = local as usize;
@@ -859,7 +865,7 @@ impl Simulation {
                 } else {
                     target
                 };
-                w.drag[i] = params.basal_drag
+                w.drag[i] = basal_drag
                     * if crust.is_continental() {
                         params.continental_drag_factor
                     } else {

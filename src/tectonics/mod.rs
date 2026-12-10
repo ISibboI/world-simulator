@@ -48,6 +48,7 @@ mod events;
 mod generation;
 mod kernels;
 mod ledger;
+mod lithosphere;
 mod mantle;
 mod matching;
 mod polarity;
@@ -71,6 +72,7 @@ pub use events::{
 };
 pub use generation::InitialConfiguration;
 pub use ledger::{Alteration, AlteredCarbonFlows, CarbonateFlows, MarbleFlows, MassLedger};
+pub use lithosphere::LithosphereParams;
 pub use mantle::{MantleParams, Plume};
 pub use matching::{MatchingParams, MatchingStatistics};
 pub use sheet::{SheetParams, SheetStatistics};
@@ -83,6 +85,7 @@ pub use weak_zones::{
 
 use boundaries::{METASEDIMENT_DENSITY, ResolvedBoundaries, pair_key};
 use generation::*;
+use lithosphere::{Lid, SubductionCriterion};
 
 pub(crate) use crate::hash::{HashMap, HashSet};
 
@@ -327,6 +330,8 @@ pub struct TectonicParams {
     pub eclogite: EclogiteParams,
     /// Radiogenic heat and the mantle temperature (see [`thermal`], #208 phase 3).
     pub thermal: ThermalParams,
+    /// How the plates respond to the mantle temperature (see [`lithosphere`], #208 step 2).
+    pub lithosphere: LithosphereParams,
     /// How plates are matched to cells.
     pub matching: MatchingParams,
     /// Rifting, subduction initiation and suturing.
@@ -415,6 +420,7 @@ impl Default for TectonicParams {
             volcanism: VolcanismParams::default(),
             eclogite: EclogiteParams::default(),
             thermal: ThermalParams::default(),
+            lithosphere: LithosphereParams::default(),
             matching: MatchingParams::default(),
             events: PlateEventParams::default(),
             polarity_memory: 20.0,
@@ -446,6 +452,9 @@ impl TectonicParams {
         }
         if let Some(name) = name.strip_prefix("thermal.") {
             return self.thermal.set(name, value);
+        }
+        if let Some(name) = name.strip_prefix("lithosphere.") {
+            return self.lithosphere.set(name, value);
         }
         let field = match name {
             "matching.distinct" => {
@@ -1035,7 +1044,7 @@ impl Simulation {
             .collect();
 
         let mantle = mantle::MantleFlow::new(params.mantle.clone());
-        let thermal = thermal::MantleThermal::new(&params.thermal);
+        let thermal = thermal::MantleThermal::new(&params);
         let dynamic_topography = vec![0.0; mesh.len()];
         let mut simulation = Self {
             dynamic_topography,
@@ -2884,7 +2893,10 @@ mod tests {
         // still subducts.
         let ocean = crust(&simulation, oceanic);
         assert!((ocean.sediment - keep).abs() < 1e-6, "{}", ocean.sediment);
-        assert!(!ocean.resists_subduction(), "{ocean:?}");
+        assert!(
+            !ocean.resists_subduction(simulation.criterion()),
+            "{ocean:?}"
+        );
         assert!(simulation.metamorphosed.1 > 0.0);
     }
 

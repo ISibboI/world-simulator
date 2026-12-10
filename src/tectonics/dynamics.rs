@@ -179,13 +179,15 @@ impl Simulation {
                         || (segment.slab_length > 0.0 && convergence > -min_convergence))
             });
 
-            boundary.kind = if crust.resists_subduction() && other_crust.resists_subduction() {
+            boundary.kind = if crust.resists_subduction(self.criterion())
+                && other_crust.resists_subduction(self.criterion())
+            {
                 BoundaryKind::Collision
-            } else if subducts_here && !crust.resists_subduction() {
+            } else if subducts_here && !crust.resists_subduction(self.criterion()) {
                 BoundaryKind::Trench {
                     slab_age: crust.age(self.time),
                 }
-            } else if !crust.resists_subduction()
+            } else if !crust.resists_subduction(self.criterion())
                 && segment.is_some_and(|segment| {
                     // A diffuse zone that converges across the segment (see
                     // `polarity::Segment::subducting`) but has no thrust yet.
@@ -243,7 +245,9 @@ impl Simulation {
                 continue;
             };
             if segment.overriding != boundary.other
-                || self.surface_crust(boundary.cell).resists_subduction()
+                || self
+                    .surface_crust(boundary.cell)
+                    .resists_subduction(self.criterion())
             {
                 continue;
             }
@@ -305,7 +309,7 @@ impl Simulation {
         for cell in 0..self.mesh.len() as u32 {
             let plate = self.owners[cell as usize].plate as usize;
             let r = self.mesh.vertex(cell);
-            let coefficient = params.basal_drag
+            let coefficient = self.basal_drag()
                 * if self.surface_crust(cell).is_continental() {
                     params.continental_drag_factor
                 } else {
@@ -627,10 +631,13 @@ impl Simulation {
         let boundary_length = self.boundary_length_per_cell();
         match boundary.kind {
             BoundaryKind::Trench { slab_age } => {
-                let buoyancy = self.slab_buoyancy(slab_age, self.slab_length(boundary));
+                let buoyancy = self.trench_slab_buoyancy(boundary, slab_age);
                 boundary.normal * (params.slab_pull * buoyancy.max(0.0) * boundary_length)
             }
-            BoundaryKind::Ridge => -boundary.normal * (params.ridge_push * boundary_length),
+            // Ridge push is the thermal contraction of the flanks, ∝ α ΔT (#208 step 2).
+            BoundaryKind::Ridge => {
+                -boundary.normal * (params.ridge_push * self.coupling().thermal * boundary_length)
+            }
             BoundaryKind::Collision | BoundaryKind::Diffuse | BoundaryKind::Other => DVec3::ZERO,
         }
     }
@@ -683,14 +690,16 @@ impl Simulation {
     /// reference-age lithosphere alone moves a plate at [`TectonicParams::slab_sinking_speed`].
     pub(super) fn slab_resistance(&self, boundary: &BoundaryCell) -> f64 {
         let params = &self.params;
-        if !matches!(boundary.kind, BoundaryKind::Trench { .. }) {
+        let BoundaryKind::Trench { slab_age } = boundary.kind else {
             return 0.0;
-        }
+        };
         let boundary_length = self.boundary_length_per_cell();
         let length_factor = self.slab_length_factor(boundary);
         // cm/yr → m/s.
         let speed = params.slab_sinking_speed / 100.0 / (SECONDS_PER_MYR / 1e6);
-        params.slab_pull * length_factor * boundary_length / speed
+        // The mantle's share with its viscosity, the bending's with the lid (#208 step 2).
+        let factor = self.coupling().slab_resistance(slab_age);
+        params.slab_pull * length_factor * boundary_length / speed * factor
     }
 
     /// Net negative buoyancy of a slab of the given age (Myr) and length (m), relative to a full
@@ -705,13 +714,82 @@ impl Simulation {
     /// slab, which resists being pushed down.
     pub(super) fn slab_buoyancy(&self, slab_age: f64, slab_length: f64) -> f64 {
         let params = &self.params;
+        self.column_slab_buoyancy(
+            slab_age,
+            slab_length,
+            1.0,
+            lithosphere::SlabColumn {
+                shallow: self.neutral_buoyancy_term(),
+                deep: 0.0,
+            },
+            params.self_sustaining_slab_length,
+        )
+    }
+
+    /// The reference crust's term `θ(a_n)` of [`Self::slab_buoyancy`]: its buoyancy in units of
+    /// the thermal pull of reference-age lithosphere.
+    fn neutral_buoyancy_term(&self) -> f64 {
+        (self.params.neutral_buoyancy_age.max(0.0) / self.params.slab_pull_reference_age).sqrt()
+    }
+
+    /// [`Self::slab_buoyancy`] of a slab whose crust's terms are `column` (see
+    /// [`lithosphere::Coupling::slab_column`]), with the thermal contraction `thermal_scale`
+    /// relative to the reference mantle's and the crust unreacted (buoyant) over the first
+    /// `unreacted` m of slab, eclogite (`column.deep`) beyond (#271).
+    fn column_slab_buoyancy(
+        &self,
+        slab_age: f64,
+        slab_length: f64,
+        thermal_scale: f64,
+        column: lithosphere::SlabColumn,
+        unreacted: f64,
+    ) -> f64 {
+        let params = &self.params;
         let thermal = |age: f64| (age.max(0.0) / params.slab_pull_reference_age).sqrt();
         let fraction = |length: f64| (length / params.max_slab_length).clamp(0.0, 1.0);
-        let crust = thermal(params.neutral_buoyancy_age);
+        let crust = self.neutral_buoyancy_term();
         let shallow = params.self_sustaining_slab_length;
-        (thermal(slab_age.min(params.slab_pull_max_age)) * fraction(slab_length)
-            - crust * fraction(slab_length.min(shallow)))
-            / (1.0 - crust * fraction(shallow))
+        let full = fraction(slab_length);
+        let unreacted = fraction(slab_length.min(unreacted));
+        let mut pull = thermal_scale * thermal(slab_age.min(params.slab_pull_max_age)) * full
+            - column.shallow * unreacted;
+        if column.deep != 0.0 {
+            pull += column.deep * (full - unreacted);
+        }
+        pull / (1.0 - crust * fraction(shallow))
+    }
+
+    /// Net negative buoyancy of the slab at the trench boundary cell `boundary` of slab age
+    /// `slab_age` (Myr), relative to a full slab of the reference age at today's mantle (see
+    /// [`Self::slab_buoyancy`]): from the column of the trench's crust sample, its eclogite at
+    /// depth and the thermal contraction over the mantle of the step (#271; see
+    /// [`lithosphere::Coupling::slab_column`]): the shallow slab is the arriving sample's, the
+    /// deep slab the normal ridge crust of the step's mantle. With `lithosphere.column=0`, the
+    /// reference crust's.
+    pub(super) fn trench_slab_buoyancy(&self, boundary: &BoundaryCell, slab_age: f64) -> f64 {
+        let slab_length = self.slab_length(boundary);
+        let coupling = self.coupling();
+        if !coupling.column {
+            return self.slab_buoyancy(slab_age, slab_length);
+        }
+        let column = coupling.slab_column(
+            &self.surface_crust(boundary.cell),
+            self.neutral_buoyancy_term(),
+        );
+        self.column_slab_buoyancy(
+            slab_age,
+            slab_length,
+            coupling.thermal,
+            column,
+            coupling.unreacted_length * self.params.self_sustaining_slab_length,
+        )
+    }
+
+    /// The basal drag coefficient (Pa·s/m, see [`TectonicParams::basal_drag`]) under the
+    /// asthenosphere of the step: it scales with the asthenosphere's viscosity (#208 step 2;
+    /// see [`lithosphere::Coupling::viscosity`]).
+    pub(super) fn basal_drag(&self) -> f64 {
+        self.params.basal_drag * self.coupling().drag
     }
 
     /// Strength (N per boundary cell) with which the plate of a boundary cell resists being
@@ -733,7 +811,6 @@ impl Simulation {
         let segment = boundary
             .segment
             .and_then(|id| self.polarities.segment(boundary.plate, boundary.other, id));
-        let slab_length = segment.map_or(0.0, |segment| segment.slab_length);
         // The strength fades with the convergence taken up on the thrust, not with the slab:
         // a slab seeded by an initiation event pulls from the start, but its thrust still has to
         // break through the plate.
@@ -742,19 +819,25 @@ impl Simulation {
         let strength = match (boundary.kind, segment) {
             (BoundaryKind::Trench { slab_age }, _) => {
                 params.initiation_resistance * undeveloped
-                    + params.slab_pull * (-self.slab_buoyancy(slab_age, slab_length)).max(0.0)
+                    + params.slab_pull * (-self.trench_slab_buoyancy(boundary, slab_age)).max(0.0)
             }
             (BoundaryKind::Diffuse | BoundaryKind::Other, Some(segment))
                 if segment.overriding == boundary.other =>
             {
-                if self.surface_crust(boundary.cell).resists_subduction() {
+                if self
+                    .surface_crust(boundary.cell)
+                    .resists_subduction(self.criterion())
+                {
                     0.0
                 } else {
                     params.initiation_resistance * undeveloped
                 }
             }
             (BoundaryKind::Other, None) => {
-                if self.surface_crust(boundary.cell).resists_subduction() {
+                if self
+                    .surface_crust(boundary.cell)
+                    .resists_subduction(self.criterion())
+                {
                     0.0
                 } else {
                     0.5 * params.initiation_resistance
@@ -927,13 +1010,100 @@ impl Simulation {
                     .dot(boundary.normal)
                     * self.params.planet_radius
                     / SECONDS_PER_MYR;
+                // The thermal contraction ∝ ρ α ΔT of the step's mantle (#208 step 2).
                 let excess = (crate::isostasy::MANTLE_DENSITY - crate::isostasy::WATER_DENSITY)
-                    * (crust::oceanic_depth(0.0) - crust::oceanic_depth(slab_age));
+                    * (crust::oceanic_depth(0.0) - crust::oceanic_depth(slab_age))
+                    * self.coupling().thermal;
                 let position =
                     (r * math::cos(offset) + boundary.normal * math::sin(offset)).normalize();
                 (relative > 0.0).then_some((position, relative * boundary_length * excess))
             })
             .collect()
+    }
+}
+
+/// Diagnostics of the plates' coupling to the mantle (#208 step 2, #271) for the log.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LithosphereDiagnostics {
+    /// Asthenosphere viscosity relative to today's.
+    pub viscosity: f64,
+    /// Thermal lid's thickness (strength) relative to today's.
+    pub lid_strength: f64,
+    /// Slab resistance (mantle and bending) relative to today's for slabs of 20 and 80 Myr.
+    pub bending_young: f64,
+    pub bending_old: f64,
+    /// Thermal contraction relative to today's.
+    pub thermal: f64,
+    /// Length of the unreacted slab relative to today's.
+    pub unreacted: f64,
+    /// Arc crust per subducted sample relative to today's.
+    pub arc_melt: f64,
+    /// Trench boundary cells.
+    pub trenches: usize,
+    /// Share of the trench cells whose slab is buoyant (resists being pulled down).
+    pub buoyant_trenches: f64,
+    /// Mean net slab buoyancy of the trench cells (1 = full reference slab).
+    pub mean_slab_buoyancy: f64,
+    /// Boundary cells on the lower plate of a localised segment.
+    pub lower_plate_cells: usize,
+    /// Share of those whose crust resists subduction (jams: accretes or collides).
+    pub resisting: f64,
+    /// Share that would resist by Cloos's threshold on the absolute column against the fully
+    /// cooled plate (2000 m × the thermal contraction): the decision that flips all normal sea
+    /// floor at one mantle temperature (plan §4).
+    pub resisting_absolute: f64,
+}
+
+impl Simulation {
+    /// The coupling's diagnostics at the last torque balance (see [`LithosphereDiagnostics`]).
+    pub fn lithosphere_diagnostics(&self) -> LithosphereDiagnostics {
+        let coupling = self.coupling();
+        let criterion = coupling.criterion;
+        let mut result = LithosphereDiagnostics {
+            viscosity: coupling.viscosity,
+            lid_strength: coupling.lid.strength_factor(),
+            bending_young: coupling.slab_resistance(20.0),
+            bending_old: coupling.slab_resistance(80.0),
+            thermal: coupling.thermal,
+            unreacted: coupling.unreacted_length,
+            arc_melt: coupling.arc_melt,
+            ..LithosphereDiagnostics::default()
+        };
+        let Some(balance) = self.force_balance.as_ref() else {
+            return result;
+        };
+        let (mut buoyant, mut sum) = (0usize, 0.0);
+        let (mut resisting, mut with_residue) = (0usize, 0usize);
+        for boundary in &balance.boundaries {
+            if let BoundaryKind::Trench { slab_age } = boundary.kind {
+                let buoyancy = self.trench_slab_buoyancy(boundary, slab_age);
+                result.trenches += 1;
+                buoyant += usize::from(buoyancy < 0.0);
+                sum += buoyancy;
+            }
+            let lower = boundary
+                .segment
+                .and_then(|id| self.polarities.segment(boundary.plate, boundary.other, id))
+                .is_some_and(|segment| segment.localised && segment.overriding == boundary.other);
+            if lower {
+                let crust = self.surface_crust(boundary.cell);
+                result.lower_plate_cells += 1;
+                let resists = crust.resists_subduction(criterion);
+                resisting += usize::from(resists);
+                with_residue += usize::from(
+                    resists
+                        || (!criterion.relative
+                            && criterion.buoyancy(&crust.basement())
+                                >= coupling.absolute_threshold),
+                );
+            }
+        }
+        let share = |count: usize, total: usize| count as f64 / total.max(1) as f64;
+        result.buoyant_trenches = share(buoyant, result.trenches);
+        result.mean_slab_buoyancy = sum / result.trenches.max(1) as f64;
+        result.resisting = share(resisting, result.lower_plate_cells);
+        result.resisting_absolute = share(with_residue, result.lower_plate_cells);
+        result
     }
 }
 
@@ -999,6 +1169,15 @@ fn solve_linear_system(mut matrix: Vec<f64>, mut rhs: Vec<f64>, size: usize) -> 
 
 #[cfg(test)]
 mod tests {
+    /// Today's mantle (1350 °C, fixed): these tests check the present-day mechanics, which
+    /// the mantle coupling of #208 step 2 leaves unchanged there.
+    fn reference_params() -> TectonicParams {
+        let mut params = TectonicParams::default();
+        params.thermal.start_temperature = 1350.0;
+        params.thermal.evolve = false;
+        params
+    }
+
     use super::*;
 
     #[test]
@@ -1015,8 +1194,7 @@ mod tests {
     }
 
     fn one_plate_simulation() -> Simulation {
-        let mut simulation =
-            Simulation::new(SphereMesh::icosphere(3), 2, TectonicParams::default(), 3);
+        let mut simulation = Simulation::new(SphereMesh::icosphere(3), 2, reference_params(), 3);
         // Merge everything into plate 0.
         for cell in 0..simulation.mesh.len() as u32 {
             let owner = simulation.owners[cell as usize];
@@ -1109,7 +1287,7 @@ mod tests {
 
     #[test]
     fn slab_resistance_limits_the_speed_towards_the_trench() {
-        let mut params = TectonicParams::default();
+        let mut params = reference_params();
         // Hardly any basal drag: only slab resistance limits the motion.
         params.basal_drag *= 1e-4;
         let sinking_speed = params.slab_sinking_speed;
@@ -1131,7 +1309,7 @@ mod tests {
 
     #[test]
     fn young_lithosphere_is_buoyant_and_old_lithosphere_pulls() {
-        let simulation = one_sided_trench(TectonicParams::default());
+        let simulation = one_sided_trench(reference_params());
         let params = &simulation.params;
         let (shallow, full) = (params.self_sustaining_slab_length, params.max_slab_length);
         let neutral = params.neutral_buoyancy_age;
@@ -1182,7 +1360,7 @@ mod tests {
         let params = TectonicParams {
             initiation_resistance: 0.0,
             slab_pull: 0.0,
-            ..TectonicParams::default()
+            ..reference_params()
         };
         let mut simulation = one_sided_trench(params);
         simulation.polarities.clear();
@@ -1236,7 +1414,7 @@ mod tests {
 
     #[test]
     fn plates_without_a_slab_resist_starting_to_subduct() {
-        let strength = TectonicParams::default().initiation_resistance;
+        let strength = reference_params().initiation_resistance;
         let resist = |params: &mut TectonicParams| params.initiation_resistance = strength;
         let free = |_: &mut TectonicParams| {};
         // Old lithosphere without a slab, pushed by a slow mantle flow: with the resistance it
@@ -1275,11 +1453,11 @@ mod tests {
 
     #[test]
     fn diffuse_zones_creep_below_their_strength_and_localise_when_they_yield() {
-        let strength = TectonicParams::default().initiation_resistance;
+        let strength = reference_params().initiation_resistance;
         let resist = |params: &mut TectonicParams| params.initiation_resistance = strength;
         let diffuse = |segment: &mut polarity::Segment| segment.localised = false;
         let free = |_: &mut TectonicParams| {};
-        let v_d = TectonicParams::default().diffuse_convergence;
+        let v_d = reference_params().diffuse_convergence;
         // Pushed below the strength, a localised thrust without a slab is locked, while a diffuse
         // zone creeps by distributed shortening, but no faster than it can creep.
         let unresisted = mean_approach(&dragged((100.0, 0.0), 3.0, free));
@@ -1346,7 +1524,7 @@ mod tests {
 
     #[test]
     fn event_slabs_feel_the_initiation_strength() {
-        let strength = TectonicParams::default().initiation_resistance;
+        let strength = reference_params().initiation_resistance;
         let resist = |params: &mut TectonicParams| params.initiation_resistance = strength;
         let free = |_: &mut TectonicParams| {};
         let fresh = |segment: &mut polarity::Segment| segment.displacement = 0.0;
@@ -1365,7 +1543,7 @@ mod tests {
 
     #[test]
     fn a_short_slab_of_young_lithosphere_resists_being_pushed_down() {
-        let pull = TectonicParams::default().slab_pull;
+        let pull = reference_params().slab_pull;
         // A 150 km slab of 2 Myr old lithosphere, with its crustal buoyancy and with none (neutral
         // at its own age, so that it neither pulls nor resists; the slab's viscous resistance is
         // the same in both).
@@ -1380,7 +1558,7 @@ mod tests {
 
     #[test]
     fn creeping_contacts_build_no_slab() {
-        let mut simulation = one_sided_trench(TectonicParams::default());
+        let mut simulation = one_sided_trench(reference_params());
         simulation.polarities.clear();
         simulation.seed_subduction((0, 1), 1, 0.0);
         // Plate 0 creeps towards plate 1 at 0.05 cm/yr, below the trench threshold.
@@ -1575,7 +1753,7 @@ mod tests {
 
     #[test]
     fn slab_pull_moves_a_plate_towards_its_trench() {
-        let mut simulation = one_sided_trench(TectonicParams::default());
+        let mut simulation = one_sided_trench(reference_params());
         let mantle = vec![DVec3::ZERO; simulation.mesh.len()];
         simulation.update_plate_velocities(&mantle);
 
@@ -1607,8 +1785,7 @@ mod tests {
 
     #[test]
     fn collisions_stop_convergence() {
-        let mut simulation =
-            Simulation::new(SphereMesh::icosphere(4), 2, TectonicParams::default(), 5);
+        let mut simulation = Simulation::new(SphereMesh::icosphere(4), 2, reference_params(), 5);
         // All crust continental: the boundary is a collision zone.
         for plate in &mut simulation.plates {
             for crust in plate.crust.iter_mut().flatten() {
@@ -1669,7 +1846,7 @@ mod tests {
     fn hemispheres(width: f64, subdivisions: u32) -> Simulation {
         let params = TectonicParams {
             boundary_coupling_width: width,
-            ..TectonicParams::default()
+            ..reference_params()
         };
         let mut simulation = Simulation::new(SphereMesh::icosphere(subdivisions), 1, params, 1);
         for crust in simulation.plates[0].crust.iter_mut().flatten() {
@@ -1742,7 +1919,7 @@ mod tests {
     fn continental_hemispheres(collision_resistance: f64) -> Simulation {
         let params = TectonicParams {
             collision_resistance,
-            ..TectonicParams::default()
+            ..reference_params()
         };
         let mut simulation = Simulation::new(SphereMesh::icosphere(4), 1, params, 1);
         for crust in simulation.plates[0].crust.iter_mut().flatten() {
@@ -1826,8 +2003,7 @@ mod tests {
 
     /// Two plates, all oceanic crust, plate 0 would subduct under plate 1.
     fn two_oceanic_plates(slab_length: f64) -> Simulation {
-        let mut simulation =
-            Simulation::new(SphereMesh::icosphere(4), 2, TectonicParams::default(), 5);
+        let mut simulation = Simulation::new(SphereMesh::icosphere(4), 2, reference_params(), 5);
         simulation.polarities.clear();
         simulation.seed_subduction((0, 1), 1, slab_length);
         for plate in &mut simulation.plates {

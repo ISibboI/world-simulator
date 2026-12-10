@@ -544,7 +544,7 @@ impl Simulation {
             let r = self.mesh.vertex(cell);
             let crust = self.surface_crust(cell);
             let c = cell as usize;
-            drag[c] = self.params.basal_drag
+            drag[c] = self.basal_drag()
                 * if crust.is_continental() {
                     self.params.continental_drag_factor
                 } else {
@@ -556,7 +556,7 @@ impl Simulation {
                 * to_metres_per_second;
             let f = forces[c] - v * drag[c];
             load[c] = f - r * f.dot(r);
-            let s = lithosphere_strength(&crust, self.time);
+            let s = lithosphere_strength(&crust, self.time, self.coupling().lid);
             strength.shear[c] = s;
             // Magma-assisted opening, but never weaker than a ridge axis.
             strength.tension[c] = dyked(s, self.magma_weakening_at(r));
