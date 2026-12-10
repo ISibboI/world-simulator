@@ -392,22 +392,33 @@ pub struct SheetStatistics {
     pub shortening: (f64, f64),
 }
 
-/// Accumulates columns of crust mixed together (by mass, as the other mixing code does).
+/// Accumulates columns of crust mixed together: the crust and its tracers by mass, as the other
+/// mixing code does, the lithosphere's heat by area (#249), the oceanic crust's formation age by
+/// mafic mass (#248).
 #[derive(Clone, Copy, Default)]
 struct Mixture {
     thickness: f64,
     mass: f64,
     felsic: f64,
     metasediment: f64,
+    /// Carbon of the crystalline crust times its mass (mol/m², #234).
+    carbon: CrustCarbon,
     sediment: f64,
     /// Cohort amounts (rock-equivalent m, `[mixed, lifo]`, see [`Cohort`]).
     cohort: [f64; 2],
+    /// Carbonate (rock-equivalent m, see [`Cohort::carbonate`]).
+    carbonate: f64,
     orogenic: f64,
     rifted: f64,
     orogeny: f64,
     reheated: f64,
+    /// Thermal uplift fractions of the contributors' lithosphere times their area (the share of
+    /// a sample's column, each sample standing for one cell), and that area: the heat of the
+    /// lithosphere moves with its area, not with the mass of the crust on top (#249).
     heat: f64,
+    area: f64,
     oldest: f64,
+    floor: FloorMix,
 }
 
 impl Mixture {
@@ -431,28 +442,37 @@ impl Mixture {
         self.mass += mass;
         self.felsic += mass * crust.felsic;
         self.metasediment += mass * crust.metasediment;
+        self.carbon += crust.carbon * mass;
         let sediment = crust.sediment * share;
         self.sediment += sediment;
         let cohort = crust.cohort.amounts(sediment);
         self.cohort[0] += cohort[0];
         self.cohort[1] += cohort[1];
+        self.carbonate += crust.cohort.carbonate_amount(sediment);
         self.orogenic += mass * crust.orogenic;
         self.rifted += mass * crust.rifted;
         self.orogeny = self.orogeny.max(crust.orogeny);
         self.reheated = self.reheated.max(crust.reheated);
-        self.heat += mass.max(1e-9 * share) * thermal_fraction(crust.age(time));
+        self.heat += share * thermal_fraction(crust.age(time));
+        self.area += share;
         self.oldest = self.oldest.min(crust.birth);
+        self.floor.add(crust, thickness);
     }
 
     fn crust(&self, time: f64) -> Crust {
         let mass = self.mass.max(1e-9);
-        let weight = self.mass.max(1e-9);
-        let fraction = self.heat / weight;
-        let birth = age_for_thermal_fraction(fraction).map_or(self.oldest, |age| {
-            // Never older than the oldest contributor.
-            (time - age).max(self.oldest)
-        });
+        let fraction = if self.area > 0.0 {
+            self.heat / self.area
+        } else {
+            0.0
+        };
+        // A fully cooled mixture (beyond ~530 Myr, where the anomaly is below a millimetre) has
+        // no age from its heat: it takes the oldest contributor's, which stands at the same
+        // depth. Never older than the oldest contributor.
+        let birth = age_for_thermal_fraction(fraction)
+            .map_or(self.oldest, |age| (time - age).max(self.oldest));
         let mut crust = Crust {
+            carbon: self.carbon * (1.0 / mass),
             thickness: self.thickness,
             density: if self.thickness > 0.0 {
                 self.mass / self.thickness
@@ -460,6 +480,8 @@ impl Mixture {
                 crate::isostasy::OCEANIC_DENSITY
             },
             birth,
+            floor_birth: self.floor.birth(),
+            excess_melt: self.floor.excess(),
             sediment: self.sediment,
             felsic: (self.felsic / mass).clamp(0.0, 1.0),
             metasediment: (self.metasediment / mass).clamp(0.0, 1.0),
@@ -471,6 +493,7 @@ impl Mixture {
                 Cohort {
                     mixed: self.cohort[0] / self.sediment,
                     lifo: self.cohort[1] / self.sediment,
+                    carbonate: (self.carbonate / self.sediment).clamp(0.0, 1.0),
                 }
             } else {
                 Cohort::NONE
@@ -1963,6 +1986,80 @@ impl Simulation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The thermal state mixes by area (#249): a 10% share of a 35 km continental column in
+    /// 20 Myr sea floor gives ~24 Myr (by crust mass it was ~35 Myr), and a fully cooled
+    /// mixture takes its oldest contributor's birth.
+    #[test]
+    fn mixtures_mix_heat_by_area() {
+        let time = 500.0;
+        let ocean = new_oceanic_crust(time - 20.0);
+        let continent = Crust {
+            thickness: 35_000.0,
+            density: crate::isostasy::CONTINENTAL_DENSITY,
+            felsic: 1.0,
+            birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
+            ..new_oceanic_crust(0.0)
+        };
+        let mut mixture = Mixture::new();
+        mixture.add(&ocean, 0.9, time);
+        mixture.add(&continent, 0.1, time);
+        let age = mixture.crust(time).age(time);
+        let expected =
+            super::super::crust::age_for_thermal_fraction(0.9 * thermal_fraction(20.0)).unwrap();
+        assert!((age - expected).abs() < 1e-9, "{age}");
+        assert!(age > 21.0 && age < 24.0, "{age}");
+        // Fully cooled contributors: no age from the heat, the oldest birth.
+        let old = Crust {
+            birth: -600.0,
+            ..continent
+        };
+        let mut mixture = Mixture::new();
+        mixture.add(&continent, 0.5, time);
+        mixture.add(&old, 0.5, time);
+        assert_eq!(mixture.crust(time).birth, -1000.0);
+        // Never older than the oldest contributor.
+        let mut mixture = Mixture::new();
+        mixture.add(&new_oceanic_crust(time - 400.0), 0.5, time);
+        mixture.add(&new_oceanic_crust(time - 450.0), 0.5, time);
+        assert!(mixture.crust(time).age(time) <= 450.0);
+    }
+
+    /// Crustal flow mixing continental crust into a sample of sea floor (#248): the thermal
+    /// state of the lithosphere mixes (older), but the sea floor keeps the formation age of its
+    /// oceanic crust instead of inheriting the continent's nominal one; two sea floors give
+    /// their mafic-mass-weighted mean.
+    #[test]
+    fn mixtures_keep_the_age_of_their_oceanic_crust() {
+        let time = 500.0;
+        let ocean = new_oceanic_crust(time - 80.0);
+        let continent = Crust {
+            thickness: 35_000.0,
+            density: crate::isostasy::CONTINENTAL_DENSITY,
+            felsic: 1.0,
+            birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
+            ..new_oceanic_crust(0.0)
+        };
+        let mut mixture = Mixture::new();
+        mixture.add(&ocean, 1.0, time);
+        mixture.add(&continent, 0.1, time);
+        let mixed = mixture.crust(time);
+        assert!(mixed.felsic > 0.2 && mixed.age(time) > 82.0);
+        assert!((mixed.sea_floor_age(time).unwrap() - 80.0).abs() < 1e-9);
+        // Continental crust alone has no sea floor.
+        let mut mixture = Mixture::new();
+        mixture.add(&continent, 1.0, time);
+        assert_eq!(mixture.crust(time).sea_floor_age(time), None);
+        // Two sea floors: the mean by mafic mass (here equal masses).
+        let mut mixture = Mixture::new();
+        mixture.add(&ocean, 0.5, time);
+        mixture.add(&new_oceanic_crust(time - 20.0), 0.5, time);
+        assert!((mixture.crust(time).sea_floor_age(time).unwrap() - 50.0).abs() < 1e-9);
+    }
 
     #[test]
     fn deforming_plates_stay_consistent() {

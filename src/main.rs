@@ -2,8 +2,11 @@
 // native build still checks for dead code.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
+mod aerosol;
 mod carbon;
+mod carbonate;
 mod climate;
+mod deep_ocean;
 #[cfg(any(target_arch = "wasm32", test))]
 mod device;
 mod erosion;
@@ -18,8 +21,9 @@ mod planet;
 mod presets;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod query;
-mod ramp_up;
+mod reduced;
 mod render;
+mod rotation;
 mod sea;
 mod sparse;
 mod sphere;
@@ -50,14 +54,15 @@ use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::erosion::WaveErosion;
+use crate::isostasy::{ARC_DENSITY, OCEANIC_DENSITY};
 use crate::planet::{
     CoverCohort, CoverExport, CoverTurnover, EXPORT_DESTINATIONS, Planet, PlanetStatistics,
 };
-use crate::presets::{Biosphere, Epoch, Parameters};
+use crate::presets::{Parameters, Start};
 use crate::sphere::SphereMesh;
 use crate::tectonics::{
-    CoverBudget, CoverTerm, InitialConfiguration, MassLedger, MaterialBudget, SeaLevelBudget,
-    Simulation, TrenchSediment,
+    CoverBudget, CoverTerm, InitialConfiguration, MassLedger, MaterialBudget, PLUME_CRUST_DENSITY,
+    SeaLevelBudget, Simulation, TrenchSediment,
 };
 
 /// The planet radius in metres; used for erosion, climate and to report linear speeds.
@@ -88,7 +93,9 @@ struct Cli {
     #[arg(long)]
     plates: Option<usize>,
 
-    /// Fraction of the surface initially covered by continental crust.
+    /// Fraction of the surface initially covered by continental crust (#208: the net crust
+    /// volume was near today's since the early Archean; Korenaga, 2018). The tectonics then
+    /// builds and recycles it.
     #[arg(long, default_value_t = 0.4)]
     continental_fraction: f64,
 
@@ -96,8 +103,10 @@ struct Cli {
     #[arg(long, value_enum, default_value_t = InitialConfiguration::Dispersed)]
     initial: InitialConfiguration,
 
-    /// Simulated duration in Myr. Shortened (with a warning) so that the run ends by epoch 5.90,
-    /// when the Sun is 1.2 times as bright as today (see `--epoch`).
+    /// Simulated duration in Myr. Every run starts at epoch 0, right after the oceans rained out
+    /// (4.0 Ga), with a Sun at 74% of today's brightness that brightens with the simulated time.
+    /// Shortened (with a warning) so that the run ends by 5904 Myr (epoch 5.90), when the Sun is
+    /// 1.2 times as bright as today.
     #[arg(long, default_value_t = 500.0)]
     duration: f64,
 
@@ -122,11 +131,9 @@ struct Cli {
     no_erosion: bool,
 
     /// Keep the greenhouse forcing of the start for the whole run instead of letting the carbon
-    /// cycle (#154) change it: by default, tectonic degassing and weathering set the CO₂ in
-    /// every step after the ramp-up phase (#213: until the tectonics has settled from the
-    /// generated start, typically a few tens of Myr, at most `ramp_up.max_duration`), at whose
-    /// end the weathering is calibrated to balance the degassing. The fluxes are still computed
-    /// and logged.
+    /// cycle (#154) change it: by default, tectonic degassing and weathering (the published
+    /// laws, scaled by `carbon.phi`, 1 by default) set the CO₂ in every step from the start
+    /// (#232). The fluxes are still computed and logged.
     #[arg(long)]
     no_carbon_cycle: bool,
 
@@ -137,9 +144,12 @@ struct Cli {
     #[arg(long)]
     no_escape: bool,
 
-    /// Start with a bare planet instead of an initial sediment cover.
+    /// Leave out the reduced gases (#202): by default volcanoes (with the mantle's redox state)
+    /// and the serpentinization of slowly spreading sea floor release H₂ and a little CH₄,
+    /// which meet the O₂, escape to space and add their greenhouse forcing. They need the
+    /// escape, so `--no-escape` also leaves them out.
     #[arg(long)]
-    no_initial_sediment: bool,
+    no_reduced_gases: bool,
 
     /// Minimum discharge in m³/yr for a cell to be drawn as a river.
     #[arg(long, default_value_t = 1e11)]
@@ -197,29 +207,13 @@ struct Cli {
     #[arg(long)]
     lake_climate_contrast: bool,
 
-    /// Life on the planet, as far as the parameters see it: `abiotic` (the default) is a barren
-    /// planet without life (bare land, no transpiration, braided rivers, no biogenic pelagic
-    /// sediment), `modern` today's vegetated Earth with a biogenic ocean. The default run is a
-    /// barren planet at the earliest start; `--biosphere modern --epoch 4` gives today's Earth,
-    /// the default before #190. See `presets::Biosphere`.
-    #[arg(long, value_enum, default_value_t = Biosphere::Abiotic)]
-    biosphere: Biosphere,
-
-    /// Time of the planet's history at the start of the run, in Gyr counted forwards: 0 is the
-    /// earliest start (4.0 Ga, when the planet has cooled enough for plates and oceans; the
-    /// default), 0.5 the Archean (3.5 Ga), 4 today, up to 5.90 (the Sun 1.2 times as bright as
-    /// today; beyond, an ocean planet enters a runaway greenhouse, which the model does not
-    /// simulate, and a run that would pass it is shortened to end there). Sets the solar constant of the Sun, which then brightens during the run (~1% per
-    /// 100 Myr; `--set temperature.solar_brightening=0` keeps it), and, unless `--co2` is given, a
-    /// greenhouse forcing that offsets the difference to today's Sun at the start (in the future
-    /// at most down to an atmosphere without CO₂, −30 W/m²). The carbon cycle then changes the
-    /// CO₂ and the forcing during the run (unless `--no-carbon-cycle`). See `presets::Epoch`.
-    #[arg(long, default_value_t = sun::EARLIEST_EPOCH)]
-    epoch: f64,
-
-    /// CO₂ relative to the pre-industrial 280 ppm at the start; the greenhouse forcing becomes
-    /// 5.35 ln(ratio) W/m², plus 0.39 ln²(ratio) above 1 (at least −30 W/m², no CO₂), instead of
-    /// the default of the epoch.
+    /// CO₂ relative to the pre-industrial 280 ppm at the start, instead of the start's exogenic
+    /// carbon inventory (1.884e21 mol, 10 bar of CO₂ by the real laws, ~7.2 bar as the model
+    /// counts it; `--set carbon.start_carbon=` changes it); the greenhouse forcing becomes
+    /// 5.35 ln(ratio) W/m²,
+    /// plus 0.39 ln²(ratio) above 1 (at least −30 W/m², no CO₂). The planet is barren and starts
+    /// right after its oceans rained out (1.25 times today's ocean, no sediment, unaltered sea
+    /// floor); see `presets`.
     #[arg(long)]
     co2: Option<f64>,
 
@@ -228,7 +222,7 @@ struct Cli {
     /// `climate.`, `temperature.` or `carbon.`; can be repeated. See `TectonicParams::set`,
     /// `ErosionParams::set`, `ClimateParams::set`, `TemperatureParams::set` and
     /// `CarbonParams::set` for the names. Overrides are applied
-    /// after the presets (`--biosphere`, `--epoch`, `--co2`).
+    /// after the presets (the barren planet at its start, `--co2`).
     #[arg(long = "set", value_name = "NAME=VALUE")]
     overrides: Vec<String>,
 
@@ -415,8 +409,9 @@ fn run_simulation_thread(
         let fields_built = start.elapsed() - cells_built;
         let time = planet.tectonics().time();
         let plates = viewer::plate_infos(planet);
+        let global = viewer::GlobalStatus::of(planet, &cells, &plates);
         // The frame of the history, here rather than in the view (#174).
-        let frame = encoder.encode(time, &cells, &plates);
+        let frame = encoder.encode(time, global, &cells, &plates);
         debug!(
             ?cells_built,
             ?fields_built,
@@ -433,7 +428,7 @@ fn run_simulation_thread(
             mesh: std::mem::take(&mut first_update).then(|| Arc::new(MeshUpdate::of(planet))),
             step_seconds: step_time.map(|time| time.as_secs_f64()),
             fields,
-            global: viewer::GlobalStatus::of(planet),
+            global,
         };
         // Sending fails once the view started another simulation or was closed.
         if events.send(SimulationEvent::Surface(update)).is_err() {
@@ -563,10 +558,10 @@ impl Cli {
         ensure!(self.duration >= 0.0, "the duration must not be negative");
         ensure!(
             self.duration == 0.0 || self.run_duration() > 0.0,
-            "a run from epoch {} would end at once: runs end by epoch {:.2}, when the Sun is {} \
-             times as bright as today (beyond, an ocean planet enters a runaway greenhouse, which \
-             the model does not simulate)",
-            self.epoch,
+            "the time step is longer than a run may last: runs end by {:.0} Myr (epoch {:.2}), \
+             when the Sun is {} times as bright as today (beyond, an ocean planet enters a \
+             runaway greenhouse, which the model does not simulate)",
+            sun::MAX_EPOCH * 1000.0,
             sun::MAX_EPOCH,
             sun::MAX_LUMINOSITY,
         );
@@ -577,17 +572,16 @@ impl Cli {
     /// The parameters of the run: the presets, then the options, then the overrides
     /// (`--set`), which are also returned in order.
     fn parameters(&self) -> anyhow::Result<(Parameters, Vec<(&str, f64)>)> {
-        let epoch = Epoch::new(self.epoch, self.co2)?;
-        let mut parameters = Parameters::new(EARTH_RADIUS, self.biosphere, epoch);
+        let mut parameters = Parameters::new(EARTH_RADIUS, Start::new(self.co2)?);
         let params = &mut parameters.tectonics;
         params.continental_fraction = self.continental_fraction;
         params.initial = self.initial;
         params.matching.verify = self.verify_matching;
-        params.initial_sediment.enabled = !self.no_initial_sediment;
         params.track_material_budget = self.material_budget;
         params.breakup.diagnose = self.plate_log.is_some();
         parameters.carbon.enabled = !self.no_carbon_cycle;
         parameters.escape.enabled = !self.no_escape;
+        parameters.escape.gases.enabled = !self.no_reduced_gases;
         let mut overrides = Vec::with_capacity(self.overrides.len());
         for assignment in &self.overrides {
             let (name, value) = assignment
@@ -610,11 +604,12 @@ impl Cli {
     }
 
     /// The simulated duration in Myr: `--duration`, shortened to whole steps that end by
-    /// [`sun::MAX_EPOCH`], when the Sun is [`sun::MAX_LUMINOSITY`] times as bright as today
+    /// [`sun::MAX_EPOCH`] (the run starts at epoch 0), when the Sun is
+    /// [`sun::MAX_LUMINOSITY`] times as bright as today
     /// (beyond, an ocean planet enters a runaway greenhouse, which the model does not simulate;
     /// #212). Exactly `--duration` when the run ends before.
     fn run_duration(&self) -> f64 {
-        let left = ((sun::MAX_EPOCH - self.epoch) * 1000.0 / self.dt).floor() * self.dt;
+        let left = (sun::MAX_EPOCH * 1000.0 / self.dt).floor() * self.dt;
         self.duration.min(left.max(0.0))
     }
 }
@@ -651,18 +646,17 @@ fn build_planet(cli: &Cli) -> anyhow::Result<Planet> {
              greenhouse (its ocean boils into a steam atmosphere), which the model does not \
              simulate",
             cli.duration,
-            cli.epoch + duration / 1000.0,
+            duration / 1000.0,
             sun::MAX_EPOCH,
             sun::MAX_LUMINOSITY,
         );
     }
-    if sun::Sun::of_run(cli.epoch, duration).luminosity > MOIST_GREENHOUSE {
+    if sun::Sun::of_run(duration).luminosity > MOIST_GREENHOUSE {
         warn!(
-            "the Sun of this run (epoch {}, {} Myr) becomes more than {MOIST_GREENHOUSE} times as \
+            "the Sun of this run ({} Myr) becomes more than {MOIST_GREENHOUSE} times as \
              bright as today's; a real ocean planet would lose its water in a moist greenhouse \
              (Kasting, 1988){}; the runaway greenhouse beyond ~1.2 times, where the ocean boils \
              into a steam atmosphere, is not simulated (runs end there)",
-            cli.epoch,
             duration,
             if cli.no_escape {
                 ", which `--no-escape` turns off"
@@ -675,11 +669,11 @@ fn build_planet(cli: &Cli) -> anyhow::Result<Planet> {
         info!(name, value, "Overrode parameter");
     }
     info!(
-        biosphere = ?cli.biosphere,
-        epoch = cli.epoch,
-        ga = sun::PRESENT_EPOCH - cli.epoch,
         solar_constant_at_start = parameters.temperature.orbit.solar_constant,
         greenhouse_forcing = parameters.temperature.greenhouse_forcing,
+        continental_fraction = parameters.tectonics.continental_fraction,
+        ocean_volume = parameters.tectonics.ocean_volume,
+        start_carbon = parameters.carbon.start_carbon,
         "Planet presets (after the overrides; `--set temperature.solar_constant` does not \
          change the greenhouse forcing)"
     );
@@ -689,7 +683,6 @@ fn build_planet(cli: &Cli) -> anyhow::Result<Planet> {
         climate,
         temperature,
         carbon,
-        ramp_up,
         escape,
     } = parameters;
     let simulation = Simulation::new(mesh, cli.plates(), params, cli.seed);
@@ -703,7 +696,6 @@ fn build_planet(cli: &Cli) -> anyhow::Result<Planet> {
         erosion,
         EARTH_RADIUS,
     );
-    planet.set_ramp_up(ramp_up);
     planet.track_cover_cohort_from(cli.cover_cohort);
     Ok(planet)
 }
@@ -868,6 +860,62 @@ impl Run {
     }
 }
 
+/// Logs the magmatic volume rates by source since the last snapshot (#106): new sea floor at
+/// ridges, arc crust, LIPs and plume tails (km³/yr of crust, gross), and the LIPs emplaced.
+fn log_magmatism(
+    statistics: &tectonics::Statistics,
+    previous: &MassLedger,
+    previous_time: f64,
+    cell_area: f64,
+    years: f64,
+) {
+    let ledger = &statistics.ledger;
+    let rate =
+        |now: f64, before: f64, density: f64| (now - before) * cell_area / density / 1e9 / years;
+    let lips: Vec<_> = statistics
+        .volcanism
+        .lips
+        .iter()
+        .filter(|lip| lip.time > previous_time)
+        .collect();
+    let volumes: Vec<String> = lips
+        .iter()
+        .map(|lip| {
+            format!(
+                "{:.1e}{}",
+                lip.volume,
+                if lip.continental {
+                    " (continental)"
+                } else {
+                    ""
+                }
+            )
+        })
+        .collect();
+    info!(
+        "    magmatism (km³/yr): ridges {:.2}, arcs {:.2}, LIPs {:.3}, plume tails {:.3} | {} LIPs \
+         since the last snapshot{}{} | {} LIPs so far, {:.2e} km³ LIP and {:.2e} km³ tail crust",
+        rate(
+            ledger.new_sea_floor,
+            previous.new_sea_floor,
+            OCEANIC_DENSITY
+        ),
+        rate(ledger.arcs, previous.arcs, ARC_DENSITY),
+        rate(ledger.lips, previous.lips, PLUME_CRUST_DENSITY),
+        rate(
+            ledger.plume_tails,
+            previous.plume_tails,
+            PLUME_CRUST_DENSITY
+        ),
+        lips.len(),
+        if lips.is_empty() { "" } else { " (km³): " },
+        volumes.join(", "),
+        statistics.volcanism.lips.len(),
+        statistics.volcanism.lip_volume,
+        statistics.volcanism.tail_volume,
+    );
+}
+
 fn snapshot(
     planet: &Planet,
     cli: &Cli,
@@ -951,8 +999,8 @@ fn snapshot(
         .collect();
     info!(
         "    ocean area by age (% per 20 Myr): {} | ≥ 200 Myr {:.1}% ({:.0}% at continents) | \
-         sea floor: mean age {:.1} Myr, ≥ 200 Myr {:.2}%, filled ≥ 200 Myr {:.2}% of the surface | \
-         plates > 1%: {}, \
+         sea floor: mean age {:.1} Myr, ≥ 200 Myr {:.2}%, filled ≥ 200 Myr {:.2}% of the surface, \
+         oceanic without ridge crust {:.2}% | plates > 1%: {}, \
          boundary ratio {:.2} | old passive margins {:.0} km, {:.3} initiations/Myr, \
          induced {:.3}/Myr",
         histogram.join(" "),
@@ -961,6 +1009,7 @@ fn snapshot(
         statistics.sea_floor_mean_age,
         100.0 * statistics.ancient_sea_floor_fraction,
         100.0 * statistics.ancient_filled_fraction,
+        100.0 * statistics.oceanic_without_floor,
         statistics.plates_above_one_percent,
         statistics.boundary_ratio,
         statistics.old_margin_length,
@@ -1108,6 +1157,55 @@ fn snapshot(
             oceanic.0 / oceanic.1.max(1) as f64,
         );
     }
+    {
+        // The mantle's thermal state (#208 phase 3) and the sea floor it makes.
+        let flow = simulation.heat_flow();
+        let time = simulation.time();
+        let (mut oceanic, mut young, mut ridge, mut old) =
+            ((0.0, 0usize), (0.0, 0usize), (0.0, 0usize), (0.0, 0usize));
+        for cell in 0..simulation.mesh().len() as u32 {
+            let crust = simulation.surface_crust(cell);
+            if !crust.is_oceanic() {
+                continue;
+            }
+            let age = crust.age(time);
+            let depth = simulation.surface_elevation(cell);
+            oceanic.0 += crust.thickness;
+            oceanic.1 += 1;
+            if age < 10.0 {
+                young.0 += crust.thickness;
+                young.1 += 1;
+            }
+            if age < 5.0 {
+                ridge.0 += depth;
+                ridge.1 += 1;
+            } else if age >= 100.0 {
+                old.0 += depth;
+                old.1 += 1;
+            }
+        }
+        let mean = |(sum, count): (f64, usize)| sum / count.max(1) as f64;
+        info!(
+            "    mantle: T_p {:.1} °C | radiogenic heat mantle {:.1} TW, crust {:.1} TW (×{:.2} \
+             today's), core {:.1} TW | loss oceanic {:.1} TW, continental {:.1} TW, Urey ratio \
+             {:.2} | surface heat flow {:.1} TW, {:.1} mW/m² | oceanic crust {:.2} km (< 10 Myr \
+             {:.2} km), depth < 5 Myr {:.0} m, ≥ 100 Myr {:.0} m",
+            simulation.mantle_temperature(),
+            flow.mantle_production / 1e12,
+            flow.crust / 1e12,
+            tectonics::radiogenic_factor(time),
+            flow.core / 1e12,
+            flow.oceanic / 1e12,
+            flow.continental / 1e12,
+            flow.urey_ratio(),
+            flow.surface() / 1e12,
+            flow.mean_surface() * 1e3,
+            mean(oceanic) / 1e3,
+            mean(young) / 1e3,
+            mean(ridge),
+            mean(old),
+        );
+    }
     // Crust mass budget since the last snapshot, in Gt/yr.
     let cell_area =
         4.0 * std::f64::consts::PI * EARTH_RADIUS * EARTH_RADIUS / simulation.mesh().len() as f64;
@@ -1131,6 +1229,7 @@ fn snapshot(
         cover_masses: previous_cover_masses,
         sea_level_budget: previous_sea_level,
         metamorphosed: previous_metamorphosed,
+        carbonate: previous_carbonate,
     }) = previous_ledger.as_ref()
     {
         let years = (statistics.time - previous_time) * 1e6;
@@ -1193,6 +1292,10 @@ fn snapshot(
             rivers,
             100.0 * cliff_bedrock / rivers.max(1e-9),
         );
+        log_regolith(planet);
+        log_carbonate(planet, previous_carbonate, years);
+        log_altered_crust(planet, previous_carbonate, years);
+        log_marble(planet, previous_carbonate, years);
         let trench = &statistics.trench_sediment;
         info!(
             "    sediment turned into crust (Gt/yr): burial metamorphism {:.2} on continental \
@@ -1258,6 +1361,7 @@ fn snapshot(
             .map(|(name, rate)| format!("{name} {rate:+.2}"))
             .collect();
         info!("    crust mass budget (Gt/yr): {}", rates.join(", "));
+        log_magmatism(statistics, previous, *previous_time, cell_area, years);
         let trench = &statistics.trench_sediment;
         let arrived: f64 = trench.by_thickness.iter().sum::<f64>()
             - previous_trench.by_thickness.iter().sum::<f64>();
@@ -1300,6 +1404,7 @@ fn snapshot(
         cover_export: planet_statistics.cover_export,
         cover_budget: planet_statistics.cover_budget,
         cover_masses: planet_statistics.cover_masses,
+        carbonate: carbonate_snapshot(planet),
     });
     let segments = &statistics.segment_events;
     info!(
@@ -1417,9 +1522,15 @@ fn snapshot(
         statistics.matching.distinct_seconds,
     );
     info!(
-        "    gaps filled: {} new sea floor, {} stretched, {} revealed, {} filled holes, {} shared ({} inside \
-         plates), {} holes, {} freed",
+        "    gaps filled: {} new sea floor (so far: mean thickness {:.2} km, {:.2}% thinner than 5 km, \
+         {:.3}% thinner than 2 km), {} stretched, {} revealed, {} filled holes, {} shared ({} \
+         inside plates), {} holes, {} freed",
         statistics.gaps.new_crust_cells,
+        statistics.gaps.new_sea_floor_thickness / statistics.gaps.new_sea_floor_area.max(1.0) / 1e3,
+        100.0 * statistics.gaps.new_sea_floor_below_5km
+            / statistics.gaps.new_sea_floor_area.max(1.0),
+        100.0 * statistics.gaps.new_sea_floor_below_2km
+            / statistics.gaps.new_sea_floor_area.max(1.0),
         statistics.gaps.stretched_cells,
         statistics.gaps.revealed_cells,
         statistics.gaps.enclosed_fills,
@@ -1445,6 +1556,17 @@ fn snapshot(
         sharing.gross,
         100.0 * sharing.kept / sharing.gross.max(1e-30),
         sharing.clamped,
+    );
+    let rates = simulation.shared_sample_rates();
+    info!(
+        "    duplicated samples act once so far: crustal flow {:.2}% of the per-cell request \
+         ({:.3e} kg/m² per cell) | subduction erosion {:.0} events, {:.2}% on the eroded samples, \
+         {:.2}% on their neighbours",
+        100.0 * rates.flow_per_sample / rates.flow_per_cell.max(1e-30),
+        rates.flow_per_cell,
+        rates.erosion_events,
+        100.0 * rates.erosion_per_sample / rates.erosion_events.max(1e-30),
+        100.0 * rates.erosion_to_neighbours / rates.erosion_events.max(1e-30),
     );
     info!(
         "    land masses {} ({} specks, largest {:.0}%) | continental crust masses {} ({} specks, \
@@ -1553,21 +1675,80 @@ fn snapshot(
     );
     info!(
         "    temperature global {:5.1} °C, equator {:5.1} °C, poles {:6.1} °C | \
-         land seasonal range {:4.1} K | permanently frozen {:4.1}% | heat transport {:+.1}/{:+.1} PW \
-         (ocean at 20°N {:+.1}, 20°S {:+.1}) | gyres {:.0} Sv | solar constant {:.1} W/m²",
+         land seasonal range {:4.1} K | permanently frozen {:4.1}% | planetary albedo {:.4} | heat \
+         transport {:+.1}/{:+.1} PW (ocean at 20°N {:+.1}, 20°S {:+.1}) | gyres {:.0} Sv | solar \
+         constant {:.1} W/m² | day {:.2} h",
         planet_statistics.global_temperature,
         planet_statistics.equatorial_temperature,
         planet_statistics.polar_temperature,
         planet_statistics.land_seasonal_range,
         100.0 * planet_statistics.frozen_fraction,
+        planet_statistics.planetary_albedo,
         planet_statistics.heat_transport[0],
         planet_statistics.heat_transport[1],
         planet_statistics.heat_transport[2],
         planet_statistics.heat_transport[3],
         planet_statistics.gyre_transport,
         planet_statistics.solar_constant,
+        planet_statistics.day_length,
+    );
+    let deep = &planet_statistics.deep_ocean;
+    info!(
+        "    deep ocean: bottom water {:.2} °C | overturning {:.1} Sv (north {:.1}, south {:.1}) \
+         | formation {:.2} / {:.2} °C, low latitudes {:.2} °C | thermocline {:.0} m",
+        deep.temperature,
+        deep.total_overturning(),
+        deep.overturning[0],
+        deep.overturning[1],
+        deep.formation[0],
+        deep.formation[1],
+        deep.low_latitudes,
+        deep.thermocline,
+    );
+    let snow = &planet_statistics.snow;
+    info!(
+        "    snow on land: cover north Jan/Apr/Jul/Oct {:.1}/{:.1}/{:.1}/{:.1}%, south \
+         {:.1}/{:.1}/{:.1}/{:.1}% | perennial {:.1}% of land (ice sheet without it {:.1}%, \
+         it without ice sheet {:.1}%) | reflects {:.2} W/m² | stored {:.0} km³ ({:.3} m of sea \
+         level), snowfall {:.0}, melt {:.0}, glacier flow {:.0} km³/yr | warmest month < 0 °C \
+         on {:.1}% of land, {:.0}% of it with ice < 0.5",
+        100.0 * snow.cover_north[0],
+        100.0 * snow.cover_north[1],
+        100.0 * snow.cover_north[2],
+        100.0 * snow.cover_north[3],
+        100.0 * snow.cover_south[0],
+        100.0 * snow.cover_south[1],
+        100.0 * snow.cover_south[2],
+        100.0 * snow.cover_south[3],
+        100.0 * snow.perennial,
+        100.0 * snow.ice_sheet_only,
+        100.0 * snow.perennial_only,
+        snow.radiative_effect,
+        snow.storage,
+        snow.storage_sea_level,
+        snow.snowfall,
+        snow.melt,
+        snow.overflow,
+        100.0 * snow.frozen_summer_land,
+        100.0 * snow.frozen_summer_without_ice,
+    );
+    let sea_ice = &planet_statistics.sea_ice;
+    info!(
+        "    sea ice (#186): area {:.2}% of the ocean, extent north Mar/Sep {:.2}/{:.2}%, south \
+         Mar/Sep {:.2}/{:.2}% | evaporation it prevents {:.4} m/yr | poleward of 60°: \
+         precipitation {:.3}, evaporation {:.3} m/yr (ocean {:.3})",
+        100.0 * sea_ice.area,
+        100.0 * sea_ice.extent_north[0],
+        100.0 * sea_ice.extent_north[1],
+        100.0 * sea_ice.extent_south[0],
+        100.0 * sea_ice.extent_south[1],
+        sea_ice.suppressed_evaporation,
+        sea_ice.polar_precipitation,
+        sea_ice.polar_evaporation,
+        sea_ice.polar_ocean_evaporation,
     );
     info!("    {}", planet_statistics.carbon.summary());
+    info!("    {}", planet_statistics.aerosol.summary());
     if let Some(escape) = &planet_statistics.escape {
         info!("    {}", escape.summary());
     }
@@ -1905,6 +2086,297 @@ struct PreviousSnapshot {
     cover_export: CoverExport,
     cover_budget: CoverBudget,
     cover_masses: [f64; 3],
+    carbonate: CarbonateSnapshot,
+}
+
+/// What the carbonate log line (#200) compares with the last snapshot: the precipitation so
+/// far, the carbonate subducted so far and the sediment subducted (kg).
+#[derive(Clone, Copy)]
+struct CarbonateSnapshot {
+    stats: crate::planet::CarbonateStats,
+    subducted_carbonate: f64,
+    subducted_sediment: f64,
+    /// The carbon cycle's budget, the altered crust's flows (#234: placed by the sink, eroded,
+    /// subducted, stacked; mol) and the subducted crust (kg).
+    budget: crate::carbon::CarbonBudget,
+    altered: [f64; 4],
+    alteration: crate::planet::AlterationStats,
+    subducted_crust: f64,
+    /// The marble's flows (#233, mol).
+    marble: crate::tectonics::MarbleFlows,
+}
+
+fn carbonate_snapshot(planet: &Planet) -> CarbonateSnapshot {
+    let drivers = planet.tectonics().carbon_drivers();
+    CarbonateSnapshot {
+        stats: planet.carbonate().stats,
+        // The sediment's carbonate (the drivers add the marble, #233).
+        subducted_carbonate: planet.tectonics().carbonate_flows().1[0],
+        subducted_sediment: drivers.subducted_sediment,
+        marble: planet.tectonics().marble_flows(),
+        budget: *planet.carbon_budget(),
+        altered: {
+            let (flows, subducted, stacked) = planet.tectonics().altered_carbon_flows();
+            [planet.altered_placed(), flows.eroded, subducted, stacked]
+        },
+        alteration: planet.alteration_stats(),
+        subducted_crust: drivers.subducted_crust,
+    }
+}
+
+/// Logs the marble carried by the samples (#233) since the last snapshot: the reservoir, where
+/// it formed, what heating again, subduction and erosion took from it, what was lost, and where
+/// it sits.
+fn log_marble(planet: &Planet, previous: &CarbonateSnapshot, years: f64) {
+    let marble = planet.marble_partition();
+    let Some(inventory) = marble.inventory else {
+        return;
+    };
+    let (now, before) = (planet.tectonics().marble_flows(), &previous.marble);
+    let tmol = |now: f64, before: f64| (now - before) / years / 1e12;
+    let simulation = planet.tectonics();
+    // Marble (mol) and crystalline mass (kg/m²) on crust of continental origin and on other
+    // crust; the largest concentration.
+    let (mut continental, mut other, mut max) = ([0.0; 2], [0.0; 2], 0.0f64);
+    for crust in simulation.crust_samples() {
+        max = max.max(crust.carbon.marble);
+        let bin = if crust.is_continental_origin() {
+            &mut continental
+        } else {
+            &mut other
+        };
+        bin[0] += crust.marble_carbon();
+        bin[1] += crust.thickness * crust.density;
+    }
+    // Carbonate mass fraction of the bedrock at the land surface (cells above sea level).
+    let (mut land, mut land_cells) = (0.0, 0.0f64);
+    for cell in 0..simulation.mesh().len() as u32 {
+        if simulation.surface_elevation(cell) >= 0.0 {
+            land += simulation.surface_crust(cell).carbon.marble
+                * crate::carbonate::CARBONATE_MOLAR_MASS;
+            land_cells += 1.0;
+        }
+    }
+    let p = planet.carbon_partition();
+    info!(
+        "    marble (#233): reservoir {:.3}e18 mol ({:.0}% on crust of continental origin; {:.0}% \
+         of the crust's carbonate), lost {:.4}e18 | formed {:.3} Tmol/yr (burial {:.3}, \
+         collisions {:.3}, wedges {:.3}) | heated again in collisions {:.3}, decarbonated {:.3} \
+         | subducted {:.3}, eroded {:.3} | mol/kg: continental {:.4}, other {:.4}, max sample \
+         {:.3}; carbonate in land bedrock {:.3}%",
+        inventory / 1e18,
+        100.0 * continental[0] / (continental[0] + other[0]).max(1e-30),
+        100.0 * p.crust / (p.crust + p.sediment).max(1e-30),
+        marble.lost / 1e18,
+        tmol(now.formed(), before.formed()),
+        tmol(now.burial, before.burial),
+        tmol(now.collision, before.collision),
+        tmol(now.accretion, before.accretion),
+        tmol(now.stacked, before.stacked),
+        tmol(now.decarbonated, before.decarbonated),
+        tmol(now.subducted, before.subducted),
+        tmol(now.eroded, before.eroded),
+        continental[0] / continental[1].max(1e-30),
+        other[0] / other[1].max(1e-30),
+        max,
+        100.0 * land / land_cells.max(1.0),
+    );
+}
+
+/// Logs the carbon of the altered oceanic crust carried by the samples (#234) since the last
+/// snapshot: the reservoir, its flows, the arc degassing by origin and the concentrations.
+fn log_altered_crust(planet: &Planet, previous: &CarbonateSnapshot, years: f64) {
+    if !planet.carbon_params().altered_crust_samples {
+        return;
+    }
+    let now = carbonate_snapshot(planet);
+    let tmol = |now: f64, before: f64| (now - before) / years / 1e12;
+    let (a, b) = (&now.budget, &previous.budget);
+    let altered = planet.altered_partition();
+    let inventory = altered.inventory.unwrap_or(0.0);
+    let subducted = now.altered[2] - previous.altered[2];
+    let crust = now.subducted_crust - previous.subducted_crust;
+    // Concentrations (mol/kg) of the samples: the largest, and the mass-weighted mean of the
+    // oceanic crust by age (< 20, 20–60, ≥ 60 Myr).
+    let simulation = planet.tectonics();
+    let time = simulation.time();
+    let mut max = 0.0f64;
+    let mut by_age = [[0.0; 2]; 3];
+    for crust in simulation.crust_samples() {
+        max = max.max(crust.carbon.altered);
+        if crust.is_oceanic() {
+            let age = crust.age(time);
+            let bin = if age < 20.0 {
+                0
+            } else if age < 60.0 {
+                1
+            } else {
+                2
+            };
+            by_age[bin][0] += crust.altered_carbon();
+            by_age[bin][1] += crust.thickness * crust.density;
+        }
+    }
+    let mean = |bin: [f64; 2]| bin[0] / bin[1].max(1e-30);
+    info!(
+        "    altered sea floor (#234): reservoir {:.3}e18 mol (initial {:.3}e18, lost {:.4}e18) | \
+         uptake {:.3} Tmol/yr, eroded {:.4}, subducted {:.3} ({:.4} mol/kg of {:.1} Gt/yr \
+         crust), stacked {:.4} | arcs: wedge {:.3}, sediment carbonate {:.3}, altered crust {:.3} \
+         Tmol/yr; altered crust to the mantle {:.3} | oceanic crust mol/kg: < 20 Myr {:.4}, \
+         20–60 {:.4}, ≥ 60 {:.4}, max sample {:.4}",
+        inventory / 1e18,
+        altered.initial / 1e18,
+        altered.lost / 1e18,
+        tmol(now.altered[0], previous.altered[0]),
+        tmol(now.altered[1], previous.altered[1]),
+        subducted / years / 1e12,
+        subducted / crust.max(1e-30),
+        crust / years / 1e12,
+        tmol(now.altered[3], previous.altered[3]),
+        tmol(a.wedge_arcs, b.wedge_arcs),
+        tmol(a.carbonate_arcs, b.carbonate_arcs),
+        tmol(a.altered_arcs, b.altered_arcs),
+        tmol(a.altered_to_mantle, b.altered_to_mantle),
+        mean(by_age[0]),
+        mean(by_age[1]),
+        mean(by_age[2]),
+        max,
+    );
+    // Per m² (#240): the mean of the oceanic samples by age, the largest, and the fullest
+    // sample against its capacity at the current alteration depth.
+    let params = planet.carbon_params();
+    let depth = planet.carbon_state().alteration_depth;
+    let mut per_area = [[0.0; 2]; 3];
+    let (mut max_area, mut fullest) = (0.0f64, 0.0f64);
+    for crust in simulation.crust_samples() {
+        if !crust.is_oceanic() {
+            continue;
+        }
+        let carbon = crust.altered_carbon();
+        max_area = max_area.max(carbon);
+        let capacity = params.alteration_capacity(depth, crust.density, crust.thickness);
+        if capacity > 0.0 {
+            fullest = fullest.max(carbon / capacity);
+        }
+        let age = crust.age(time);
+        let bin = if age < 20.0 {
+            0
+        } else if age < 60.0 {
+            1
+        } else {
+            2
+        };
+        per_area[bin][0] += carbon;
+        per_area[bin][1] += 1.0;
+    }
+    let (s, t) = (&now.alteration, &previous.alteration);
+    info!(
+        "    altered sea floor per m² (#240): oceanic crust 10⁶ mol/m²: < 20 Myr {:.4}, 20–60 \
+         {:.4}, ≥ 60 {:.4}, max sample {:.4}; fullest sample {:.3} of its capacity (alteration depth {:.0} \
+         m) | since the last snapshot: spilled {:.3e} mol in {} of {} steps, left in the \
+         reservoir {:.3e} mol in {} steps, samples thinner than the alteration depth in {} steps",
+        mean(per_area[0]) / 1e6,
+        mean(per_area[1]) / 1e6,
+        mean(per_area[2]) / 1e6,
+        max_area / 1e6,
+        fullest,
+        depth,
+        s.spilled - t.spilled,
+        s.spill_steps - t.spill_steps,
+        s.steps - t.steps,
+        s.unplaced - t.unplaced,
+        s.unplaced_steps - t.unplaced_steps,
+        s.thin_steps - t.thin_steps,
+    );
+}
+
+/// Logs the carbonate sediment (#200): its precipitation since the last snapshot by depth,
+/// latitude and crust, the saturation, the dissolved load, the carbonate share of the sediment
+/// and of what subducted, and the carbon reservoirs with their closure.
+fn log_carbonate(planet: &Planet, previous: &CarbonateSnapshot, years: f64) {
+    if !planet.carbon_params().carbonate_sediment {
+        return;
+    }
+    let now = carbonate_snapshot(planet);
+    let (a, b) = (&now.stats, &previous.stats);
+    let to_gt = |kg: f64| kg / 1e12 / years;
+    let total = a.new - b.new + a.recycled - b.recycled;
+    let share = |x: f64, y: f64| 100.0 * (x - y) / total.max(1e-30);
+    let depth: Vec<String> = (0..5)
+        .map(|i| format!("{:.0}", share(a.by_depth[i], b.by_depth[i])))
+        .collect();
+    let latitude: Vec<String> = (0..4)
+        .map(|i| format!("{:.0}", share(a.by_latitude[i], b.by_latitude[i])))
+        .collect();
+    let simulation = planet.tectonics();
+    // Carbonate share of the visible sediment by crust.
+    let mut fractions = [[0.0; 2]; 3];
+    for cell in 0..simulation.mesh().len() as u32 {
+        let crust = simulation.surface_crust(cell);
+        let class = if crust.is_continental_origin() {
+            0
+        } else if crust.is_oceanic() {
+            2
+        } else {
+            1
+        };
+        fractions[class][0] += crust.carbonate();
+        fractions[class][1] += crust.sediment;
+    }
+    let percent = |f: [f64; 2]| 100.0 * f[0] / f[1].max(1e-30);
+    let all = [
+        fractions.iter().map(|f| f[0]).sum::<f64>(),
+        fractions.iter().map(|f| f[1]).sum::<f64>(),
+    ];
+    let p = planet.carbon_partition();
+    let fields = planet.carbonate();
+    info!(
+        "    carbonate (#200): precipitated {:.3} Gt/yr (new {:.3}, recycled {:.3}) | depth < 20 / \
+         20–200 / 200–1000 / 1000–3000 / ≥ 3000 m: {}% | |lat| < 20 / 20–40 / 40–60 / ≥ 60°: {}% \
+         | on continental crust {:.0}% | Ω mean {:.2}, max {:.2} (last step), overflow {:.3} | \
+         dissolved load {:.3} Gt/yr, unmatched {:.2e} | carbonate in sediment: all {:.1}%, \
+         continental {:.1}%, transitional {:.1}%, oceanic {:.1}% | subducted {:.3} Gt/yr of {:.2} \
+         Gt/yr sediment ({:.1}%)",
+        to_gt(total),
+        to_gt(a.new - b.new),
+        to_gt(a.recycled - b.recycled),
+        depth.join(" / "),
+        latitude.join(" / "),
+        share(a.on_continental, b.on_continental),
+        (a.omega_mass - b.omega_mass) / total.max(1e-30),
+        fields.max_omega,
+        to_gt(a.overflow - b.overflow),
+        to_gt(a.clastic_removed - b.clastic_removed),
+        to_gt(a.unmatched - b.unmatched),
+        percent(all),
+        percent(fractions[0]),
+        percent(fractions[1]),
+        percent(fractions[2]),
+        to_gt(now.subducted_carbonate - previous.subducted_carbonate),
+        to_gt(now.subducted_sediment - previous.subducted_sediment),
+        100.0 * (now.subducted_carbonate - previous.subducted_carbonate)
+            / (now.subducted_sediment - previous.subducted_sediment).max(1e-30),
+    );
+    let e18 = |mol: f64| mol / 1e18;
+    info!(
+        "    carbon reservoirs (10¹⁸ mol): exogenic {:.3}, sediment carbonate {:.3}, altered sea \
+         floor {:.3}, in crust (marble, wedges) {:.3}, source buffers {:.4} | since the start: \
+         from the mantle {:.3}, into the mantle {:.3} (lost with crust {:.4}), reduced gases \
+         {:.4}, decarbonation CO₂ {:.3e} kg | closure residual {:.2e} mol ({:.1e} \
+         of the reservoirs)",
+        e18(p.exogenic),
+        e18(p.sediment),
+        e18(p.altered_crust),
+        e18(p.crust),
+        e18(p.buffers),
+        e18(p.mantle_degassing),
+        e18(p.to_mantle),
+        e18(p.lost),
+        e18(p.reduced_gases),
+        p.decarbonated_co2,
+        p.residual,
+        p.residual / (p.exogenic + p.sediment + p.altered_crust.abs() + p.crust).max(1e-30),
+    );
 }
 
 /// Writes one CSV row per cell: latitude (°), surface elevation (m), rock-equivalent and bulk
@@ -1945,6 +2417,9 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
             .get(slot)
             .map_or(0.0, |p| p[cell as usize])
     };
+    let regolith = planet.regolith();
+    // Surface heat flow (W/m², #208 phase 3) over a 1 Myr window.
+    let heat_flow = simulation.surface_heat_flows(1.0);
     let mut shown = hash::HashMap::default();
     for cell in 0..cell_count {
         *shown.entry(simulation.owner(cell)).or_insert(0u32) += 1;
@@ -1953,7 +2428,8 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
     writeln!(
         file,
         "cell,lat,elev,sed,bulk,thick,dens,felsic,meta,cls,plate,age,dup,coast,precip,discharge,\
-             lon,t_annual,t_jan,t_jul,evap,p_jan,p_jul,orogeny,dyn,orogenic,rifted,strength_age,strength,ocean,strain,dil,u_east,u_north,lake,lake_evap,lake_air,sample,drain,ice"
+             lon,t_annual,t_jan,t_jul,evap,p_jan,p_jul,orogeny,dyn,orogenic,rifted,strength_age,strength,ocean,strain,dil,u_east,u_north,lake,lake_evap,lake_air,sample,drain,ice,\
+             regolith,bare,production,bed_erosion,carbonate,carb_dep,floor_age,heat_flow,excess_melt"
     )?;
     for cell in 0..cell_count {
         let crust = simulation.surface_crust(cell);
@@ -1980,7 +2456,7 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
             file,
             "{cell},{:.3},{e:.1},{:.1},{:.1},{:.1},{:.1},{:.3},{:.1},{class},{},{:.1},{},{},{:.4},{:.4e},\
              {:.3},{:.2},{:.2},{:.2},{:.4},{:.4},{:.4},{},{:.1},{:.3},{:.3},{:.1},{:.3},{},{:.3e},{:.3e},\
-             {:.3},{:.3},{:.1},{:.4},{:.4},{},{:.1},{:.3}",
+             {:.3},{:.3},{:.1},{:.4},{:.4},{},{:.1},{:.3},{:.3},{:.3},{:.3e},{:.3e},{:.4},{:.3},{},{:.4},{:.4}",
             math::asin(mesh.vertex(cell).z).to_degrees(),
             crust.sediment,
             isostasy::sediment_bulk_thickness(crust.sediment),
@@ -2037,10 +2513,75 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
             simulation.owner(cell).local,
             drain[cell as usize],
             temperature.ice[cell as usize],
+            regolith.thickness[cell as usize],
+            regolith.bare[cell as usize],
+            regolith.production[cell as usize],
+            regolith.bedrock_erosion[cell as usize],
+            crust.cohort.carbonate,
+            planet.carbonate().deposit[cell as usize],
+            crust
+                .sea_floor_age(simulation.time())
+                .map_or(String::new(), |age| format!("{age:.1}")),
+            heat_flow[cell as usize],
+            crust.excess_melt,
         )?;
     }
     file.flush()?;
     Ok(())
+}
+
+/// Logs the regolith of the last step (#197): thickness and bare fraction on eroding and
+/// accumulating land by climate, the regimes and the bedrock lowering.
+fn log_regolith(planet: &Planet) {
+    let regolith = planet.regolith();
+    let stats = &regolith.stats;
+    if stats.land_cells == 0 {
+        return;
+    }
+    let temperature = &planet.temperature().annual_mean;
+    let runoff = &planet.water_cycle().runoff;
+    let ocean = &planet.surface_water().ocean;
+    let quantiles = |filter: &dyn Fn(usize) -> bool| -> String {
+        let mut values: Vec<f64> = (0..ocean.len())
+            .filter(|&cell| !ocean[cell] && filter(cell))
+            .map(|cell| regolith.thickness[cell])
+            .collect();
+        if values.is_empty() {
+            return "-".to_string();
+        }
+        values.sort_by(f64::total_cmp);
+        let at = |q: f64| values[((values.len() - 1) as f64 * q) as usize];
+        format!(
+            "{:.2}/{:.2}/{:.2} (n {})",
+            at(0.1),
+            at(0.5),
+            at(0.9),
+            values.len()
+        )
+    };
+    let total = stats.transport_limited_bedrock
+        + stats.weathering_limited_bedrock
+        + stats.untransported_bedrock;
+    info!(
+        "    regolith (rock-equivalent m, 10/50/90%) on land: cold < 0 °C {}, 0–15 °C dry \
+         (runoff < 0.1 m/yr) {}, 0–15 °C wet {}, warm ≥ 15 °C dry {}, warm wet {} | cells \
+         eroding: transport-limited {}, weathering-limited {} of {} land cells | bedrock \
+         lowered (m/Myr per eroding cell): transport-limited {:.1}, weathering-limited {:.1}; \
+         share of all bedrock lowering {:.0}% / {:.0}% / {:.0}% under cover or flat",
+        quantiles(&|c| temperature[c] < 0.0),
+        quantiles(&|c| (0.0..15.0).contains(&temperature[c]) && runoff[c] < 0.1),
+        quantiles(&|c| (0.0..15.0).contains(&temperature[c]) && runoff[c] >= 0.1),
+        quantiles(&|c| temperature[c] >= 15.0 && runoff[c] < 0.1),
+        quantiles(&|c| temperature[c] >= 15.0 && runoff[c] >= 0.1),
+        stats.transport_limited_cells,
+        stats.weathering_limited_cells,
+        stats.land_cells,
+        1e6 * stats.transport_limited_bedrock / stats.transport_limited_cells.max(1) as f64,
+        1e6 * stats.weathering_limited_bedrock / stats.weathering_limited_cells.max(1) as f64,
+        100.0 * stats.transport_limited_bedrock / total.max(1e-30),
+        100.0 * stats.weathering_limited_bedrock / total.max(1e-30),
+        100.0 * stats.untransported_bedrock / total.max(1e-30),
+    );
 }
 
 /// Appends the closed depressions of the current step to `path`: the time, then
@@ -2180,4 +2721,85 @@ fn log_sediment_reservoirs(statistics: &PlanetStatistics) {
         100.0 * r.shelf_on_oceanic,
         100.0 * r.shelf_on_filled_basins,
     );
+}
+
+/// Test-only overrides for a start with land at t = 0 (#245): today's ocean instead of the
+/// start's 1.25 times as much, under which the continents start mostly flooded, on an altered sea
+/// floor, with the CO₂ of the forcing that offsets the faint Sun (+61.8 W/m², ~0.5 bar) instead
+/// of the start's inventory, as the removed `--present-day-start` gave (without its generated
+/// sediment cover), and today's mantle (1350 °C, #208 phase 3: the start's hot mantle makes thick
+/// sea floor that stands higher and floods the continents). For tests of the view that need land
+/// or lakes at once; not a start of the simulation.
+#[cfg(test)]
+pub(crate) const TODAY_LIKE_START: [&str; 10] = [
+    "--set",
+    "ocean_volume=1.335e18",
+    "--set",
+    "thermal.start_temperature=1350",
+    "--set",
+    "carbon.start_carbon=0",
+    "--set",
+    "temperature.greenhouse_forcing=61.76337115072935",
+    "--set",
+    "carbon.unaltered_start=0",
+];
+
+/// The options `args` with [`TODAY_LIKE_START`] after them.
+#[cfg(test)]
+pub(crate) fn today_like_cli(args: &[&str]) -> Cli {
+    Cli::parse_from(
+        std::iter::once("world-simulator")
+            .chain(args.iter().copied())
+            .chain(TODAY_LIKE_START),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs end at 1.2 S₀, 5904 Myr after the start (#212): a time step past it is refused,
+    /// a longer run shortened.
+    #[test]
+    fn a_time_step_longer_than_a_run_is_refused() {
+        let cli = Cli::parse_from(["world-simulator", "--dt=6000"]);
+        let message = cli.check().unwrap_err().to_string();
+        assert!(message.contains("time step"), "{message}");
+        let long = Cli::parse_from(["world-simulator", "--duration=7000"]);
+        assert_eq!(long.run_duration(), 5904.0);
+    }
+
+    /// The start has 1.25 times today's ocean (#208), 40% continental crust and its exogenic
+    /// carbon (1.884e21 mol); `--continental-fraction` and `--set` override them, e.g. the
+    /// test-only start with today's ocean ([`TODAY_LIKE_START`]).
+    #[test]
+    fn the_start_and_its_overrides() {
+        let start = |args: &[&str]| {
+            let cli = Cli::parse_from([&["world-simulator"], args].concat());
+            let (parameters, _) = cli.parameters().unwrap();
+            (
+                parameters.tectonics.continental_fraction,
+                parameters.tectonics.ocean_volume / 1.335e18,
+            )
+        };
+        let close =
+            |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() < 1e-12 && (b - d).abs() < 1e-12;
+        assert!(close(start(&[]), (0.4, 1.25)));
+        let (parameters, _) = Cli::parse_from(["world-simulator"]).parameters().unwrap();
+        assert_eq!(parameters.carbon.start_carbon, presets::START_CARBON);
+        assert!(parameters.carbon.unaltered_start);
+        assert!(close(start(&TODAY_LIKE_START), (0.4, 1.0)));
+        let today_like = today_like_cli(&[]);
+        let (parameters, _) = today_like.parameters().unwrap();
+        assert!(!parameters.carbon.unaltered_start);
+        assert_eq!(parameters.carbon.start_carbon, 0.0);
+        assert!(close(
+            start(&["--continental-fraction", "0.3"]),
+            (0.3, 1.25)
+        ));
+        assert!(close(
+            start(&["--set", "ocean_volume=1.335e18"]),
+            (0.4, 1.0)
+        ));
+    }
 }

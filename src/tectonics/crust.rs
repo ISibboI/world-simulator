@@ -7,14 +7,103 @@ use crate::isostasy::{
 };
 use crate::math;
 
+use super::eclogite::REFERENCE_MANTLE_TEMPERATURE;
+
 /// Oceanic crust is thinner than this (m); thicker crust is transitional or continental.
 const MAX_OCEANIC_THICKNESS: f64 = 12_000.0;
 
 /// Oceanic crust is denser than this (kg/m³), between continental and oceanic density.
 const MIN_OCEANIC_DENSITY: f64 = 2850.0;
 
-/// Thickness of new oceanic crust in metres.
+/// Thickness of normal oceanic crust in metres: what ridges spreading faster than ~2 cm/yr
+/// make over mantle of the reference temperature (see [`ridge_crust_thickness`]), and the
+/// reference of the isostasy ([`COMPENSATION`]), the initial ocean and the carbon cycle.
 pub const OCEANIC_THICKNESS: f64 = 7000.0;
+
+/// Full spreading rate (cm/yr) on which the thinning of ridge crust at slow spreading acts
+/// (see [`ridge_crust_thickness`]).
+const RIDGE_RATE_SCALE: f64 = 1.0;
+
+/// Thickening (m/K) of ridge crust per kelvin of mantle potential temperature above the
+/// reference, near the reference: ~+1 km per 10–15 K (McKenzie & Bickle 1988). A provisional
+/// slope for #208 phase 3, which supplies the excess temperature.
+const RIDGE_MELT_PER_KELVIN: f64 = 80.0;
+
+/// Thickness (m) of the crust a ridge makes at the full spreading rate `rate` (cm/yr) over
+/// mantle `mantle_excess` K hotter than the reference (0 until #208 phase 3, #141).
+///
+/// The melt column gives [`OCEANIC_THICKNESS`] at the reference temperature, ~1 km more per
+/// 10–15 K ([`RIDGE_MELT_PER_KELVIN`]). At slow spreading, conductive cooling from the surface
+/// reaches into the upwelling mantle and cuts off the top of the melting column (Reid & Jackson
+/// 1981): oceanic crust is ~6–7 km thick nearly independently of the rate above ~2 cm/yr and
+/// thins below it (Bown & White 1994), to a few km at ultraslow ridges (< ~1.2 cm/yr; Dick, Lin
+/// & Schouten 2003), where amagmatic segments expose peridotite: ~2–3 km on the Gakkel Ridge at
+/// 0.6–1.3 cm/yr (Jokat et al. 2003), ~4–5 km on average on the Southwest Indian Ridge at
+/// ~1.4 cm/yr. Here `1 − exp(−rate / 1 cm/yr)`: 6.7 km at 3 cm/yr, 6.1 km at 2 cm/yr, 4.4 km at
+/// 1 cm/yr and 2.8 km at 0.5 cm/yr (the model's slowest spreading, `min_spreading_rate`). The
+/// crust goes to zero (amagmatic sea floor) only as the rate does. A cell of ~110 km shows the
+/// average of magmatic and amagmatic segments along strike.
+pub fn ridge_crust_thickness(rate: f64, mantle_excess: f64) -> f64 {
+    normal_ridge_thickness(mantle_excess) * -math::exp_m1(-rate.max(0.0) / RIDGE_RATE_SCALE)
+}
+
+/// Thickness (m) of the crust that a ridge spreading faster than a few cm/yr makes over mantle
+/// `mantle_excess` K hotter than the reference ([`ridge_crust_thickness`] at fast spreading):
+/// 7 km at the reference, 23 km for 200 K (#208 phase 3).
+pub fn normal_ridge_thickness(mantle_excess: f64) -> f64 {
+    (OCEANIC_THICKNESS + RIDGE_MELT_PER_KELVIN * mantle_excess).max(0.0)
+}
+
+/// MgO (wt%) of Fo90 olivine, the first cumulate of picritic melts.
+const OLIVINE_MGO: f64 = 49.4;
+
+/// Density of olivine cumulate (kg/m³).
+const OLIVINE_DENSITY: f64 = 3300.0;
+
+/// MgO (wt%) of primary mantle melts at the mantle potential temperature `potential` (°C):
+/// the inverse of Herzberg et al. (2010)'s `T_p = 1463 + 12.74 MgO − 2924 / MgO` (fractional
+/// melting of fertile peridotite; *mem.*): 11.3 wt% at 1350 °C, 19.0 at 1550 °C.
+fn primary_melt_mgo(potential: f64) -> f64 {
+    let b = 1463.0 - potential;
+    (-b + (b * b + 4.0 * 12.74 * 2924.0).sqrt()) / (2.0 * 12.74)
+}
+
+/// Density (kg/m³) of the crust that a ridge makes over mantle `mantle_excess` K hotter than
+/// the reference (#208 phase 3). Hotter mantle melts more and makes MgO-richer melts, which
+/// crystallise olivine cumulates; by mass balance with Fo90 olivine ([`OLIVINE_MGO`],
+/// [`OLIVINE_DENSITY`]) and the reference crust ([`OCEANIC_DENSITY`], the MgO of the reference
+/// melt), the olivine share is `(MgO − MgO₀) / (49.4 − MgO₀)`: 0.20 at 200 K, 2972 kg/m³
+/// (2941 at 100 K). A lower bound: picritic gabbro is also richer in pyroxene than MORB
+/// gabbro. Exactly [`OCEANIC_DENSITY`] at the reference (and below it).
+pub fn ridge_crust_density(mantle_excess: f64) -> f64 {
+    if mantle_excess <= 0.0 {
+        return OCEANIC_DENSITY;
+    }
+    let reference = primary_melt_mgo(REFERENCE_MANTLE_TEMPERATURE);
+    let mgo = primary_melt_mgo(REFERENCE_MANTLE_TEMPERATURE + mantle_excess);
+    let olivine = ((mgo - reference) / (OLIVINE_MGO - reference)).clamp(0.0, 1.0);
+    1.0 / ((1.0 - olivine) / OCEANIC_DENSITY + olivine / OLIVINE_DENSITY)
+}
+
+/// Mass fraction of the ridge crust over mantle `mantle_excess` K hotter than the reference
+/// that is the hot mantle's extra melt ([`Crust::excess_melt`]): what it has beyond reference
+/// crust of the same spreading rate ([`OCEANIC_DENSITY`], the reference melt column), `1 −
+/// H₀ ρ₀ / (H ρ)`: 0.70 at 200 K, exactly 0 at the reference. The thickness ratio does not
+/// depend on the spreading rate. Negative below the reference (thinner crust).
+pub fn ridge_excess_melt(mantle_excess: f64) -> f64 {
+    if mantle_excess == 0.0 {
+        return 0.0;
+    }
+    1.0 - OCEANIC_THICKNESS * OCEANIC_DENSITY
+        / (normal_ridge_thickness(mantle_excess) * ridge_crust_density(mantle_excess)).max(1.0)
+}
+
+/// Density (kg/m³) at which the extra melt of hot ridge crust ([`Crust::excess_melt`]) is taken
+/// out of a column to judge it against reference crust (see [`Crust::reference_equivalent`]):
+/// the extra melt of 200 K hotter mantle has 3008 kg/m³ (23 km of 2972 less 7 km of 2900), that
+/// of 100 K 2977. With 3000 the reference crust left over from normal hot ridge crust is within
+/// ~60 m of its 7 km.
+const EXCESS_MELT_DENSITY: f64 = 3000.0;
 
 /// Crust whose crystalline layer alone would stand at least this high (dry, in metres) above its
 /// compensation depth counts as continental: it is too buoyant to subduct. Normal oceanic crust
@@ -58,6 +147,28 @@ pub struct Crust {
     /// lithosphere older than the simulation). Its age is the time since then (see
     /// [`Crust::age`]); continental lithosphere is old and fully cooled.
     pub birth: f64,
+    /// Simulated time in Myr at which the sample's oceanic crust formed at a ridge, or
+    /// [`NO_SEA_FLOOR`] for crust without any (continental crust): the age that sea-floor age
+    /// maps show (see [`Crust::sea_floor_age`], #248). Unlike [`Crust::birth`], which is the
+    /// thermal state of the lithosphere (old and fully cooled for continents, reset by
+    /// stretching and heat-weighted where samples mix), it is the formation age of the crust
+    /// itself: where samples are mixed, it is the mean of the contributors' times weighted by
+    /// the mafic mass they give (felsic crust formed at no ridge, so a mixture with continental
+    /// crust keeps the age of its oceanic part; equal to the thermal age only for crust that
+    /// was never mixed). Crust of a lower plate stacked onto a sample mixes in the same way;
+    /// other crust added on top (arcs, plateaus, metasediment, lateral crustal flow) leaves
+    /// it unchanged. Nothing in the dynamics reads it.
+    pub floor_birth: f64,
+    /// Mass fraction of the sample's mafic crystalline crust (mass `thickness · density · (1 −
+    /// felsic)`) that is extra melt of a mantle hotter than the reference (#208 phase 3): a
+    /// hotter mantle makes thicker, denser ridge crust ([`ridge_crust_thickness`],
+    /// [`ridge_crust_density`]), whose extra mass beyond reference crust of the same spreading
+    /// rate is [`ridge_excess_melt`] of it (0.70 at 200 K). A tracer of the mafic mass: mixed
+    /// by mafic mass where crust is mixed (with [`FloorMix`], also with crust that has none),
+    /// diluted by mafic crust added on top, kept where crust is removed. Negative for the
+    /// thinner crust of a mantle cooler than the reference. The crust classes judge a sample
+    /// without it ([`Crust::reference_equivalent`]).
+    pub excess_melt: f64,
     /// Sediment on top of the bedrock as a rock-equivalent thickness in metres (mass /
     /// [`SEDIMENT_ROCK_DENSITY`]); its actual thickness depends on compaction (see
     /// [`isostasy::sediment_bulk_thickness`]).
@@ -106,6 +217,77 @@ pub struct Crust {
     /// Diagnostic tracers of the tracked cohort of continental cover (see
     /// `Simulation::start_cover_cohort` and [`Cohort`]). Nothing in the simulation reads them.
     pub cohort: Cohort,
+    /// Carbon held in the crystalline crust (#234, see [`CrustCarbon`]).
+    pub carbon: CrustCarbon,
+}
+
+/// Carbon held in the crystalline crust of a sample (#234), in mol C per kg of crystalline
+/// crust (`thickness · density`): the carbonate that seafloor weathering put into the altered
+/// oceanic crust (veins, breccias, amygdales). A tracer like [`Crust::felsic`]: mixed by mass
+/// where crystalline crust is added or mixed, kept as a concentration where crust is removed
+/// (the carbon leaves with the mass), none in new crust. Marble (#233) follows the same rules.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CrustCarbon {
+    /// Carbon of the altered oceanic crust (mol/kg).
+    pub altered: f64,
+    /// Carbonate carbon that became part of the crystalline crust (#233, mol/kg): marble of
+    /// burial metamorphism and orogens and the carbonate of accretionary wedges. It weathers
+    /// like limestone when eroded, decarbonates in later orogenies and subducts as carbonate.
+    pub marble: f64,
+}
+
+impl CrustCarbon {
+    /// No carbon (new crust).
+    pub const NONE: Self = Self {
+        altered: 0.0,
+        marble: 0.0,
+    };
+
+    /// The mass-weighted mean of `a` in `mass_a` and `b` in `mass_b` (kg or kg/m²); `a` if both
+    /// masses are zero.
+    pub fn mix(mass_a: f64, a: Self, mass_b: f64, b: Self) -> Self {
+        let total = mass_a + mass_b;
+        if total > 0.0 {
+            (a * mass_a + b * mass_b) * (1.0 / total)
+        } else {
+            a
+        }
+    }
+
+    /// Whether every field is finite and not negative.
+    #[cfg(test)]
+    pub fn is_valid(self) -> bool {
+        self.altered.is_finite()
+            && self.altered >= 0.0
+            && self.marble.is_finite()
+            && self.marble >= 0.0
+    }
+}
+
+impl std::ops::Add for CrustCarbon {
+    type Output = Self;
+    fn add(self, other: Self) -> Self {
+        Self {
+            altered: self.altered + other.altered,
+            marble: self.marble + other.marble,
+        }
+    }
+}
+
+impl std::ops::AddAssign for CrustCarbon {
+    fn add_assign(&mut self, other: Self) {
+        *self = *self + other;
+    }
+}
+
+impl std::ops::Mul<f64> for CrustCarbon {
+    type Output = Self;
+    fn mul(self, factor: f64) -> Self {
+        Self {
+            altered: self.altered * factor,
+            marble: self.marble * factor,
+        }
+    }
 }
 
 /// Diagnostic tracers of the cover cohort (#34, #35): the mass fraction of a sample's sediment
@@ -128,10 +310,17 @@ pub struct Crust {
 /// layered column is the cohort, faster than in proportion. Where metamorphism removes much of
 /// the cohort, the well-mixed half-life is therefore not strictly a lower bound (the cohort's
 /// fate in the log shows the metamorphosed share).
+///
+/// The struct also carries the **carbonate** fraction of the sediment (#200, not a diagnostic:
+/// the carbon cycle reads it), which travels through the same paths: it mixes by mass where
+/// sediment is added or moved sideways and keeps its fraction where sediment is removed, like
+/// [`Cohort::mixed`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Cohort {
     pub mixed: f64,
     pub lifo: f64,
+    /// Mass fraction of the sediment that is carbonate (0 to 1).
+    pub carbonate: f64,
 }
 
 impl Cohort {
@@ -139,18 +328,32 @@ impl Cohort {
     pub const NONE: Self = Self {
         mixed: 0.0,
         lifo: 0.0,
+        carbonate: 0.0,
+    };
+
+    /// New carbonate sediment: all carbonate, outside the cohort.
+    pub const CARBONATE: Self = Self {
+        mixed: 0.0,
+        lifo: 0.0,
+        carbonate: 1.0,
     };
 
     /// Sediment that all belongs to the cohort.
     pub const ALL: Self = Self {
         mixed: 1.0,
         lifo: 1.0,
+        carbonate: 0.0,
     };
 
     /// Both fractions times `sediment`: the cohort's rock-equivalent thickness in a column of
     /// `sediment` metres, as `[mixed, lifo]`.
     pub fn amounts(self, sediment: f64) -> [f64; 2] {
         [sediment * self.mixed, sediment * self.lifo]
+    }
+
+    /// The carbonate (rock-equivalent m) in a column of `sediment` metres.
+    pub fn carbonate_amount(self, sediment: f64) -> f64 {
+        sediment * self.carbonate
     }
 }
 
@@ -160,10 +363,99 @@ pub const NO_OROGENY: f64 = f64::NEG_INFINITY;
 /// [`Crust::reheated`] of lithosphere that no plume has heated in the simulation.
 pub const NO_REHEATING: f64 = f64::NEG_INFINITY;
 
+/// [`Crust::floor_birth`] of crust without oceanic crust formed at a ridge.
+pub const NO_SEA_FLOOR: f64 = f64::NEG_INFINITY;
+
+/// Accumulates the formation times of the oceanic crust of samples mixed together (see
+/// [`Crust::floor_birth`]): their mean weighted by the mafic mass each gives.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct FloorMix {
+    /// Mafic mass (kg/m²) of the contributions with oceanic crust.
+    weight: f64,
+    /// Their formation times times their mafic mass.
+    sum: f64,
+    /// Mafic mass (kg/m²) of all contributions, and the extra melt ([`Crust::excess_melt`])
+    /// in it.
+    mafic: f64,
+    excess: f64,
+}
+
+impl FloorMix {
+    /// Adds `thickness` m of the crystalline crust of `crust`.
+    pub(super) fn add(&mut self, crust: &Crust, thickness: f64) {
+        self.add_parts(
+            thickness,
+            crust.density,
+            crust.felsic,
+            (crust.floor_birth, crust.excess_melt),
+        );
+    }
+
+    /// Adds `thickness` m of crystalline crust of the density `density`, the felsic fraction
+    /// `felsic` and the formation time and mantle excess temperature `(floor_birth,
+    /// excess_melt)` of its mafic crust.
+    pub(super) fn add_parts(
+        &mut self,
+        thickness: f64,
+        density: f64,
+        felsic: f64,
+        (floor_birth, excess_melt): (f64, f64),
+    ) {
+        let mafic = thickness.max(0.0) * density * (1.0 - felsic).clamp(0.0, 1.0);
+        self.mafic += mafic;
+        self.excess += mafic * excess_melt;
+        if floor_birth.is_finite() {
+            self.weight += mafic;
+            self.sum += mafic * floor_birth;
+        }
+    }
+
+    /// The extra melt ([`Crust::excess_melt`]) of the mixture's mafic crust, or 0 if it has
+    /// none.
+    pub(super) fn excess(&self) -> f64 {
+        if self.mafic > 0.0 {
+            self.excess / self.mafic
+        } else {
+            0.0
+        }
+    }
+
+    /// Sets the formation time of the mixture's oceanic crust and the extra melt of its mafic
+    /// crust on `crust`.
+    pub(super) fn apply(&self, crust: &mut Crust) {
+        crust.floor_birth = self.birth();
+        crust.excess_melt = self.excess();
+    }
+
+    /// Whether nothing with oceanic crust was added.
+    pub(super) fn is_empty(&self) -> bool {
+        self.weight <= 0.0
+    }
+
+    /// The formation time of the mixture's oceanic crust, or [`NO_SEA_FLOOR`] if no
+    /// contribution had any.
+    pub(super) fn birth(&self) -> f64 {
+        if self.weight > 0.0 {
+            self.sum / self.weight
+        } else {
+            NO_SEA_FLOOR
+        }
+    }
+}
+
 impl Crust {
     /// Age of the lithosphere in Myr at the simulated time `time` (Myr).
     pub fn age(&self, time: f64) -> f64 {
         time - self.birth
+    }
+
+    /// Age in Myr of the sample's oceanic crust at the simulated time `time` (see
+    /// [`Crust::floor_birth`]), or `None` if it has none. This is the age of a sea floor, for
+    /// statistics and maps; the lithosphere's thermal state follows [`Crust::age`].
+    pub fn sea_floor_age(&self, time: f64) -> Option<f64> {
+        self.floor_birth
+            .is_finite()
+            .then_some(time - self.floor_birth)
     }
 
     /// Thermal age in Myr that sets the strength of the lithosphere at the simulated time
@@ -226,8 +518,8 @@ impl Crust {
     /// (arcs and back-arcs are hot), fading out between the continental threshold and normal
     /// continental crust, whose lithosphere has its own, cold geotherm. The lithosphere is that
     /// of the basement: a filled oceanic basin subsides like the sea floor of its age.
-    fn thermal_weight(&self) -> f64 {
-        ((NORMAL_CONTINENTAL_BUOYANCY - self.basement().crustal_buoyancy())
+    pub(super) fn thermal_weight(&self) -> f64 {
+        ((NORMAL_CONTINENTAL_BUOYANCY - self.basement().relative_buoyancy())
             / (NORMAL_CONTINENTAL_BUOYANCY - CONTINENTAL_BUOYANCY))
             .clamp(0.0, 1.0)
     }
@@ -264,7 +556,64 @@ impl Crust {
     /// their accretionary wedge: Makran, Andaman, Cascadia). Crust becomes continental from
     /// sediment only by accretion onto an overriding plate and by collisions.
     pub fn is_continental(&self) -> bool {
-        self.basement().crustal_buoyancy() >= CONTINENTAL_BUOYANCY
+        self.basement().relative_buoyancy() >= CONTINENTAL_BUOYANCY
+    }
+
+    /// Areal mass (kg/m²) of the extra melt of a hotter mantle in the crystalline crust (see
+    /// [`Crust::excess_melt`]).
+    pub fn excess_melt_mass(&self) -> f64 {
+        self.excess_melt
+            * self.thickness.max(0.0)
+            * self.density
+            * (1.0 - self.felsic.clamp(0.0, 1.0))
+    }
+
+    /// Thickness (m) of the extra melt of a hotter mantle in the crystalline crust (see
+    /// [`Crust::excess_melt`]), at [`EXCESS_MELT_DENSITY`].
+    pub fn excess_melt_thickness(&self) -> f64 {
+        self.excess_melt_mass() / EXCESS_MELT_DENSITY
+    }
+
+    /// The sample as if its mafic crust had formed over mantle of the reference temperature:
+    /// without the extra melt of a hotter mantle ([`Crust::excess_melt`], #208 phase 3), the
+    /// felsic and metasediment masses unchanged. The crust classes judge this column against
+    /// their thresholds, which are those of today's crust: normal ridge crust of every mantle
+    /// temperature is oceanic, subducts and has its thermal uplift, and crust that stands out
+    /// above it (plateaus, stacked crust) is judged by how much it does. Exactly the sample
+    /// without extra melt.
+    pub fn reference_equivalent(&self) -> Crust {
+        let excess = self.excess_melt_mass();
+        if excess == 0.0 {
+            return *self;
+        }
+        let mass = self.thickness * self.density;
+        let thickness = self.thickness - excess / EXCESS_MELT_DENSITY;
+        let rest = mass - excess;
+        if thickness <= 0.0 || rest <= 0.0 {
+            return Crust {
+                thickness: 0.0,
+                excess_melt: 0.0,
+                ..*self
+            };
+        }
+        Crust {
+            thickness,
+            density: rest / thickness,
+            felsic: (self.felsic_mass() / rest).clamp(0.0, 1.0),
+            metasediment: (self.metasediment_mass() / rest).clamp(0.0, 1.0),
+            excess_melt: 0.0,
+            ..*self
+        }
+    }
+
+    /// [`Crust::crustal_buoyancy`] of [`Crust::reference_equivalent`]: the buoyancy the crust
+    /// classes judge.
+    pub fn relative_buoyancy(&self) -> f64 {
+        if self.excess_melt == 0.0 {
+            self.crustal_buoyancy()
+        } else {
+            self.reference_equivalent().crustal_buoyancy()
+        }
     }
 
     /// Whether the crust is too buoyant to subduct (see [`SUBDUCTION_RESISTANCE_BUOYANCY`]):
@@ -281,7 +630,7 @@ impl Crust {
         basement.crust_resists_subduction()
             || (basement.felsic > 0.5
                 && !basement.is_oceanic_column()
-                && basement.crustal_buoyancy()
+                && basement.relative_buoyancy()
                     + self.sediment
                         * (1.0 - isostasy::SEDIMENT_POROSITY)
                         * isostasy::dry_response(isostasy::SEDIMENT_GRAIN_DENSITY)
@@ -292,7 +641,7 @@ impl Crust {
     /// Whether the crystalline crust alone (as it is, metasediment included) is too buoyant to
     /// subduct.
     fn crust_resists_subduction(&self) -> bool {
-        self.crustal_buoyancy() >= SUBDUCTION_RESISTANCE_BUOYANCY
+        self.relative_buoyancy() >= SUBDUCTION_RESISTANCE_BUOYANCY
     }
 
     /// Whether the crust is of continental origin: mostly felsic (see [`Crust::felsic`]) and its
@@ -349,7 +698,8 @@ impl Crust {
 
     /// [`Crust::is_oceanic`] for the whole crystalline column, metasediment included.
     pub fn is_oceanic_column(&self) -> bool {
-        self.thickness < MAX_OCEANIC_THICKNESS && self.density > MIN_OCEANIC_DENSITY
+        self.thickness - self.excess_melt_thickness() < MAX_OCEANIC_THICKNESS
+            && self.density > MIN_OCEANIC_DENSITY
     }
 
     /// Crust with higher buoyancy overrides crust with lower buoyancy at convergent boundaries:
@@ -365,14 +715,42 @@ impl Crust {
         &mut self,
         thickness: f64,
         density: f64,
+        tracers: (f64, f64),
+        max_thickness: f64,
+    ) {
+        self.add_crust_with_carbon(
+            thickness,
+            density,
+            tracers,
+            CrustCarbon::NONE,
+            max_thickness,
+        );
+    }
+
+    /// [`Crust::add_crust`] of crust that carries the carbon `carbon` (#234, mol/kg).
+    pub(super) fn add_crust_with_carbon(
+        &mut self,
+        thickness: f64,
+        density: f64,
         (felsic, metasediment): (f64, f64),
+        carbon: CrustCarbon,
         max_thickness: f64,
     ) {
         let total = self.thickness + thickness;
         let (mass, added) = (self.thickness * self.density, thickness * density);
+        if self.excess_melt != 0.0 {
+            // Crust added on top brings no extra melt of its own (where it does, the caller
+            // mixes it with `FloorMix` and sets it after the addition).
+            let mafic = mass * (1.0 - self.felsic.clamp(0.0, 1.0));
+            let added_mafic = added * (1.0 - felsic.clamp(0.0, 1.0));
+            if mafic + added_mafic > 0.0 {
+                self.excess_melt *= mafic / (mafic + added_mafic);
+            }
+        }
         if mass + added > 0.0 {
             self.felsic = (mass * self.felsic + added * felsic) / (mass + added);
             self.metasediment = (mass * self.metasediment + added * metasediment) / (mass + added);
+            self.carbon = CrustCarbon::mix(mass, self.carbon, added, carbon);
         }
         if total > 0.0 {
             self.density = (mass + added) / total;
@@ -393,10 +771,56 @@ impl Crust {
 
     /// Thins the crystalline crust to `thickness` (not thicker than now) from below (thickness
     /// caps, subduction erosion of the underside): the basement goes first.
+    /// Marble (#233), which lies in the upper crust, stays in the column (up to pure carbonate).
     pub(super) fn thin_from_below(&mut self, thickness: f64) {
         let thickness = thickness.clamp(0.0, self.thickness);
         let meta = self.metasediment_mass();
+        let marble = self.marble_carbon();
         self.thickness = thickness;
+        self.set_metasediment_mass(meta);
+        if marble > 0.0 {
+            let mass = self.thickness * self.density;
+            self.carbon.marble = if mass > 0.0 {
+                (marble / mass).min(1.0 / crate::carbonate::CARBONATE_MOLAR_MASS)
+            } else {
+                0.0
+            };
+        }
+    }
+
+    /// Removes `thickness` m (at most the mafic thickness, `thickness · (1 − felsic)`) of mafic
+    /// crust of the density `density` from the base of the column (#228, eclogite foundering),
+    /// but never more mass than the column's mafic mass; the column's density follows from the
+    /// remaining mass. The felsic mass, the metasediment and the marble stay; the altered
+    /// crust's carbon leaves with the mass as a concentration. A column left without mafic
+    /// mass has no sea floor any more.
+    pub(super) fn remove_mafic_from_below(&mut self, thickness: f64, density: f64) {
+        let mafic = self.thickness * (1.0 - self.felsic.clamp(0.0, 1.0));
+        let thickness = thickness.clamp(0.0, mafic);
+        if thickness <= 0.0 {
+            return;
+        }
+        let felsic = self.felsic_mass();
+        let meta = self.metasediment_mass();
+        let marble = self.marble_carbon();
+        let mass = self.thickness * self.density;
+        let removed = (thickness * density.max(0.0)).min(mass - felsic).max(0.0);
+        let remaining = mass - removed;
+        self.thickness -= thickness;
+        if self.thickness > 0.0 && remaining > 0.0 {
+            self.density = remaining / self.thickness;
+            self.felsic = (felsic / remaining).clamp(0.0, 1.0);
+            self.carbon.marble =
+                (marble / remaining).min(1.0 / crate::carbonate::CARBONATE_MOLAR_MASS);
+        } else {
+            self.thickness = 0.0;
+            self.felsic = 0.0;
+            self.carbon.marble = 0.0;
+        }
+        if self.felsic >= 1.0 - 1e-12 {
+            self.floor_birth = NO_SEA_FLOOR;
+            self.excess_melt = 0.0;
+        }
         self.set_metasediment_mass(meta);
     }
 
@@ -417,6 +841,9 @@ impl Crust {
             self.cohort = Cohort {
                 mixed: (self.sediment * self.cohort.mixed + sediment * cohort.mixed) / total,
                 lifo: (self.sediment * self.cohort.lifo + sediment * cohort.lifo) / total,
+                carbonate: ((self.sediment * self.cohort.carbonate + sediment * cohort.carbonate)
+                    / total)
+                    .clamp(0.0, 1.0),
             };
         }
         self.sediment = total;
@@ -437,6 +864,45 @@ impl Crust {
         };
         let after = self.cohort.amounts(self.sediment.max(0.0));
         [before[0] - after[0], before[1] - after[1]]
+    }
+
+    /// Carbonate in the sediment (rock-equivalent m, see [`Cohort::carbonate`]).
+    pub fn carbonate(&self) -> f64 {
+        self.cohort.carbonate_amount(self.sediment)
+    }
+
+    /// Non-carbonate (clastic) sediment (rock-equivalent m).
+    pub fn clastic(&self) -> f64 {
+        (self.sediment - self.carbonate()).max(0.0)
+    }
+
+    /// Removes `amount` (rock-equivalent m, at most [`Crust::clastic`]) of non-carbonate
+    /// sediment: the carbonate stays, the cohort tracers change as for any removal. Returns the
+    /// amount removed.
+    pub(crate) fn remove_clastic(&mut self, amount: f64) -> f64 {
+        let amount = amount.clamp(0.0, self.clastic());
+        if amount <= 0.0 {
+            return 0.0;
+        }
+        let carbonate = self.carbonate();
+        let sediment = self.sediment - amount;
+        self.remove_sediment_to(sediment);
+        self.cohort.carbonate = if sediment > 0.0 {
+            (carbonate / sediment).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        amount
+    }
+
+    /// Carbon (mol/m², #234) of the altered oceanic crust held in the crystalline crust.
+    pub fn altered_carbon(&self) -> f64 {
+        self.thickness * self.density * self.carbon.altered
+    }
+
+    /// Carbon (mol/m², #233) of the marble held in the crystalline crust.
+    pub fn marble_carbon(&self) -> f64 {
+        self.thickness * self.density * self.carbon.marble
     }
 
     /// Areal mass (kg/m²) of the felsic part of the crystalline crust.
@@ -537,12 +1003,31 @@ pub fn oceanic_depth(age: f64) -> f64 {
     }
 }
 
-/// New oceanic crust formed at the simulated time `time` (Myr).
+/// New oceanic crust of normal thickness ([`OCEANIC_THICKNESS`]) formed at the simulated time
+/// `time` (Myr) over mantle of the reference temperature.
+#[cfg(test)]
 pub(super) fn new_oceanic_crust(time: f64) -> Crust {
+    new_ridge_crust(time, OCEANIC_THICKNESS, 0.0)
+}
+
+/// New oceanic crust of the normal thickness of fast spreading ([`normal_ridge_thickness`])
+/// formed at the simulated time `time` (Myr) over mantle `mantle_excess` K hotter than the
+/// reference.
+pub(super) fn new_normal_ridge_crust(time: f64, mantle_excess: f64) -> Crust {
+    new_ridge_crust(time, normal_ridge_thickness(mantle_excess), mantle_excess)
+}
+
+/// New oceanic crust `thickness` (m) thick formed at a ridge at the simulated time `time` (Myr)
+/// over mantle `mantle_excess` K hotter than the reference (see [`ridge_crust_thickness`]), of
+/// the density of its melt ([`ridge_crust_density`]).
+pub(super) fn new_ridge_crust(time: f64, thickness: f64, mantle_excess: f64) -> Crust {
     Crust {
-        thickness: OCEANIC_THICKNESS,
-        density: OCEANIC_DENSITY,
+        carbon: CrustCarbon::NONE,
+        thickness,
+        density: ridge_crust_density(mantle_excess),
         birth: time,
+        floor_birth: time,
+        excess_melt: ridge_excess_melt(mantle_excess),
         sediment: 0.0,
         felsic: 0.0,
         metasediment: 0.0,
@@ -558,6 +1043,59 @@ pub(super) fn new_oceanic_crust(time: f64) -> Crust {
 mod tests {
     use super::*;
 
+    /// Ridge crust (#141): normal above ~3 cm/yr, thinner at slow and ultraslow spreading,
+    /// thicker over hotter mantle.
+    #[test]
+    fn ridge_crust_thins_at_slow_spreading() {
+        let at = |rate: f64| ridge_crust_thickness(rate, 0.0);
+        assert!((at(10.0) - OCEANIC_THICKNESS).abs() < 1.0);
+        assert!(at(3.0) > 6500.0 && at(3.0) < OCEANIC_THICKNESS);
+        assert!(at(2.0) > 5800.0 && at(2.0) < 6400.0, "{}", at(2.0));
+        assert!(at(1.0) > 4000.0 && at(1.0) < 4800.0, "{}", at(1.0));
+        assert!(at(0.5) > 2000.0 && at(0.5) < 3200.0, "{}", at(0.5));
+        assert_eq!(at(0.0), 0.0);
+        assert_eq!(at(-1.0), 0.0);
+        assert!(ridge_crust_thickness(5.0, 100.0) > at(5.0) + 5000.0);
+        assert_eq!(ridge_crust_thickness(5.0, -1000.0), 0.0);
+        let crust = new_ridge_crust(3.0, at(1.0), 0.0);
+        assert_eq!(crust.thickness, at(1.0));
+        assert!(crust.is_oceanic());
+        // Thinner crust lies deeper (Airy isostasy).
+        assert!(
+            crust.surface_elevation(3.0, 0.0) < new_oceanic_crust(3.0).surface_elevation(3.0, 0.0)
+        );
+    }
+
+    /// The carbonate (#200) mixes by mass where sediment is added, keeps its fraction where
+    /// sediment is removed, and stays where clastic sediment is taken: its amount is conserved.
+    #[test]
+    fn carbonate_is_conserved_by_the_sediment_operations() {
+        let mut crust = Crust {
+            sediment: 100.0,
+            cohort: Cohort {
+                carbonate: 0.2,
+                ..Cohort::NONE
+            },
+            ..new_oceanic_crust(0.0)
+        };
+        crust.add_sediment(50.0, Cohort::CARBONATE);
+        assert!((crust.carbonate() - 70.0).abs() < 1e-12);
+        crust.add_sediment(30.0, Cohort::NONE);
+        assert!((crust.carbonate() - 70.0).abs() < 1e-12);
+        assert!((crust.clastic() - 110.0).abs() < 1e-12);
+        // Removal of a well-mixed slice takes carbonate in proportion.
+        crust.remove_sediment_to(90.0);
+        assert!((crust.carbonate() - 35.0).abs() < 1e-12);
+        // Clastic removal leaves the carbonate, at most all the clastic sediment.
+        assert!((crust.remove_clastic(20.0) - 20.0).abs() < 1e-12);
+        assert!((crust.carbonate() - 35.0).abs() < 1e-12);
+        assert!((crust.sediment - 70.0).abs() < 1e-12);
+        assert!((crust.remove_clastic(1000.0) - 35.0).abs() < 1e-9);
+        assert!((crust.sediment - 35.0).abs() < 1e-9);
+        assert!((crust.cohort.carbonate - 1.0).abs() < 1e-12);
+        assert_eq!(crust.remove_clastic(1.0), 0.0);
+    }
+
     #[test]
     fn thermal_fraction_inverts() {
         for age in [0.0, 1.0, 10.0, 19.9, 20.0, 20.1, 50.0, 150.0] {
@@ -570,9 +1108,12 @@ mod tests {
     #[test]
     fn a_new_orogeny_deforms_the_whole_sample() {
         let mut crust = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 35_000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -634,9 +1175,12 @@ mod tests {
         assert!((eroded.basement().thickness - OCEANIC_THICKNESS).abs() < 200.0);
         // A thinned continental margin with a metasediment wedge still jams a trench.
         let mut margin = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 9000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -663,9 +1207,12 @@ mod tests {
     #[test]
     fn only_continental_lithosphere_keeps_the_orogeny_mark() {
         let belt = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 35_000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -692,9 +1239,12 @@ mod tests {
     #[test]
     fn sediment_wedges_on_stretched_margins_resist_subduction() {
         let margin = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 11_000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -718,5 +1268,81 @@ mod tests {
             ..new_oceanic_crust(-100.0)
         };
         assert!(!ocean.resists_subduction());
+    }
+
+    /// Hot ridge crust (#208 phase 3): denser with the olivine of MgO-rich melts, and judged
+    /// against reference crust by the classes.
+    #[test]
+    fn hot_ridge_crust_is_dense_and_normal() {
+        assert_eq!(ridge_crust_density(0.0), OCEANIC_DENSITY);
+        assert_eq!(ridge_crust_density(-50.0), OCEANIC_DENSITY);
+        assert!((ridge_crust_density(200.0) - 2972.0).abs() < 1.0);
+        assert!(ridge_crust_density(100.0) < ridge_crust_density(200.0));
+        assert_eq!(ridge_excess_melt(0.0), 0.0);
+        let reference = new_oceanic_crust(-30.0);
+        assert_eq!(
+            new_normal_ridge_crust(-30.0, 0.0).thickness,
+            reference.thickness
+        );
+        assert_eq!(
+            new_normal_ridge_crust(-30.0, 0.0).density,
+            reference.density
+        );
+        assert_eq!(new_normal_ridge_crust(-30.0, 0.0).excess_melt, 0.0);
+
+        let hot = new_normal_ridge_crust(-30.0, 200.0);
+        assert!((hot.thickness - 23_000.0).abs() < 1e-6);
+        assert!(hot.crustal_buoyancy() > SUBDUCTION_RESISTANCE_BUOYANCY);
+        assert!(hot.is_oceanic() && !hot.resists_subduction() && !hot.is_continental());
+        let equivalent = hot.reference_equivalent();
+        assert!(
+            (equivalent.thickness - OCEANIC_THICKNESS).abs() < 100.0,
+            "{equivalent:?}"
+        );
+        assert!(
+            (equivalent.density - OCEANIC_DENSITY).abs() < 15.0,
+            "{equivalent:?}"
+        );
+        // The thermal uplift applies fully.
+        assert_eq!(hot.thermal_weight(), 1.0);
+        // Even hotter: still normal.
+        let hotter = new_normal_ridge_crust(-30.0, 300.0);
+        assert!(hotter.is_oceanic() && !hotter.resists_subduction() && !hotter.is_continental());
+
+        // Slow spreading: thin hot crust is thin reference crust.
+        let slow = new_ridge_crust(-30.0, ridge_crust_thickness(1.0, 200.0), 200.0);
+        let slow_reference = ridge_crust_thickness(1.0, 0.0);
+        assert!((slow.reference_equivalent().thickness - slow_reference).abs() < 60.0);
+
+        // Stacked hot crust counts like stacked reference crust.
+        let stacked = Crust {
+            thickness: 2.0 * hot.thickness,
+            ..hot
+        };
+        let stacked_reference = Crust {
+            thickness: 2.0 * reference.thickness,
+            ..reference
+        };
+        assert!(
+            (stacked.reference_equivalent().thickness - stacked_reference.thickness).abs() < 200.0
+        );
+        assert_eq!(stacked.is_oceanic(), stacked_reference.is_oceanic());
+        assert_eq!(
+            stacked.resists_subduction(),
+            stacked_reference.resists_subduction()
+        );
+
+        // Crust added on top brings no extra melt: the extra melt's mass stays.
+        let mut arc = hot;
+        let before = arc.excess_melt_mass();
+        arc.add_crust(5000.0, 2800.0, (0.4, 0.0), 75_000.0);
+        assert!((arc.excess_melt_mass() / before - 1.0).abs() < 1e-12);
+        // Mixed by mafic mass with reference crust.
+        let mut floor = FloorMix::default();
+        floor.add(&hot, hot.thickness);
+        floor.add(&reference, reference.thickness);
+        let mixed = hot.excess_melt * hot.thickness * hot.density
+            / (hot.thickness * hot.density + reference.thickness * reference.density);
+        assert!((floor.excess() - mixed).abs() < 1e-12);
     }
 }

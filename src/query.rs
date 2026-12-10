@@ -179,7 +179,7 @@ mod tests {
     #[test]
     fn query_becomes_arguments() {
         let args =
-            query_to_args("?seed=3&no_erosion&set=basal_drag%3D8e14&epoch=-0.5&plates=").unwrap();
+            query_to_args("?seed=3&no_erosion&set=basal_drag%3D8e14&co2=-0.5&plates=").unwrap();
         assert_eq!(
             args,
             strings(&[
@@ -187,7 +187,7 @@ mod tests {
                 "--seed=3",
                 "--no-erosion",
                 "--set=basal_drag=8e14",
-                "--epoch=-0.5",
+                "--co2=-0.5",
                 "--plates",
             ])
         );
@@ -226,12 +226,12 @@ mod tests {
             "--no-erosion",
             "--set=climate.x=1e-3",
             "--set=a b&c?é",
-            "--epoch=-0.5",
+            "--co2=-0.5",
         ]);
         let query = args_to_query(&args);
         assert_eq!(
             query,
-            "?seed=3&no-erosion&set=climate.x%3D1e-3&set=a%20b%26c%3F%C3%A9&epoch=-0.5"
+            "?seed=3&no-erosion&set=climate.x%3D1e-3&set=a%20b%26c%3F%C3%A9&co2=-0.5"
         );
         assert_eq!(query_to_args(&query).unwrap(), args);
         assert_eq!(args_to_query(&strings(&["world-simulator"])), "");

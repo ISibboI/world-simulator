@@ -48,10 +48,15 @@ const SPILL_RINGS: usize = 12;
 
 /// Adds `thickness` m of `crust` (its density and tracers) to `receiver`, mixing by mass. The
 /// receiver keeps its lithosphere: its `birth` and its plume reheating ([`Crust::reheated`]).
+/// The formation age of the oceanic crust ([`Crust::floor_birth`]) mixes by mafic mass.
 fn add_crystalline(receiver: &mut Crust, thickness: f64, crust: &Crust) {
     if thickness <= 0.0 {
         return;
     }
+    let mut floor = FloorMix::default();
+    floor.add(receiver, receiver.thickness);
+    floor.add(crust, thickness);
+    floor.apply(receiver);
     let mass = receiver.thickness * receiver.density + thickness * crust.density;
     let orogenic = (receiver.thickness * receiver.density * receiver.orogenic
         + thickness * crust.density * crust.orogenic)
@@ -64,6 +69,12 @@ fn add_crystalline(receiver: &mut Crust, thickness: f64, crust: &Crust) {
     receiver.metasediment = (receiver.metasediment_mass()
         + thickness * crust.density * crust.metasediment)
         / mass.max(1e-9);
+    receiver.carbon = CrustCarbon::mix(
+        receiver.thickness * receiver.density,
+        receiver.carbon,
+        thickness * crust.density,
+        crust.carbon,
+    );
     receiver.thickness += thickness;
     receiver.density = mass / receiver.thickness.max(1e-9);
     receiver.mix_orogeny(crust.orogeny, orogenic, rifted);
@@ -502,9 +513,12 @@ mod tests {
             *crust = new_oceanic_crust(-50.0);
         }
         let suture = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 35_000.0,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,

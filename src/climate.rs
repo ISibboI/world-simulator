@@ -23,7 +23,8 @@
 //!   Siler et al., 2018).
 //! - **Evaporation** over the ocean follows the bulk aerodynamic formula
 //!   `E = ρ C_E |U| (q_sat(SST) − RH q_sat(SST − ΔT))`, with the speed of the mean wind and of
-//!   the fluctuations of weather systems, and surface air slightly colder than the sea. Over land,
+//!   the fluctuations of weather systems, and surface air slightly colder than the sea, from the
+//!   open water between the sea ice only (#186; sublimation from the ice is neglected). Over land,
 //!   the actual evapotranspiration follows the Budyko curve in Fu's form (Fu, 1981; Zhang et al.,
 //!   2004) from the annual precipitation and potential evaporation (the same bulk formula at the
 //!   land surface temperature, with the humidity of the air above). Evapotranspiration returns to
@@ -49,6 +50,7 @@
 use crate::math;
 use glam::DVec3;
 
+use crate::rotation::Rotation;
 use crate::sparse::{Hierarchy, Multigrid};
 use crate::sphere::SphereMesh;
 
@@ -64,8 +66,6 @@ const SURFACE_PRESSURE: f64 = 101_325.0;
 
 /// Specific heat capacity of air at constant pressure in J/kg/K.
 const AIR_HEAT_CAPACITY: f64 = 1004.0;
-/// Angular velocity of the planet's rotation in rad/s.
-const EARTH_ROTATION: f64 = 7.292e-5;
 /// Gravitational acceleration in m/s².
 const GRAVITY: f64 = 9.81;
 
@@ -134,6 +134,13 @@ pub struct ClimateParams {
     /// at a sill on which the sea stands (by rounding, the sea-level change of the step, or the
     /// sample surface). Otherwise such lake cells have no potential evaporation (before #168).
     pub ocean_lake_evaporation: bool,
+    /// Whether the ocean evaporates only from the open water between the sea ice (#186), the
+    /// share `1 − c` of the temperature model's monthly sea-ice cover `c`. Otherwise the whole
+    /// ocean evaporates at its surface temperature, ice or water (before #186).
+    pub sea_ice_evaporation: bool,
+    /// Freezing point of sea water in °C: the open water between the sea ice is at least this
+    /// warm (as `TemperatureParams::freezing_temperature`).
+    pub sea_freezing_temperature: f64,
 }
 
 impl Default for ClimateParams {
@@ -162,6 +169,8 @@ impl Default for ClimateParams {
             months_per_update: 1,
             tolerance: 1e-3,
             ocean_lake_evaporation: true,
+            sea_ice_evaporation: true,
+            sea_freezing_temperature: -1.8,
         }
     }
 }
@@ -188,8 +197,13 @@ impl ClimateParams {
             "max_thermal_wind" => &mut self.max_thermal_wind,
             "thermal_wind_equator" => &mut self.thermal_wind_equator,
             "tolerance" => &mut self.tolerance,
+            "sea_freezing_temperature" => &mut self.sea_freezing_temperature,
             "ocean_lake_evaporation" => {
                 self.ocean_lake_evaporation = value != 0.0;
+                return Ok(());
+            }
+            "sea_ice_evaporation" => {
+                self.sea_ice_evaporation = value != 0.0;
                 return Ok(());
             }
             "months" | "spin_up_iterations" | "update_iterations" | "months_per_update" => {
@@ -258,6 +272,16 @@ pub struct WaterCycle {
     pub global_evaporation: f64,
     /// [`Self::lake_evaporation`] summed over the planet, in m³/yr.
     pub total_lake_evaporation: f64,
+    /// Area-weighted global mean of the ocean evaporation that the sea ice prevented (the
+    /// evaporation of the whole surface at its mean temperature minus that of the open water at
+    /// least at the freezing point), in m/yr (#186).
+    pub sea_ice_suppressed_evaporation: f64,
+    /// Area-weighted means of precipitation and evaporation poleward of 60° (both
+    /// hemispheres) in m/yr.
+    pub polar_precipitation: f64,
+    pub polar_evaporation: f64,
+    /// Area-weighted mean evaporation of the ocean poleward of 60° in m/yr.
+    pub polar_ocean_evaporation: f64,
 }
 
 /// An edge between two neighbouring Voronoi cells.
@@ -294,6 +318,9 @@ pub struct Climate {
     solved: Vec<SolvedMonth>,
     /// The month to refresh next.
     next_month: usize,
+    /// The rotation of the planet (#208), which sets the wind belts, the width of the Hadley
+    /// circulation and the eddy diffusivity; see [`Self::set_rotation`].
+    rotation: Rotation,
     cycle: WaterCycle,
 }
 
@@ -310,6 +337,8 @@ struct SolvedMonth {
     lake_potential: Vec<f64>,
     /// Evaporation of lake water beyond the land's evapotranspiration.
     lake_evaporation: Vec<f64>,
+    /// Ocean evaporation prevented by the sea ice.
+    ice_suppressed: Vec<f64>,
     /// Latitude of the ITCZ in degrees.
     itcz: f64,
     /// Negative precipitation set to zero, in kg/s.
@@ -324,6 +353,8 @@ struct Month {
     potential: Vec<f64>,
     /// Potential evaporation of ice-free lake water in kg/m²/s (zero over the ocean).
     lake_potential: Vec<f64>,
+    /// Ocean evaporation prevented by the sea ice in kg/m²/s.
+    ice_suppressed: Vec<f64>,
     /// Saturation column water vapour in kg/m².
     saturation: Vec<f64>,
     /// Column water vapour per unit of surface specific humidity in kg/m².
@@ -371,6 +402,7 @@ impl Climate {
             annual_precipitation: Vec::new(),
             solved: Vec::new(),
             next_month: 0,
+            rotation: Rotation::PRESENT,
             position: (0..cell_count as u32).map(|c| mesh.vertex(c)).collect(),
             params,
             latitude,
@@ -385,18 +417,28 @@ impl Climate {
         &self.cycle
     }
 
+    /// Sets the rotation of the planet for the next updates (today's by default; #208): the
+    /// wind belts and the bands where the Hadley circulation and the polar caps fade out the
+    /// eddies follow [`Rotation::reference_latitude`], and the eddy diffusivity scales with
+    /// [`Rotation::eddy_diffusivity_factor`] (the same eddies carry heat and moisture).
+    pub fn set_rotation(&mut self, rotation: Rotation) {
+        self.rotation = rotation;
+    }
+
     /// Solves the water cycle for the given surface elevation (m, sea level 0; land at or above
     /// 0), the evaporation of lakes beyond the land's evapotranspiration (m/yr over the mean cell
     /// area `4πR²/N`, as the water balance computes it; empty for none), monthly surface
     /// temperatures (°C; month 0 is January), the monthly ice cover of the lakes (0 to 1, NaN off
-    /// lakes; empty if the temperature model does not know the lakes, see [`ice_free`]) and the
-    /// thermal equator of each month (degrees).
+    /// lakes; empty if the temperature model does not know the lakes, see [`ice_free`]), the
+    /// monthly sea-ice cover of the ocean (0 to 1, NaN off the ocean; empty for none, see
+    /// [`ocean_open_water`]) and the thermal equator of each month (degrees).
     pub fn update(
         &mut self,
         elevation: &[f64],
         lake_evaporation: &[f64],
         monthly_temperature: &[Vec<f64>],
         monthly_lake_ice: &[Vec<f64>],
+        monthly_sea_ice: &[Vec<f64>],
         itcz: &[Vec<f64>],
     ) {
         let cell_count = elevation.len();
@@ -437,14 +479,19 @@ impl Climate {
         for _ in 0..rounds {
             for &slot in &slots {
                 let thermal_equator: &[f64] = itcz.get(months[slot]).map_or(&[0.0], |s| s);
+                let sea_ice = monthly_sea_ice
+                    .get(months[slot])
+                    .map_or(&[][..], |ice| &ice[..]);
                 let mut input = self.month_inputs(
                     elevation,
                     &monthly_temperature[months[slot]],
                     lake_ice[slot],
+                    sea_ice,
                     thermal_equator,
                     slot,
                 );
                 self.solved[slot].potential = input.potential.clone();
+                self.solved[slot].ice_suppressed = std::mem::take(&mut input.ice_suppressed);
                 self.solved[slot].lake_potential = input.lake_potential.clone();
                 self.solved[slot].itcz = input.itcz;
                 self.solved[slot].wind = self
@@ -590,6 +637,25 @@ impl Climate {
             .collect();
         cycle.global_precipitation = area_mean(&cycle.precipitation);
         cycle.global_evaporation = area_mean(&cycle.evaporation);
+        cycle.sea_ice_suppressed_evaporation = area_mean(&annual_mean(&|m| &m.ice_suppressed));
+        let polar = (60f64).to_radians();
+        let (mut polar_area, mut polar_p, mut polar_e) = (0.0, 0.0, 0.0);
+        let (mut ocean_area, mut ocean_e) = (0.0, 0.0);
+        for cell in 0..cell_count {
+            if self.latitude[cell].abs() >= polar {
+                let area = self.area[cell];
+                polar_area += area;
+                polar_p += area * cycle.precipitation[cell];
+                polar_e += area * cycle.evaporation[cell];
+                if elevation[cell] < 0.0 {
+                    ocean_area += area;
+                    ocean_e += area * cycle.evaporation[cell];
+                }
+            }
+        }
+        cycle.polar_precipitation = polar_p / polar_area.max(1e-30);
+        cycle.polar_evaporation = polar_e / polar_area.max(1e-30);
+        cycle.polar_ocean_evaporation = ocean_e / ocean_area.max(1e-30);
         self.cycle = cycle;
     }
 
@@ -600,6 +666,7 @@ impl Climate {
         elevation: &[f64],
         temperature: &[f64],
         lake_ice: &[f64],
+        sea_ice: &[f64],
         thermal_equator: &[f64],
         slot: usize,
     ) -> Month {
@@ -655,27 +722,42 @@ impl Climate {
             })
             .collect();
         let wind: Vec<DVec3> = (0..cell_count)
-            .map(|cell| low_level_wind(self.position[cell], local_equator[cell]) + thermal[cell])
+            .map(|cell| {
+                low_level_wind(self.position[cell], local_equator[cell], &self.rotation)
+                    + thermal[cell]
+            })
             .collect();
 
         let mut evaporation = vec![0.0; cell_count];
         let mut potential = vec![0.0; cell_count];
         let mut lake_potential = vec![0.0; cell_count];
+        let mut ice_suppressed = vec![0.0; cell_count];
         for cell in 0..cell_count {
             let speed = (wind[cell].length_squared() + params.wind_variability.powi(2)).sqrt();
             let transfer = params.air_density * params.moisture_exchange * speed;
             let saturated = saturation_specific_humidity(temperature[cell]);
             if elevation[cell] < 0.0 {
-                let air = params.surface_humidity
-                    * saturation_specific_humidity(
-                        temperature[cell] - params.air_sea_temperature_difference,
-                    );
-                evaporation[cell] = transfer * (saturated - air).max(0.0);
+                let bulk = |t: f64| {
+                    let air = params.surface_humidity
+                        * saturation_specific_humidity(t - params.air_sea_temperature_difference);
+                    transfer * (saturation_specific_humidity(t) - air).max(0.0)
+                };
+                // The whole surface at its mean temperature, water or ice (before #186).
+                let surface = bulk(temperature[cell]);
                 if params.ocean_lake_evaporation {
                     // A lake here (the erosion's surface differs at a sill) evaporates as open
                     // water.
-                    lake_potential[cell] = evaporation[cell] * ice_free(temperature[cell]);
+                    lake_potential[cell] = surface * ice_free(temperature[cell]);
                 }
+                evaporation[cell] = if params.sea_ice_evaporation {
+                    // Only the open water between the sea ice evaporates, at least at the
+                    // freezing point (#186).
+                    ocean_open_water(sea_ice.get(cell).copied())
+                        * bulk(temperature[cell].max(params.sea_freezing_temperature))
+                } else {
+                    surface
+                };
+                ice_suppressed[cell] = surface - evaporation[cell];
             } else {
                 // The specific humidity of the surface air follows from the column vapour, but
                 // the air over a wet surface is no more humid than over the ocean.
@@ -687,18 +769,22 @@ impl Climate {
             }
         }
 
+        // The eddies' bands follow the rotation in the latitude of Earth's circulation, and
+        // their strength scales with it (#208).
+        let eddy_diffusivity = params.eddy_diffusivity * self.rotation.eddy_diffusivity_factor();
         let diffusivity = self
             .position
             .iter()
             .zip(&local_equator)
             .map(|(position, &thermal_equator)| {
                 let latitude = math::asin(position.z.clamp(-1.0, 1.0)).to_degrees();
-                let distance =
-                    circulation_latitude(latitude, thermal_equator) / params.hadley_width;
+                let circulation = self
+                    .rotation
+                    .reference_latitude(circulation_latitude(latitude, thermal_equator));
+                let distance = circulation / params.hadley_width;
                 // Weather systems also fade towards the poles, beyond the storm tracks.
-                let polar = (90.0 - circulation_latitude(latitude, thermal_equator).abs())
-                    / params.polar_width;
-                params.eddy_diffusivity
+                let polar = (90.0 - circulation.abs()) / params.polar_width;
+                eddy_diffusivity
                     * (1.0 - math::exp(-distance * distance))
                     * (1.0 - math::exp(-polar * polar))
             })
@@ -707,6 +793,7 @@ impl Climate {
             evaporation,
             potential,
             lake_potential,
+            ice_suppressed,
             saturation,
             vapour_per_humidity,
             diffusivity,
@@ -805,7 +892,7 @@ impl Climate {
                 // Remove the radial part of the chord directions.
                 let gradient = gradient - position * gradient.dot(position);
                 let force = gradient * GRAVITY * params.thermal_wind_depth / 288.0;
-                let coriolis = 2.0 * EARTH_ROTATION * position.z;
+                let coriolis = 2.0 * self.rotation.angular_velocity() * position.z;
                 // Near the equator, where the balance would give unbounded winds, the convergence
                 // into the ITCZ (which follows the local thermal equator) takes over.
                 let latitude = math::asin(position.z.clamp(-1.0, 1.0)).to_degrees();
@@ -1168,6 +1255,19 @@ fn open_water(t: f64, ice: Option<f64>) -> f64 {
     }
 }
 
+/// The open-water share of an ocean cell in a month, through which it evaporates (#186): one
+/// minus the temperature model's sea-ice cover `sea_ice` (0 to 1; `min(h / 0.5 m, 1)` of the ice
+/// thickness `h`, the open share that its albedo and the aerosols' clouds also use). Without it
+/// (NaN or none: no temperature model), the whole cell evaporates. Sublimation from the ice is
+/// neglected: over pack ice the air is close to saturation with respect to the ice and in winter
+/// warmer than the surface, so the net flux is a few cm/yr at most (see
+/// `notes/issue-186/plan.md`).
+fn ocean_open_water(sea_ice: Option<f64>) -> f64 {
+    sea_ice
+        .filter(|ice| !ice.is_nan())
+        .map_or(1.0, |ice| 1.0 - ice.clamp(0.0, 1.0))
+}
+
 /// The seasonal weight of lake evaporation at the monthly mean surface temperature `t` (°C) and
 /// the lake's ice cover (see [`open_water`]): the saturation specific humidity of the ice-free
 /// water surface, which sets how much it can evaporate.
@@ -1268,7 +1368,7 @@ impl ColumnSaturation {
 /// circulation, i.e. measured from the ITCZ. Representative of Earth's moisture-carrying lower
 /// troposphere: trade winds converging on the ITCZ (Hadley cell), westerlies with a weak
 /// poleward drift (Ferrel cell) and polar easterlies.
-fn zonal_mean_wind(latitude: f64) -> (f64, f64) {
+pub(crate) fn zonal_mean_wind(latitude: f64) -> (f64, f64) {
     const TABLE: [(f64, f64, f64); 10] = [
         (0.0, -4.0, 0.0),
         (10.0, -6.0, -0.6),
@@ -1291,11 +1391,12 @@ fn zonal_mean_wind(latitude: f64) -> (f64, f64) {
 
 /// The zonal-mean eastward surface wind stress (N/m²) at `latitude` (degrees) for a circulation
 /// centred on the equator: `ρ_a C_D |U| u`, with the speed of the mean wind and of the
-/// fluctuations `variability` (m/s) of weather systems.
-pub fn surface_wind_stress(latitude: f64, variability: f64) -> f64 {
+/// fluctuations `variability` (m/s) of weather systems; the wind belts follow the `rotation`
+/// ([`Rotation::reference_latitude`], #208).
+pub fn surface_wind_stress(latitude: f64, variability: f64, rotation: &Rotation) -> f64 {
     const AIR_DENSITY: f64 = 1.2;
     const DRAG_COEFFICIENT: f64 = 1.3e-3;
-    let (eastward, poleward) = zonal_mean_wind(latitude.abs());
+    let (eastward, poleward) = zonal_mean_wind(rotation.reference_latitude(latitude).abs());
     let speed = (eastward * eastward + poleward * poleward + variability * variability).sqrt();
     AIR_DENSITY * DRAG_COEFFICIENT * speed * eastward
 }
@@ -1323,8 +1424,9 @@ fn east_north(position: DVec3, vector: DVec3) -> [f64; 2] {
 }
 
 /// The low-level wind vector (m/s) at `position` on the unit sphere, with the ITCZ at
-/// `thermal_equator` (degrees).
-pub fn low_level_wind(position: DVec3, thermal_equator: f64) -> DVec3 {
+/// `thermal_equator` (degrees); the wind belts follow the `rotation`
+/// ([`Rotation::reference_latitude`], #208).
+pub fn low_level_wind(position: DVec3, thermal_equator: f64, rotation: &Rotation) -> DVec3 {
     let east = DVec3::Z.cross(position);
     let east = if east.length_squared() < 1e-12 {
         DVec3::X
@@ -1334,7 +1436,7 @@ pub fn low_level_wind(position: DVec3, thermal_equator: f64) -> DVec3 {
     let north = position.cross(east);
     let latitude = math::asin(position.z.clamp(-1.0, 1.0)).to_degrees();
     let circulation = circulation_latitude(latitude, thermal_equator);
-    let (eastward, poleward) = zonal_mean_wind(circulation.abs());
+    let (eastward, poleward) = zonal_mean_wind(rotation.reference_latitude(circulation).abs());
     east * eastward + north * poleward * circulation.signum()
 }
 
@@ -1393,6 +1495,30 @@ mod tests {
 
     const RADIUS: f64 = 6.371e6;
 
+    fn low_level_wind_now(position: DVec3, thermal_equator: f64) -> DVec3 {
+        low_level_wind(position, thermal_equator, &Rotation::PRESENT)
+    }
+
+    #[test]
+    fn faster_rotation_narrows_the_trade_winds() {
+        let at = |latitude: f64| {
+            let latitude = latitude.to_radians();
+            DVec3::new(math::cos(latitude), 0.0, math::sin(latitude))
+        };
+        // A 13.2 h day: the Hadley cell ends at ~22°, so 26° already has westerlies (on Earth
+        // still trade winds), and the trade winds at 15° are those of Earth's 20°.
+        let fast = Rotation::from_day_length(13.2);
+        assert!(low_level_wind_now(at(26.0), 0.0).y < 0.0);
+        assert!(low_level_wind(at(26.0), 0.0, &fast).y > 0.0);
+        let early = east_north(at(15.0), low_level_wind(at(15.0), 0.0, &fast));
+        let reference = at(15.0 * 30.0 / fast.hadley_edge());
+        let earth = east_north(reference, low_level_wind_now(reference, 0.0));
+        assert!((early[0] - earth[0]).abs() < 1e-9 && (early[1] - earth[1]).abs() < 1e-9);
+        // The wind stress changes sign at the Hadley edge.
+        assert!(surface_wind_stress(fast.hadley_edge() - 1.0, 4.5, &fast) < 0.0);
+        assert!(surface_wind_stress(fast.hadley_edge() + 1.0, 4.5, &fast) > 0.0);
+    }
+
     #[test]
     fn winds_follow_three_cell_circulation() {
         let at = |latitude: f64| {
@@ -1400,15 +1526,15 @@ mod tests {
             DVec3::new(math::cos(latitude), 0.0, math::sin(latitude))
         };
         // At longitude 0, east is +y.
-        assert!(low_level_wind(at(15.0), 0.0).y < 0.0);
-        assert!(low_level_wind(at(45.0), 0.0).y > 0.0);
-        assert!(low_level_wind(at(-45.0), 0.0).y > 0.0);
-        assert!(low_level_wind(at(75.0), 0.0).y < 0.0);
+        assert!(low_level_wind_now(at(15.0), 0.0).y < 0.0);
+        assert!(low_level_wind_now(at(45.0), 0.0).y > 0.0);
+        assert!(low_level_wind_now(at(-45.0), 0.0).y > 0.0);
+        assert!(low_level_wind_now(at(75.0), 0.0).y < 0.0);
         // Trade winds blow towards the ITCZ in both hemispheres.
-        assert!(low_level_wind(at(15.0), 0.0).z < 0.0);
-        assert!(low_level_wind(at(-15.0), 0.0).z > 0.0);
+        assert!(low_level_wind_now(at(15.0), 0.0).z < 0.0);
+        assert!(low_level_wind_now(at(-15.0), 0.0).z > 0.0);
         // With the ITCZ at 10°N, the air at 5°N flows north towards it.
-        assert!(low_level_wind(at(5.0), 10.0).z > 0.0);
+        assert!(low_level_wind_now(at(5.0), 10.0).z > 0.0);
     }
 
     #[test]
@@ -1420,7 +1546,8 @@ mod tests {
                 math::cos(lat) * math::sin(lon),
                 math::sin(lat),
             );
-            let [east, north] = east_north(position, low_level_wind(position, 0.0));
+            let [east, north] =
+                east_north(position, low_level_wind(position, 0.0, &Rotation::PRESENT));
             let (eastward, poleward) = zonal_mean_wind(latitude.abs());
             assert!((east - eastward).abs() < 1e-9, "{east} {eastward}");
             assert!((north - poleward * latitude.signum()).abs() < 1e-9);
@@ -1494,7 +1621,7 @@ mod tests {
     fn solve(mesh: &SphereMesh, elevation: &[f64]) -> (Climate, Vec<f64>, Vec<f64>) {
         let mut climate = Climate::new(mesh, RADIUS, ClimateParams::default());
         let monthly = vec![temperatures(mesh, elevation); 12];
-        climate.update(elevation, &[], &monthly, &[], &vec![vec![0.0]; 12]);
+        climate.update(elevation, &[], &monthly, &[], &[], &vec![vec![0.0]; 12]);
         let precipitation = climate.water_cycle().precipitation.clone();
         let evaporation = climate.water_cycle().evaporation.clone();
         (climate, precipitation, evaporation)
@@ -1587,7 +1714,14 @@ mod tests {
         let warm: Vec<f64> = (0..mesh.len() as u32)
             .map(|c| -25.0 + 52.0 * math::cos(math::asin(mesh.vertex(c).z) - 10f64.to_radians()))
             .collect();
-        climate.update(&ocean, &[], &vec![warm; 12], &[], &vec![vec![10.0]; 12]);
+        climate.update(
+            &ocean,
+            &[],
+            &vec![warm; 12],
+            &[],
+            &[],
+            &vec![vec![10.0]; 12],
+        );
         let precipitation = &climate.water_cycle().precipitation;
         let mean_at = |from: f64, to: f64| {
             let cells: Vec<f64> = (0..mesh.len())
@@ -1627,7 +1761,7 @@ mod tests {
         let monthly = vec![temperatures(&mesh, &elevation); 12];
         let solve = |lake: &[f64]| {
             let mut climate = Climate::new(&mesh, RADIUS, ClimateParams::default());
-            climate.update(&elevation, lake, &monthly, &[], &vec![vec![0.0]; 12]);
+            climate.update(&elevation, lake, &monthly, &[], &[], &vec![vec![0.0]; 12]);
             climate
         };
         // A large lake in the westerlies, evaporating 1 m/yr beyond the land's
@@ -1676,11 +1810,25 @@ mod tests {
         // full once all four months have been solved again.
         let mut climate = wet;
         let double: Vec<f64> = lake.iter().map(|e| 2.0 * e).collect();
-        climate.update(&elevation, &double, &monthly, &[], &vec![vec![0.0]; 12]);
+        climate.update(
+            &elevation,
+            &double,
+            &monthly,
+            &[],
+            &[],
+            &vec![vec![0.0]; 12],
+        );
         let partial = climate.water_cycle().total_lake_evaporation / given;
         assert!(partial > 1.0 && partial < 2.0, "{partial}");
         for _ in 0..3 {
-            climate.update(&elevation, &double, &monthly, &[], &vec![vec![0.0]; 12]);
+            climate.update(
+                &elevation,
+                &double,
+                &monthly,
+                &[],
+                &[],
+                &vec![vec![0.0]; 12],
+            );
         }
         let full = climate.water_cycle().total_lake_evaporation / given;
         assert!((full - 2.0).abs() < 1e-9, "{full}");
@@ -1688,7 +1836,7 @@ mod tests {
         // A frozen lake: no potential evaporation, but the climate still returns the water.
         let frozen = vec![vec![-20.0; mesh.len()]; 12];
         let mut climate = Climate::new(&mesh, RADIUS, ClimateParams::default());
-        climate.update(&elevation, &lake, &frozen, &[], &vec![vec![0.0]; 12]);
+        climate.update(&elevation, &lake, &frozen, &[], &[], &vec![vec![0.0]; 12]);
         let cycle = climate.water_cycle();
         assert!(cycle.lake_potential_evaporation.iter().all(|&e| e == 0.0));
         assert!((cycle.total_lake_evaporation / given - 1.0).abs() < 1e-9);
@@ -1707,6 +1855,7 @@ mod tests {
                 &lake,
                 &monthly,
                 &vec![cover; 12],
+                &[],
                 &vec![vec![0.0]; 12],
             );
             let cycle = climate.water_cycle().clone();
@@ -1735,6 +1884,76 @@ mod tests {
         assert_eq!(open_water(5.0, Some(1.0)), 0.0);
         assert_eq!(open_water(5.0, Some(f64::NAN)), 1.0);
         assert_eq!(open_water(-5.0, None), 0.0);
+    }
+
+    #[test]
+    fn sea_ice_leaves_only_open_water_to_evaporate() {
+        assert_eq!(ocean_open_water(Some(0.0)), 1.0);
+        assert_eq!(ocean_open_water(Some(0.25)), 0.75);
+        assert_eq!(ocean_open_water(Some(1.0)), 0.0);
+        assert_eq!(ocean_open_water(Some(1.5)), 0.0);
+        // No sea ice known: the whole cell evaporates.
+        assert_eq!(ocean_open_water(Some(f64::NAN)), 1.0);
+        assert_eq!(ocean_open_water(None), 1.0);
+    }
+
+    #[test]
+    fn sea_ice_cuts_polar_evaporation_and_keeps_the_budget() {
+        let mesh = SphereMesh::icosphere(5);
+        let ocean = vec![-4000.0; mesh.len()];
+        // Above the freezing point everywhere, so that the open water is at the mean surface
+        // temperature.
+        let warm: Vec<f64> = temperatures(&mesh, &ocean)
+            .iter()
+            .map(|t| t + 25.0)
+            .collect();
+        let monthly = vec![warm; 12];
+        let latitude = |c: usize| math::asin(mesh.vertex(c as u32).z).to_degrees();
+        // Half-open pack ice poleward of 60°.
+        let cover: Vec<f64> = (0..mesh.len())
+            .map(|c| if latitude(c).abs() >= 60.0 { 0.5 } else { 0.0 })
+            .collect();
+        let run = |sea_ice: &[Vec<f64>], params: ClimateParams| {
+            let mut climate = Climate::new(&mesh, RADIUS, params);
+            climate.update(&ocean, &[], &monthly, &[], sea_ice, &vec![vec![0.0]; 12]);
+            climate
+        };
+        let open = run(&[], ClimateParams::default());
+        let iced = run(&vec![cover.clone(); 12], ClimateParams::default());
+        let off = run(
+            &vec![cover.clone(); 12],
+            ClimateParams {
+                sea_ice_evaporation: false,
+                ..ClimateParams::default()
+            },
+        );
+        let (o, i, f) = (open.water_cycle(), iced.water_cycle(), off.water_cycle());
+        let total =
+            |field: &[f64]| -> f64 { field.iter().zip(&open.area).map(|(v, a)| v * a).sum() };
+        let mean = |field: &[f64], from: f64, to: f64| {
+            let cells: Vec<usize> = (0..mesh.len())
+                .filter(|&c| (from..to).contains(&latitude(c).abs()))
+                .collect();
+            cells.iter().map(|&c| field[c]).sum::<f64>() / cells.len() as f64
+        };
+        // Under the ice, half the evaporation (the winds differ a little with the moisture);
+        // equatorward of the ice nearly the same.
+        let ratio = mean(&i.evaporation, 60.0, 90.0) / mean(&o.evaporation, 60.0, 90.0);
+        assert!((ratio - 0.5).abs() < 0.03, "{ratio}");
+        let ratio = mean(&i.evaporation, 0.0, 55.0) / mean(&o.evaporation, 0.0, 55.0);
+        assert!((ratio - 1.0).abs() < 0.01, "{ratio}");
+        // The suppressed evaporation is the difference, less moisture reaches the polar air,
+        // and precipitation still equals evaporation.
+        let suppressed =
+            i.sea_ice_suppressed_evaporation / (o.global_evaporation - i.global_evaporation);
+        assert!((suppressed - 1.0).abs() < 0.05, "{suppressed}");
+        assert_eq!(o.sea_ice_suppressed_evaporation, 0.0);
+        assert!(i.polar_evaporation < 0.55 * o.polar_evaporation);
+        assert!(i.polar_precipitation < o.polar_precipitation);
+        let (p, e) = (total(&i.precipitation), total(&i.evaporation));
+        assert!((p / e - 1.0).abs() < 0.01, "ΣP {p:e} vs ΣE {e:e}");
+        // Switched off, the ice does not matter (as before #186).
+        assert_eq!(f.evaporation, o.evaporation);
     }
 
     #[test]

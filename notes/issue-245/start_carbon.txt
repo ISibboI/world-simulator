@@ -1,0 +1,5 @@
+A = 5.10064e+14 m², atmosphere n = 1.1814e+21 mol
+ocean 10 °C: K0 = 0.04388 mol/(kg atm), phi = 0.9430, CO2* = 0.4084 mol/kg, pH = 3.77, HCO3 = 2.4680e-03, CO3 = 8.99e-09, DIC = 0.4108 mol/kg
+ocean n = 8.4326e+20 mol (ocean 2.0526e+21 kg); total = 2.0247e+21 mol
+calcite-saturated alternative: DIC = 0.5766 mol/kg, total = 2.3650e+21 mol
+model reads 2.020e+21 mol as pCO2 = 7.263 bar, forcing 94.66 W/m²

@@ -662,9 +662,12 @@ mod tests {
                     };
                     let belt = r.dot(band_normal).abs() < half_width;
                     *crust = Crust {
+                        carbon: CrustCarbon::NONE,
                         thickness: 35_000.0,
                         density: crate::isostasy::CONTINENTAL_DENSITY,
                         birth: -1000.0,
+                        floor_birth: NO_SEA_FLOOR,
+                        excess_melt: 0.0,
                         sediment: 0.0,
                         felsic: 1.0,
                         metasediment: 0.0,
@@ -741,9 +744,12 @@ mod tests {
         let old_ocean = new_oceanic_crust(-250.0);
         let young_ocean = new_oceanic_crust(-4.0);
         let craton = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 40e3,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -756,6 +762,8 @@ mod tests {
         let rifted = Crust {
             thickness: 20e3,
             birth: -4.0,
+            floor_birth: -4.0,
+            excess_melt: 0.0,
             ..craton
         };
         assert_eq!(lithosphere_strength(&old_ocean, 0.0), 1.0);
@@ -775,9 +783,12 @@ mod tests {
     #[test]
     fn orogenic_lithosphere_is_weak_in_proportion_to_its_share() {
         let craton = |orogenic: f64| Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 35_000.0,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -883,9 +894,12 @@ mod tests {
     #[test]
     fn extension_fabric_weakens_heals_and_mixes_like_orogenic_weakening() {
         let craton = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 35_000.0,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -933,9 +947,12 @@ mod tests {
         }
         // A belt 200 Myr after its orogeny has regained most of its strength.
         let belt = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 40e3,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,

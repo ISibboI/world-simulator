@@ -178,3 +178,9 @@ more pieces):
 2. **Ramp**: "For now about half the ramp is enough." Decided: removing about half of the
    degassing ramp, with the phase ending at 30–90 Myr, is accepted. Option B
    (motion-consistent boundaries and ages) and option E (metamorphic stock) stay future work.
+
+---
+
+**Superseded in part by #232** (2026-12): φ is 1 by default and no longer calibrated, the ramp-up
+phase and the CO₂ hold are gone, the carbon cycle acts from t = 0, and the volcanic aerosol
+reference is Earth's degassing. See [notes/issue-232/](../issue-232/).

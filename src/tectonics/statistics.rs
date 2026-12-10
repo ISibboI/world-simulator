@@ -12,8 +12,12 @@ pub struct Statistics {
     pub continental_fraction: f64,
     pub land_fraction: f64,
     pub mean_oceanic_age: f64,
-    /// Median, 90th percentile and maximum age of oceanic crust in Myr.
+    /// Median, 90th percentile and maximum age of oceanic crust in Myr: the age of the oceanic
+    /// crust (see `Crust::sea_floor_age`), as all ages of the sea floor here.
     pub oceanic_age_percentiles: [f64; 3],
+    /// Fraction of the oceanic crust that has no crust formed at a ridge and so no sea-floor
+    /// age (thinned continental crust made dense by mafic additions), left out of the ages.
+    pub oceanic_without_floor: f64,
     /// Fraction of the surface deeper than 6000 m.
     pub deep_fraction: f64,
     /// Fraction of the oceanic crust older than 150 Myr.
@@ -33,6 +37,8 @@ pub struct Statistics {
     pub plate_areas: Vec<usize>,
     /// Number of active mantle plumes.
     pub plumes: usize,
+    /// The plumes' volcanism so far: LIPs and tail volumes (see [`VolcanismRecord`]).
+    pub volcanism: VolcanismRecord,
     /// How uncovered cells were filled so far.
     pub gaps: GapStatistics,
     /// Plate births and deaths so far, by mechanism.
@@ -386,6 +392,9 @@ impl Simulation {
         // oceanic crust at least 200 Myr old above sea level (filled basins).
         let mut sea_floor = (0usize, 0.0, 0usize);
         let mut ancient_land = 0usize;
+        // Oceanic crust without crust formed at a ridge (thinned continental crust turned dense
+        // by mafic additions): it has no sea-floor age.
+        let mut no_floor = 0usize;
         // Closed depressions below sea level are land, not sea (see `crate::sea`).
         let ocean = self.ocean_mask();
 
@@ -405,15 +414,22 @@ impl Simulation {
                 continental += 1;
                 continental_speed += speed;
             } else if crust.is_oceanic() {
-                let age = crust.age(self.time);
-                oceanic_age_sum += age;
-                oceanic_ages.push(age);
                 oceanic_speed += speed;
+                // The age of the sea floor (#248): of the oceanic crust, not of the lithosphere's
+                // thermal state.
+                if let Some(age) = crust.sea_floor_age(self.time) {
+                    oceanic_age_sum += age;
+                    oceanic_ages.push(age);
+                } else {
+                    no_floor += 1;
+                }
             }
             let elevation = self.surface_elevation(cell);
             let marine = ocean[cell as usize];
-            if crust.is_oceanic() {
-                let age = crust.age(self.time);
+            if let Some(age) = crust
+                .sea_floor_age(self.time)
+                .filter(|_| crust.is_oceanic())
+            {
                 if marine {
                     sea_floor.0 += 1;
                     sea_floor.1 += age;
@@ -551,7 +567,10 @@ impl Simulation {
             if !crust.is_oceanic() {
                 continue;
             }
+            // Subduction initiation follows the thermal state; the statistics of ancient sea
+            // floor follow the age of the oceanic crust (#248).
             let age = crust.age(self.time);
+            let floor_age = crust.sea_floor_age(self.time);
             let plate = self.owner(cell).plate;
             let mut same_plate_continent = false;
             let mut any_continent = false;
@@ -565,7 +584,7 @@ impl Simulation {
                 old_margin_length += margin_length / 1000.0;
                 initiation_rate += self.params.events.initiation_hazard(age) * margin_length;
             }
-            if age >= 200.0 {
+            if floor_age.is_some_and(|age| age >= 200.0) {
                 ancient += 1;
                 if any_continent {
                     ancient_at_continents += 1;
@@ -666,7 +685,8 @@ impl Simulation {
             deep_fraction: deep as f64 / cell_count as f64,
             old_ocean_fraction: oceanic_ages.iter().filter(|&&age| age > 150.0).count() as f64
                 / oceanic_ages.len().max(1) as f64,
-            mean_oceanic_speed: oceanic_speed / oceanic.max(1) as f64,
+            mean_oceanic_speed: oceanic_speed / (oceanic + no_floor).max(1) as f64,
+            oceanic_without_floor: no_floor as f64 / (oceanic + no_floor).max(1) as f64,
             mean_continental_speed: continental_speed / continental.max(1) as f64,
             max_speed,
             time: self.time,
@@ -687,6 +707,7 @@ impl Simulation {
             mean_speed: speed_sum / cell_count as f64,
             plate_areas,
             plumes: self.plumes().len(),
+            volcanism: self.volcanism().clone(),
             gaps: self.gap_statistics.clone(),
             events: self.event_counts.clone(),
             ledger: self.ledger.checked(total_mass),
@@ -769,6 +790,10 @@ impl Simulation {
                 t.stacked *= to_gt;
                 t.metasediment_accreted *= to_gt;
                 t.metasediment_subducted *= to_gt;
+                t.carbonate_subducted *= to_gt;
+                t.carbonate_accreted *= to_gt;
+                t.carbonate_stacked *= to_gt;
+                t.carbonate_decarbonated *= to_gt;
                 t
             },
             continental_thickness,

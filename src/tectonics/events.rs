@@ -1998,9 +1998,12 @@ mod tests {
             let x = simulation.mesh.vertex(local as u32).x;
             *crust = Some(if x > 0.3 {
                 Crust {
+                    carbon: CrustCarbon::NONE,
                     thickness: 35_000.0,
                     density: CONTINENTAL_DENSITY,
                     birth: -1000.0,
+                    floor_birth: NO_SEA_FLOOR,
+                    excess_melt: 0.0,
                     sediment: 0.0,
                     felsic: 1.0,
                     metasediment: 0.0,
@@ -2211,9 +2214,12 @@ mod tests {
             let r = simulation.mesh.vertex(local as u32);
             *crust = Some(if r.x > 0.75 || r.y > 0.75 {
                 Crust {
+                    carbon: CrustCarbon::NONE,
                     thickness: 35_000.0,
                     density: CONTINENTAL_DENSITY,
                     birth: -1000.0,
+                    floor_birth: NO_SEA_FLOOR,
+                    excess_melt: 0.0,
                     sediment: 0.0,
                     felsic: 1.0,
                     metasediment: 0.0,
@@ -2275,9 +2281,12 @@ mod tests {
                 new_oceanic_crust(-250.0)
             } else {
                 Crust {
+                    carbon: CrustCarbon::NONE,
                     thickness: 35_000.0,
                     density: CONTINENTAL_DENSITY,
                     birth: -1000.0,
+                    floor_birth: NO_SEA_FLOOR,
+                    excess_melt: 0.0,
                     sediment: 0.0,
                     felsic: 1.0,
                     metasediment: 0.0,
@@ -2479,9 +2488,12 @@ mod tests {
         params.events.terrane_max_area = terrane_max_area;
         let mut simulation = Simulation::new(SphereMesh::icosphere(5), 1, params, 4);
         let continental = Crust {
+            carbon: CrustCarbon::NONE,
             thickness: 35_000.0,
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -2620,9 +2632,12 @@ mod tests {
         for plate in &mut simulation.plates {
             for crust in plate.crust.iter_mut().flatten() {
                 *crust = Crust {
+                    carbon: CrustCarbon::NONE,
                     thickness: 35_000.0,
                     density: CONTINENTAL_DENSITY,
                     birth: -1000.0,
+                    floor_birth: NO_SEA_FLOOR,
+                    excess_melt: 0.0,
                     sediment: 0.0,
                     felsic: 1.0,
                     metasediment: 0.0,

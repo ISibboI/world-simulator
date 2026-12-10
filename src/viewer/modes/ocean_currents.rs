@@ -480,8 +480,8 @@ mod tests {
     fn a_planet_with_ocean_currents() {
         use super::super::super::plate_colors::PlateColors;
         use super::super::super::{Fields, arrows, cell_infos, surface_vertices};
-        use clap::Parser;
-        let cli = crate::Cli::parse_from(["world-simulator", "--subdivisions", "4"]);
+        // Land at t = 0: under the start's larger ocean the continents start flooded (#208).
+        let cli = crate::today_like_cli(&["--subdivisions", "4"]);
         let planet = crate::build_planet(&cli).unwrap();
         let cells = cell_infos(&planet);
         // The gyres reach the cells: currents in the ocean, none on land.

@@ -680,17 +680,18 @@ mod tests {
 
     #[test]
     fn a_small_planet_is_classified() {
-        use clap::Parser;
-        // Today's living Earth, the default before #190: the barren default at epoch 0 has no
-        // tropical climate on this coarse mesh at the start.
-        let cli = crate::Cli::parse_from([
-            "world-simulator",
+        // Land at t = 0 under today's Sun and atmosphere, with the land albedo of a vegetated
+        // planet (test-only overrides): the start's larger ocean floods the continents, and the
+        // barren planet has no tropical climate on this coarse mesh at t = 0.
+        let cli = crate::today_like_cli(&[
             "--subdivisions",
             "3",
-            "--biosphere",
-            "modern",
-            "--epoch",
-            "4",
+            "--set",
+            "temperature.solar_constant=1361",
+            "--set",
+            "temperature.greenhouse_forcing=0",
+            "--set",
+            "temperature.land_albedo=0.32",
         ]);
         let planet = crate::build_planet(&cli).unwrap();
         let classes = classes(&planet);

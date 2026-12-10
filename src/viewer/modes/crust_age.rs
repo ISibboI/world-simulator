@@ -1,7 +1,8 @@
 //! Crust age: the age of the ocean floor as colours with isochrons, the continents in grey
 //! (#98).
 //!
-//! The ocean floor is coloured by the age of its lithosphere (`CellInfo::age`) on Crameri's
+//! The ocean floor is coloured by the age of its oceanic crust (`CellInfo::sea_floor_age`, #248)
+//! on Crameri's
 //! *batlow* scale, reversed: young crust at the ridges light pink and orange, old crust dark
 //! blue. Sea-floor age maps traditionally use a rainbow from young = red to old = blue; batlow
 //! keeps that look but is perceptually uniform, its lightness rises monotonically (so it also
@@ -15,7 +16,8 @@
 //! more recent). The simulation does not keep a formation age of continental crust (its
 //! `birth` is a thermal age: nominally 1000 Myr before the start, reset where a rift thins it),
 //! so there is no option for that. Transitional crust (thick arcs, thinned continental margins)
-//! has a colour of its own. Everything comes from the cells every frame keeps (ages at 0.25
+//! has a colour of its own, and so has the rare oceanic crust without crust formed at a ridge
+//! (thinned continental crust made dense by mafic additions), which has no sea-floor age. Everything comes from the cells every frame keeps (ages at 0.25
 //! Myr, see `history::codec`), so past frames show alike.
 
 use super::super::overlay::{OverlayBuilder, isolines};
@@ -78,12 +80,6 @@ fn isochron_interval(options: &OptionValues) -> Option<f32> {
     }
 }
 
-/// Lithosphere at least this old (Myr) is older than the simulation: the model gives it a
-/// nominal birth 1000 Myr before the start (see `cell_info::OLD_LITHOSPHERE`), or sets it to
-/// 1000 Myr where it is fully cooled; a little below, so that rounding (f32, the 0.25 Myr of
-/// the frame history) does not matter.
-const BEFORE_START: f32 = 999.5;
-
 /// The oldest age on the scale (Myr); older ocean floor gets the colour of this age.
 const SCALE_MAX: f64 = 200.0;
 
@@ -102,11 +98,11 @@ const STOPS: [[u8; 3]; 11] = [
     [1, 25, 89],
 ];
 
-/// Oceanic crust with a nominal age (see [`BEFORE_START`]): a dark red, which the scale and
-/// the greys do not have.
-const OLD_OCEAN: [u8; 3] = [150, 40, 40];
+/// Oceanic crust without a sea-floor age (no crust formed at a ridge): a dark red, which the
+/// scale and the greys do not have.
+const NO_FLOOR: [u8; 3] = [150, 40, 40];
 
-/// Cells without a known age.
+/// Cells whose age is off the scale (not expected).
 const MISSING: [u8; 3] = [255, 0, 255];
 
 /// Continental crust in the "Grey" option.
@@ -176,12 +172,11 @@ fn scale() -> ColorScale {
     }
 }
 
-/// The sea-floor age of a cell: its age if its crust is oceanic and its age is not the nominal
-/// one (see [`BEFORE_START`]), else NaN. Ocean floor of the initial planet has real ages (up to
-/// a few hundred Myr) and counts.
+/// The sea-floor age of a cell: the age of its oceanic crust if its crust is oceanic and has
+/// some, else NaN. Ocean floor of the initial planet has real ages (up to 180 Myr) and counts.
 fn sea_floor_age(cell: &CellInfo) -> f32 {
-    if cell.is_oceanic() && cell.age < BEFORE_START {
-        cell.age
+    if cell.is_oceanic() {
+        cell.sea_floor_age
     } else {
         f32::NAN
     }
@@ -196,10 +191,12 @@ fn color(scale: &ColorScale, continents: Continents, cell: &CellInfo) -> [u8; 3]
         }
     } else if !cell.is_oceanic() {
         TRANSITIONAL
-    } else if cell.age >= BEFORE_START {
-        OLD_OCEAN
+    } else if cell.sea_floor_age.is_nan() {
+        NO_FLOOR
     } else {
-        scale.color(f64::from(cell.age)).unwrap_or(MISSING)
+        scale
+            .color(f64::from(cell.sea_floor_age))
+            .unwrap_or(MISSING)
     }
 }
 
@@ -326,15 +323,9 @@ impl RenderMode for CrustAge {
         }
         if cells
             .iter()
-            .any(|cell| cell.is_oceanic() && cell.age >= BEFORE_START)
+            .any(|cell| cell.is_oceanic() && cell.sea_floor_age.is_nan())
         {
-            swatches.push(Swatch::fill(OLD_OCEAN, "Oceanic, nominal age ≥ 1000 Myr"));
-        }
-        if cells
-            .iter()
-            .any(|cell| cell.is_oceanic() && cell.age.is_nan())
-        {
-            swatches.push(Swatch::fill(MISSING, "No data"));
+            swatches.push(Swatch::fill(NO_FLOOR, "Oceanic, no crust from a ridge"));
         }
         if options.is_on(COASTLINES) {
             swatches.push(Swatch::new(COAST_COLOR, SwatchShape::Line, "Coastline"));
@@ -432,6 +423,11 @@ mod tests {
                 Kind::Continental => CellInfo::CONTINENTAL,
             },
             drainage: CellInfo::NO_RECEIVER,
+            seismicity: 0.0,
+            magma_supply: 0.0,
+            eruptions: 0.0,
+            activity: 0,
+            sea_floor_age: age,
         }
     }
 
@@ -492,17 +488,21 @@ mod tests {
             assert!(pair[0].0 < pair[1].0);
             assert!(lightness(pair[0].1) > lightness(pair[1].1));
         }
-        // Oceanic crust older than the simulation (also just below 1000 Myr after rounding)
-        // has a colour of its own; a missing age shows as missing.
-        for age in [999.75, 1000.0, 1100.0] {
-            assert_eq!(
-                color(&scale, Continents::Grey, &cell(age, Kind::Oceanic, 0)),
-                OLD_OCEAN
-            );
-            assert!(sea_floor_age(&cell(age, Kind::Oceanic, 0)).is_nan());
+        // Oceanic crust without a sea-floor age has a colour of its own, whatever the age of
+        // its lithosphere.
+        for age in [80.0, 1000.0, 1100.0] {
+            let mut no_floor = cell(age, Kind::Oceanic, 0);
+            no_floor.sea_floor_age = f32::NAN;
+            assert_eq!(color(&scale, Continents::Grey, &no_floor), NO_FLOOR);
+            assert!(sea_floor_age(&no_floor).is_nan());
         }
-        let unknown = cell(f32::NAN, Kind::Oceanic, 0);
-        assert_eq!(color(&scale, Continents::Grey, &unknown), MISSING);
+        // The colour follows the sea-floor age, not the lithosphere's.
+        let mut hybrid = cell(1000.0, Kind::Oceanic, 0);
+        hybrid.sea_floor_age = 10.0;
+        assert_eq!(
+            color(&scale, Continents::Grey, &hybrid),
+            color(&scale, Continents::Grey, &cell(10.0, Kind::Oceanic, 0))
+        );
         assert!(sea_floor_age(&cell(80.0, Kind::Continental, 0)).is_nan());
         assert!(sea_floor_age(&cell(80.0, Kind::Transitional, 0)).is_nan());
         assert_eq!(sea_floor_age(&cell(80.0, Kind::Oceanic, 0)), 80.0);
@@ -518,7 +518,10 @@ mod tests {
             cell(150.0, Kind::Oceanic, 0),
             cell(20.0, Kind::Continental, 0),
             cell(20.0, Kind::Transitional, 0),
-            cell(1000.0, Kind::Oceanic, 0),
+            CellInfo {
+                sea_floor_age: f32::NAN,
+                ..cell(20.0, Kind::Oceanic, 0)
+            },
         ];
         let faces = [
             [0, 1, 2],
@@ -564,8 +567,8 @@ mod tests {
     fn a_planet_in_crust_age() {
         use super::super::super::plate_colors::PlateColors;
         use super::super::super::{Fields, arrows, cell_infos, surface_vertices};
-        use clap::Parser;
-        let cli = crate::Cli::parse_from(["world-simulator", "--subdivisions", "3"]);
+        // Land at t = 0: under the start's larger ocean the continents start flooded (#208).
+        let cli = crate::today_like_cli(&["--subdivisions", "3"]);
         let planet = crate::build_planet(&cli).unwrap();
         let cells = cell_infos(&planet);
         let mesh = planet.tectonics().mesh();
