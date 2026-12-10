@@ -132,3 +132,54 @@ with the per-seed spread; no conclusion from p > 0.05.
 
 An independent reviewer checks this plan against the code before the evaluation, and a second
 one the results write-up.
+
+## Revisions after the plan review ([review-plan.md](review-plan.md))
+
+1. **Per-surface conductance; the sea sets the band's air** (review 1). Open water also exchanges
+   latent heat with the air: `k_water = k_dry + ρ L C_E U · dq_s/dT(T_s) · (open share)`, with
+   `ρ L C_E U = 1.2 · 2.5e6 · 1.2e-3 · 5 = 18,000 W/m²` per unit of specific humidity and
+   Bolton's (1980) saturation curve: ~21 W/m²/K at 25 °C, ~30 at 32 °C, little under ice.
+   Land stays dry (13 W/m²/K): the model has no soil moisture, and a barren continent is bare
+   rock. The band's air is then the mean weighted by `share × conductance`, which still makes the
+   exchange exactly zero-sum, and it lies near the band's sea surface: the convecting ocean sets
+   the free troposphere, as in the #33 free-air rule. The latent part is computed from the
+   surface temperature every substep, not tuned.
+2. **What `k` couples** (review 2). The model's land temperature is that of the air column.
+   Two conductances act in series: the free troposphere is held at the band's temperature by the
+   WTG balance (gravity-wave adjustment within hours, effectively unlimited), and the surface
+   reaches it through its boundary layer, which limits the exchange. So `k` is the surface–air
+   conductance. Plausible range for dry land: longwave 4.7–5.8 W/m²/K (air emissivity 0.8–1),
+   sensible 3.6–36 (C_H 1–5e-3 for rough, unstable daytime desert, U 3–6 m/s; 1.2e-3 is the
+   neutral value and a lower bound over land), so 8–25 W/m²/K; 13 is at the low end. The
+   2026-11-27 probe's response is flat there (k = 10: −3.6 K, 20: −2.4 K barren), so the value
+   does not decide the result.
+3. **Acceptance criteria** stated before the runs (review 3):
+   - the gap: report per-seed range; resolved if the barren lowland gap is within ~±3 K
+     (inland included; the missing latent heat of wet land is a known remainder);
+   - tropical seasonal range (|Jul − Jan|, lowland 10–25°): should stay within Earth's 5–20 K
+     (rain forest to dry interiors); flag if it falls below 5 K;
+   - extratropical continental climates (non-inferiority): |Jul − Jan| of interior lowland at
+     |lat| 40–60° (not coast cells) changes by less than 1 K, and the Köppen C/D/BW shares by
+     less than their seed-to-seed spread.
+4. **Correction** (review 4): the coupling conserves the band's energy, not its area-mean
+   temperature at every moment (land warms ~20× more per joule than the mixed layer cools). In
+   the annual-mean equilibrium with a linear OLR the band-mean temperature is again fixed by the
+   band's energy balance, but the sea of the band gets cooler and the land warmer, which changes
+   the SST-driven terms (Ekman transport, sea ice, the carbon cycle via weathering) and the
+   seasonal cycle. These are the side effects the evaluation measures.
+5. **Model-level conservation test** (review 5): `the_tropical_coupling_keeps_the_heat_of_every_band`
+   turns off sunlight, OLR, all other transports and the snow and checks that the heat of land,
+   ocean and lake columns of every band stays constant (1e-9 relative) while a hot tropical
+   continent with a lake cools towards the sea: this exercises the booking in the land step and
+   the open-water steps. The ice branch books `forcing − damping·T` into the enthalpy in full
+   (checked by reading); it is not in the test, because with every other damping switched off
+   an explicit flux into a thick-ice surface is unstable (gain k / conductance > 1). In the model
+   the ice surface's damping includes the local diffusion (≥ 22 W/m²/K at default resolution),
+   which keeps it stable.
+6. Minor: the in-cell land–ocean exchange (10 W/m²/K) and this coupling overlap for coastal
+   cells, accepted (the in-cell term is the local sea breeze, the coupling the band's
+   circulation). The equal-area weighting of coarse cells (real areas differ by ~±10%) is the
+   model's convention; #265 must use the same. The ice-thickness cap remains an existing leak
+   for #265. Statistics: snapshots are averaged per seed first; then an exact paired sign-flip
+   test over the 8 seeds; side effects are reported as descriptive with Holm correction over the
+   ~10 metrics, the main gap with its per-seed range.
