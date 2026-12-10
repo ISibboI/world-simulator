@@ -63,7 +63,7 @@ pub const SUBDUCTION_RESISTANCE_BUOYANCY: f64 = 2000.0;
 /// Rudnick & Gao's (2003) bulk crust (60.6) is 63% felsic: an upper crust that is all felsic,
 /// a middle crust ~80% and a mafic granulite lower crust ~20% felsic. It is the composition of
 /// the start continents and what arc crust becomes once its cumulate root has foundered
-/// (Jagoutz & Schmidt 2013; see [`TectonicParams::arc_felsic`](super::TectonicParams::arc_felsic)).
+/// (Jagoutz & Schmidt 2013; see [`TectonicParams::oceanic_arc_felsic`](super::TectonicParams::oceanic_arc_felsic)).
 pub const CONTINENTAL_FELSIC: f64 = 0.63;
 
 /// Density (kg/m³) of the mafic end member of the composition: gabbro and mafic granulite of
