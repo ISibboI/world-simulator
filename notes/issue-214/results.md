@@ -119,3 +119,19 @@ mechanism rather than measuring an independent effect.
 - The lower plate's thrust belt (~100–150 km) is one ring of cells.
 - The initial belts follow the generator's craton term (seams, coasts, peninsulas); their width
   is set by the nucleus radii, not by tectonic history.
+
+## CI
+
+- `the_lake_ice_drawn_is_the_temperature_models` failed after main at 220da09 (with #255) was
+  merged into the branch. It passed on that main alone and on the branch alone. It still failed
+  after the merge of today's main (#257, #269). Merged, seed 1 after 30
+  steps has 11 lakes, all in cold places (annual -10 to -22 °C, July ≤ 0 °C), frozen in every
+  month, so the test's "some frozen, some open" check had nothing open. The ice values are
+  consistent with those temperatures. This is not a bug, just a seed-dependent test.
+- Fix: the test now thaws every second drawn lake in the model's fields (frozen Nov–Mar, open
+  otherwise) before building the cell infos. It still checks that the drawn ice is the
+  model's, live and replayed, in all three seasons, but no longer depends on where the seed's
+  lakes lie. Test-only accessors: `Planet::temperature_mut`, `TemperatureModel::fields_mut`.
+- Merge of main (#269) on 2026-12-10: only the cell CSV columns in `src/main.rs` conflicted
+  (kept `craton` and added `heat_flow` and `excess_melt`). The codec version went to 21, above
+  main's 20, because the branch reuses channel 7 for the continental strength term.

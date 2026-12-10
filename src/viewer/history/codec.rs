@@ -465,8 +465,9 @@ pub struct State {
     pub plates: Vec<PlateInfo>,
 }
 
-/// Version of the format, the first byte of every frame.
-const VERSION: u8 = 18;
+/// Version of the format, the first byte of every frame (21: channel 7 holds the continental
+/// strength term of #214 instead of the thinning term).
+const VERSION: u8 = 21;
 /// Bytes per plate: its rotation (angular velocity), id and orientation.
 pub const PLATE_BYTES: usize = 32;
 /// Bytes before the compressed part: version, kind, time, cells, plates and the global state

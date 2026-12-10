@@ -389,6 +389,7 @@ mod tests {
             density: crate::isostasy::OCEANIC_DENSITY,
             birth: -age,
             floor_birth: -age,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 0.0,
             metasediment: 0.0,

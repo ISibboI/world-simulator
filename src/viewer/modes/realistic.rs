@@ -1966,14 +1966,34 @@ mod tests {
     #[test]
     fn the_lake_ice_drawn_is_the_temperature_models() {
         use crate::viewer::history::codec::Planes;
-        // Seed 1: lakes on the model's lake ice after STEPS, frozen in January and open in July
-        // (seed 0 has no lakes yet with #213's start; the seed and STEPS change when the climate
-        // of the first steps does, e.g. with #207's snow or #232's active carbon cycle; today's
-        // continents, #208, for land enough to hold lakes).
+        // Seed 1: lakes on the model's lake ice after STEPS (seed 0 has no lakes yet with #213's
+        // start; today's continents, #208, for land enough to hold lakes).
         let cli = crate::today_like_cli(&["--subdivisions", "4", "--seed", "1"]);
         let mut planet = crate::build_planet(&cli).unwrap();
         for _ in 0..STEPS {
             planet.step(cli.dt);
+        }
+        // Whether the model's lakes freeze depends on where the lakes of this seed happen to
+        // lie: with #214 and #255 together all of them lie in cold places, frozen all year. So
+        // that the test sees both frozen and open lakes whatever the climate does, every second
+        // one of the model's lakes thaws in July: frozen through January, open through July,
+        // frozen 0.4 of the year. The other lakes keep the model's own ice.
+        let drawn_lakes: Vec<bool> = crate::viewer::cell_infos(&planet)
+            .iter()
+            .map(|cell| matches!(cell.water_body(), WaterBody::Lake(_)))
+            .collect();
+        let fields = planet.temperature_mut();
+        let thawing: Vec<usize> = (0..fields.monthly_lake_ice[0].len())
+            .filter(|&cell| drawn_lakes[cell] && fields.monthly_lake_ice[0][cell].is_finite())
+            .skip(1)
+            .step_by(2)
+            .collect();
+        for &cell in &thawing {
+            for (month, ice) in fields.monthly_lake_ice.iter_mut().enumerate() {
+                // Frozen from November to March.
+                ice[cell] = if month <= 2 || month >= 10 { 1.0 } else { 0.0 };
+            }
+            fields.ice[cell] = 0.4;
         }
         let live = crate::viewer::cell_infos(&planet);
         let replayed = Planes::new(&live).cell_infos();
@@ -2027,12 +2047,12 @@ mod tests {
              {open:?} (year, January, July)"
         );
         // Some lakes freeze in their winter month and are open in their summer month.
-        assert!(lakes > 0);
+        assert!(lakes > 0 && !thawing.is_empty());
         assert!(frozen[1] + frozen[2] > 0 && open[1] + open[2] > 0);
     }
 
     /// Steps of the planet in [`the_lake_ice_drawn_is_the_temperature_models`]: enough for lakes
-    /// to form with this seed, some of them frozen in January.
+    /// (at least two) to form with this seed.
     const STEPS: usize = 30;
 
     #[test]
