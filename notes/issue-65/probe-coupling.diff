@@ -1,8 +1,8 @@
 diff --git a/src/temperature.rs b/src/temperature.rs
-index 55754d8..55d78ad 100644
+index ec1a6f2..7035d84 100644
 --- a/src/temperature.rs
 +++ b/src/temperature.rs
-@@ -3118,6 +3118,156 @@ mod tests {
+@@ -3189,6 +3189,167 @@ mod tests {
  mod probe {
      use super::*;
  
@@ -29,6 +29,7 @@ index 55754d8..55d78ad 100644
 +            }
 +        }
 +        let [elevation, precipitation, lake, lat, coast, ocean, dumped] = v;
++        let dumped = &dumped[..];
 +        let (elevation, lake, lat, coast, ocean) = (&elevation, &lake, &lat, &coast, &ocean);
 +        let view: Vec<f64> = (0..elevation.len())
 +            .map(|i| {
@@ -66,19 +67,26 @@ index 55754d8..55d78ad 100644
 +            let n = view.len();
 +            let is_land =
 +                |i: usize| ocean[i] == 0.0 && lake[i] == 0.0 && elevation[i] >= 0.0;
-+            let mut sea = std::collections::BTreeMap::<i64, (f64, f64)>::new();
-+            for i in 0..n {
-+                if lat[i].abs() < 25.0 && ocean[i] == 1.0 {
-+                    let s = sea.entry((lat[i] / 5.0).floor() as i64).or_default();
-+                    s.0 += f.annual_mean[i];
-+                    s.1 += 1.0;
-+                }
-+            }
 +            let mean = |cells: &mut dyn Iterator<Item = f64>| {
 +                let (s, c) = cells.fold((0.0, 0.0), |(s, c), x| (s + x, c + 1.0));
 +                s / c
 +            };
-+            let gap = |want: &dyn Fn(usize) -> bool| {
++            // The #33 gap of the temperature field `t`, and the spread of its sea surface along
++            // the 5° bands.
++            let sea_of = |t: &[f64]| {
++                let mut sea = std::collections::BTreeMap::<i64, (f64, f64, f64)>::new();
++                for i in 0..n {
++                    if lat[i].abs() < 25.0 && ocean[i] == 1.0 {
++                        let s = sea.entry((lat[i] / 5.0).floor() as i64).or_default();
++                        s.0 += t[i];
++                        s.1 += 1.0;
++                        s.2 += t[i] * t[i];
++                    }
++                }
++                sea
++            };
++            let gap_of = |t: &[f64], want: &dyn Fn(usize) -> bool| {
++                let sea = sea_of(t);
 +                mean(&mut (0..n).filter_map(|i| {
 +                    let s = sea.get(&((lat[i] / 5.0).floor() as i64))?;
 +                    (lat[i].abs() < 25.0
@@ -86,9 +94,19 @@ index 55754d8..55d78ad 100644
 +                        && elevation[i] < 300.0
 +                        && s.1 > 5.0
 +                        && want(i))
-+                    .then(|| f.annual_mean[i] - s.0 / s.1)
++                    .then(|| t[i] - s.0 / s.1)
 +                }))
 +            };
++            let spread_of = |t: &[f64]| {
++                let (mut sum, mut count) = (0.0, 0.0);
++                for s in sea_of(t).values().filter(|s| s.1 > 5.0) {
++                    let m = s.0 / s.1;
++                    sum += s.1 * (s.2 / s.1 - m * m).max(0.0).sqrt();
++                    count += s.1;
++                }
++                sum / count
++            };
++            let gap = |want: &dyn Fn(usize) -> bool| gap_of(&f.annual_mean, want);
 +            let range = |i: usize| f.seasonal_range(i);
 +            let coldest = |i: usize| f.monthly.iter().map(|m| m[i]).fold(f64::INFINITY, f64::min);
 +            let warmest =
@@ -111,33 +129,25 @@ index 55754d8..55d78ad 100644
 +                mean(&mut (0..n).filter(|&i| lat[i].abs() < 25.0 && want(i)).map(|i| dumped[i] - f.annual_mean[i]))
 +            };
 +            eprintln!(
-+                "PROBE dumped-model: tropical sea {:.2}, tropical lowland {:.2}, mid land {:.2}",
++                "PROBE dumped-model: tropical sea {:.2}, tropical lowland {:.2}, mid land {:.2} | \
++                 sea spread along 5° bands: dumped {:.2}, model {:.2} | |Jul-Jan| lowland \
++                 10-25° < 300 m {:.2}",
 +                diff(&|i| ocean[i] == 1.0),
 +                diff(&|i| is_land(i) && elevation[i] < 300.0),
 +                mean(&mut mid.iter().map(|&i| dumped[i] - f.annual_mean[i])),
++                spread_of(dumped),
++                spread_of(&f.annual_mean),
++                mean(&mut (0..n)
++                    .filter(|&i| is_land(i)
++                        && elevation[i] < 300.0
++                        && (10.0..25.0).contains(&lat[i].abs()))
++                    .map(|i| (f.monthly[6][i] - f.monthly[0][i]).abs())),
 +            );
 +            eprintln!(
 +                "PROBE k={coupling} dumped gap {:.2} | gap {:.2} coast {:.2} inland {:.2} | range trop {:.2} sub {:.2} \
 +                 mid {:.2} | annual sub {:.2} mid {:.2} | land coldest>=18 {:.3} coldest<-3 {:.3} \
 +                 warmest<10 {:.3} | global {:.2} | into land {:.3} residual {:.1e}",
-+                {
-+                    let model = gap(&|_| true);
-+                    let mut sum = 0.0;
-+                    let mut count = 0.0;
-+                    for i in 0..n {
-+                        let s = sea.get(&((lat[i] / 5.0).floor() as i64));
-+                        if let Some(s) = s
-+                            && lat[i].abs() < 25.0
-+                            && is_land(i)
-+                            && elevation[i] < 300.0
-+                            && s.1 > 5.0
-+                        {
-+                            sum += dumped[i] - f.annual_mean[i];
-+                            count += 1.0;
-+                        }
-+                    }
-+                    model + sum / count
-+                },
++                gap_of(dumped, &|_| true),
 +                gap(&|_| true),
 +                gap(&|i| coast[i] != 0.0),
 +                gap(&|i| coast[i] == 0.0),
@@ -155,6 +165,7 @@ index 55754d8..55d78ad 100644
 +            );
 +        }
 +    }
++
 +
      /// Solar-constant sweep on planet snapshots: `SWEEP_CELLS=a.csv,b.csv cargo test --release
      /// solar_sweep -- --ignored --nocapture`.

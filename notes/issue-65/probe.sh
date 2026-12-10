@@ -10,5 +10,5 @@ for s in 0 1 2 3 4 5 6 7; do
   v=$(echo "$a" | grep -o "volcanic [0-9.]*" | awk '{print $2}'); d=$(echo "$a" | grep -o "dust [0-9.]*" | awk '{print $2}')
   F=$(python3 -c "print($c+$g)")
   echo "seed $s forcing $F volcanic $v dust $d"
-  PROBE_VOLCANIC=$v PROBE_DUST=$d PROBE_CELLS=$1/seed-$s/cells_$2.csv PROBE_FORCING=$F PROBE_TIME=$T agent-scratch/probe-bin coupling_probe --ignored --nocapture 2>&1 | grep "PROBE k"
+  PROBE_VOLCANIC=$v PROBE_DUST=$d PROBE_CELLS=$1/seed-$s/cells_$2.csv PROBE_FORCING=$F PROBE_TIME=$T agent-scratch/probe-bin coupling_probe --ignored --nocapture 2>&1 | grep PROBE
 done

@@ -1,6 +1,6 @@
 """#65 evaluation: per-seed metrics over snapshots 500..1000 Myr, main vs branch.
 
-usage: python3 eval65.py BASE_DIR NEW_DIR [first_seed..] -- each DIR holds seed-S/ with
+usage: python3 eval65.py BASE_DIR[:A-B] NEW_DIR[:A-B] [BASE2 NEW2 ...] -- each DIR holds seed-S/ with
 cells_*.csv and log.txt (runs with --cell-dump --snapshot-interval 100).
 Paired exact sign-flip permutation test over the seeds (per-seed means first), Holm-corrected
 over the side-effect metrics.
@@ -64,8 +64,8 @@ def log_metrics(path):
         m = re.search(r'climate: mean (-?[\d.]+) °C, permanent ice ([\d.]+)%', line)
         if m and t is not None and 500 <= t <= 1000:
             climate.append((float(m.group(1)), float(m.group(2))))
-        m = re.search(r'carbon: pCO₂ ([\d.]+) bar.*sinks [\d.]+ \(land ([\d.]+), seafloor ([\d.]+)\).*'
-                      r'weathering intensity ([\d.]+)', line)
+        m = re.search(r'carbon: pCO₂ ([\d.]+) bar.*sources ([\d.]+) Tmol/yr.*sinks [\d.]+ \(land ([\d.]+), '
+                      r'seafloor ([\d.]+)\).*weathering intensity ([\d.]+)', line)
         if m and t is not None and 500 <= t <= 1000:
             carbon.append(tuple(float(x) for x in m.groups()))
         in_window = snapshot_time is not None and 500 <= snapshot_time <= 1000
@@ -82,9 +82,10 @@ def log_metrics(path):
         'mean_T': col(climate, 0),
         'perm_ice': col(climate, 1),
         'pCO2': col(carbon, 0),
-        'land_sink': col(carbon, 1),
-        'seafloor_sink': col(carbon, 2),
-        'weathering_int': col(carbon, 3),
+        'degassing': col(carbon, 1),
+        'land_sink': col(carbon, 2),
+        'seafloor_sink': col(carbon, 3),
+        'weathering_int': col(carbon, 4),
         **{f'koppen_{g}': col(koppen, i) for i, g in enumerate('ABCDE')},
         'snow_N_jan': col(snow, 0),
         'perennial_snow': col(snow, 1),
@@ -109,14 +110,21 @@ def sign_flip(diffs):
     for signs in itertools.product((1, -1), repeat=len(diffs)):
         total += 1
         count += abs(sum(s * d for s, d in zip(signs, diffs))) >= observed - 1e-12
-    return count / total
+    return count / total  # exact: 2^n patterns (65536 for 16 seeds)
 
 
 def main():
-    base, new = sys.argv[1], sys.argv[2]
-    seeds = range(8)
-    a = [seed_metrics(base, s) for s in seeds]
-    b = [seed_metrics(new, s) for s in seeds]
+    # Pairs of directories (main, branch), each with its own seeds: DIR or DIR:FIRST-LAST.
+    def dirs(arg):
+        d, _, r = arg.partition(':')
+        lo, hi = map(int, (r or '0-7').split('-'))
+        return [(d, s) for s in range(lo, hi + 1)]
+    pairs = [(dirs(sys.argv[i]), dirs(sys.argv[i + 1])) for i in range(1, len(sys.argv) - 1, 2)]
+    left = [x for p in pairs for x in p[0]]
+    right = [x for p in pairs for x in p[1]]
+    a = [seed_metrics(d, s) for d, s in left]
+    b = [seed_metrics(d, s) for d, s in right]
+    seeds = range(len(a))
     keys = list(a[0])
     print(f'{"metric":18} {"main":>9} {"branch":>9} {"diff":>8} {"diff range":>17} {"p":>6} {"Holm":>6}')
     results = []
