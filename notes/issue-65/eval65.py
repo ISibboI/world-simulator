@@ -36,7 +36,12 @@ def cells_metrics(path):
     means = {b: st.mean(v) for b, v in sea.items() if len(v) > 5}
     gap = [(t - means[b], c) for b, t, c in land if b in means]
     m = lambda v: st.mean(v) if v else float('nan')
+    # Spread of the sea surface along each 5° band (cell-weighted mean of the band std).
+    spread = [(len(v), st.pstdev(v)) for v in sea.values() if len(v) > 5]
     return {
+        'trop_sea': m([t for v in sea.values() for t in v]),
+        'trop_lowland': m([t for _, t, _ in land]),
+        'sst_band_std': sum(n * s for n, s in spread) / sum(n for n, _ in spread),
         'gap': m([g for g, _ in gap]),
         'gap_coast': m([g for g, c in gap if c]),
         'gap_inland': m([g for g, c in gap if not c]),

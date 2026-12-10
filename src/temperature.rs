@@ -1045,7 +1045,13 @@ impl TemperatureModel {
         let tropical: Vec<f64> = self
             .coarse_latitude
             .iter()
-            .map(|latitude| tropical_coupling_weight(latitude.to_degrees(), &rotation))
+            .map(|latitude| {
+                if params.tropical_coupling > 0.0 {
+                    tropical_coupling_weight(latitude.to_degrees(), &rotation)
+                } else {
+                    0.0
+                }
+            })
             .collect();
         let mut coupled = vec![[TropicalSurface::default(); 3]; coarse_count];
         let mut coupled_flux = vec![[0.0; 3]; coarse_count];
@@ -3099,7 +3105,9 @@ mod tests {
             tropical_coupling: coupling,
             ..TemperatureParams::default()
         };
-        let (alone, alone_range, _) = tropical_continent(bright(0.0));
+        let (alone, alone_range, off) = tropical_continent(bright(0.0));
+        // Zero turns the coupling off, lakes included.
+        assert_eq!(off.tropical_land_heating, 0.0);
         let (coupled, coupled_range, fields) = tropical_continent(bright(13.0));
         // Alone, the bright land balances its sunlight with its own radiation and stays far
         // colder than the sea; the air of the band brings it close.
