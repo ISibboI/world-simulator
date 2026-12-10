@@ -183,3 +183,12 @@ one the results write-up.
    for #265. Statistics: snapshots are averaged per seed first; then an exact paired sign-flip
    test over the 8 seeds; side effects are reported as descriptive with Holm correction over the
    ~10 metrics, the main gap with its per-seed range.
+
+## Revision after the results review ([review-results.md](review-results.md))
+
+Revision 1 (coupling the sea with a latent conductance) flattened the sea surface along every
+band (within-band std 2.1 → 0.44 K). The implemented design therefore takes the band's air
+from its sea surface (as the #33 free air), relaxes only land and lakes to it, and takes the
+heat they gain evenly from all surfaces of the band's coupled cells. It is still exactly
+zero-sum, and the sea keeps its own pattern along the band. See [results.md](results.md),
+section 1.
