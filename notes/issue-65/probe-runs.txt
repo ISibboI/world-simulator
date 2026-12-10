@@ -1,0 +1,48 @@
+seed 0 forcing 67.19 volcanic 1.30 dust 1.34
+PROBE k=0 dumped gap -10.36 | gap -7.93 coast -4.22 inland -8.87 | range trop 13.06 sub 20.35 mid 28.25 | annual sub 21.92 mid 13.85 | land coldest>=18 0.349 coldest<-3 0.036 warmest<10 0.000 | global 24.20 | into land 0.000 residual 7.6e-15
+PROBE k=13 dumped gap -8.76 | gap -2.60 coast -1.76 inland -2.81 | range trop 6.81 sub 17.61 mid 27.58 | annual sub 23.62 mid 14.30 | land coldest>=18 0.569 coldest<-3 0.028 warmest<10 0.001 | global 24.14 | into land 2.687 residual -1.5e-14
+seed 1 forcing 68.8 volcanic 1.40 dust 0.75
+PROBE k=0 dumped gap -10.68 | gap -8.90 coast -3.88 inland -9.94 | range trop 14.91 sub 31.87 mid 40.70 | annual sub 19.92 mid 9.37 | land coldest>=18 0.227 coldest<-3 0.507 warmest<10 0.000 | global 25.22 | into land 0.000 residual 9.9e-15
+PROBE k=13 dumped gap -9.38 | gap -2.33 coast -1.49 inland -2.50 | range trop 7.29 sub 28.21 mid 40.50 | annual sub 22.78 mid 10.12 | land coldest>=18 0.311 coldest<-3 0.481 warmest<10 0.000 | global 25.27 | into land 1.794 residual -1.3e-14
+seed 2 forcing 66.85 volcanic 1.33 dust 0.53
+PROBE k=0 dumped gap -11.02 | gap -8.32 coast -4.00 inland -9.70 | range trop 8.70 sub 18.42 mid 31.78 | annual sub 24.12 mid 12.86 | land coldest>=18 0.267 coldest<-3 0.369 warmest<10 0.010 | global 25.68 | into land 0.000 residual -7.1e-15
+PROBE k=13 dumped gap -10.32 | gap -2.56 coast -1.90 inland -2.77 | range trop 4.57 sub 17.51 mid 31.65 | annual sub 24.67 mid 12.92 | land coldest>=18 0.363 coldest<-3 0.368 warmest<10 0.010 | global 25.68 | into land 1.152 residual -1.5e-14
+seed 3 forcing 68.72 volcanic 1.63 dust 1.31
+PROBE k=0 dumped gap -9.71 | gap -7.16 coast -5.08 inland -8.22 | range trop 11.82 sub 22.78 mid 36.17 | annual sub 22.60 mid 9.81 | land coldest>=18 0.173 coldest<-3 0.403 warmest<10 0.096 | global 22.90 | into land 0.000 residual -3.1e-15
+PROBE k=13 dumped gap -7.89 | gap -2.99 coast -2.14 inland -3.43 | range trop 7.47 sub 20.05 mid 35.39 | annual sub 23.57 mid 10.38 | land coldest>=18 0.299 coldest<-3 0.372 warmest<10 0.081 | global 22.69 | into land 2.580 residual 2.9e-15
+seed 4 forcing 69.38000000000001 volcanic 1.39 dust 1.39
+PROBE k=0 dumped gap -13.26 | gap -11.09 coast -5.76 inland -12.03 | range trop 11.92 sub 15.88 mid 23.31 | annual sub 23.15 mid 10.79 | land coldest>=18 0.181 coldest<-3 0.374 warmest<10 0.192 | global 22.42 | into land 0.000 residual -5.4e-15
+PROBE k=13 dumped gap -10.36 | gap -2.85 coast -1.73 inland -3.05 | range trop 5.85 sub 13.11 mid 23.16 | annual sub 24.95 mid 11.16 | land coldest>=18 0.369 coldest<-3 0.358 warmest<10 0.182 | global 21.86 | into land 3.284 residual 8.4e-15
+seed 5 forcing 66.97 volcanic 1.63 dust 0.82
+PROBE k=0 dumped gap -10.66 | gap -7.47 coast -4.34 inland -8.44 | range trop 11.15 sub 23.72 mid 29.98 | annual sub 18.52 mid 9.92 | land coldest>=18 0.240 coldest<-3 0.518 warmest<10 0.299 | global 21.94 | into land 0.000 residual -9.8e-15
+PROBE k=13 dumped gap -9.27 | gap -2.32 coast -1.68 inland -2.51 | range trop 5.60 sub 20.76 mid 29.51 | annual sub 20.86 mid 10.49 | land coldest>=18 0.339 coldest<-3 0.485 warmest<10 0.283 | global 21.88 | into land 2.292 residual -5.0e-14
+seed 6 forcing 68.33 volcanic 1.18 dust 2.02
+PROBE k=0 dumped gap -12.95 | gap -10.84 coast -5.91 inland -11.59 | range trop 12.10 sub 24.20 mid 32.99 | annual sub 19.17 mid 11.62 | land coldest>=18 0.270 coldest<-3 0.132 warmest<10 0.018 | global 23.30 | into land 0.000 residual -2.0e-15
+PROBE k=13 dumped gap -9.51 | gap -2.82 coast -1.90 inland -2.96 | range trop 6.26 sub 20.87 mid 32.21 | annual sub 22.06 mid 12.40 | land coldest>=18 0.589 coldest<-3 0.101 warmest<10 0.018 | global 23.05 | into land 3.517 residual -1.0e-14
+seed 7 forcing 70.83 volcanic 1.20 dust 2.13
+PROBE k=0 dumped gap -14.13 | gap -13.06 coast -4.16 inland -14.06 | range trop 15.18 sub 27.26 mid 38.37 | annual sub 20.30 mid 10.84 | land coldest>=18 0.239 coldest<-3 0.317 warmest<10 0.002 | global 24.09 | into land 0.000 residual -2.9e-15
+PROBE k=13 dumped gap -10.30 | gap -2.45 coast -1.33 inland -2.58 | range trop 7.17 sub 22.77 mid 37.62 | annual sub 23.74 mid 12.16 | land coldest>=18 0.505 coldest<-3 0.241 warmest<10 0.002 | global 24.23 | into land 3.721 residual 2.5e-14
+seed 0 forcing 74.50999999999999 volcanic 1.62 dust 1.97
+PROBE k=0 dumped gap -14.33 | gap -11.48 coast -5.47 inland -11.95 | range trop 13.20 sub 17.80 mid 29.73 | annual sub 20.30 mid 10.67 | land coldest>=18 0.288 coldest<-3 0.179 warmest<10 0.022 | global 23.00 | into land 0.000 residual -6.8e-15
+PROBE k=13 dumped gap -11.61 | gap -3.08 coast -1.77 inland -3.18 | range trop 6.48 sub 15.21 mid 29.26 | annual sub 22.62 mid 11.35 | land coldest>=18 0.585 coldest<-3 0.136 warmest<10 0.012 | global 23.08 | into land 3.329 residual 3.4e-14
+seed 1 forcing 71.96 volcanic 1.45 dust 1.72
+PROBE k=0 dumped gap -11.49 | gap -9.61 coast -4.76 inland -10.57 | range trop 11.72 sub 22.06 mid 33.18 | annual sub 18.68 mid 9.64 | land coldest>=18 0.374 coldest<-3 0.229 warmest<10 0.074 | global 21.75 | into land 0.000 residual -5.5e-16
+PROBE k=13 dumped gap -8.95 | gap -2.66 coast -1.64 inland -2.86 | range trop 6.05 sub 19.46 mid 32.65 | annual sub 20.72 mid 10.20 | land coldest>=18 0.608 coldest<-3 0.213 warmest<10 0.073 | global 21.76 | into land 2.993 residual 1.5e-14
+seed 2 forcing 74.0 volcanic 1.57 dust 1.96
+PROBE k=0 dumped gap -12.90 | gap -11.93 coast -4.92 inland -12.54 | range trop 13.31 sub 23.32 mid 32.97 | annual sub 18.74 mid 11.28 | land coldest>=18 0.384 coldest<-3 0.082 warmest<10 0.004 | global 22.94 | into land 0.000 residual -1.9e-15
+PROBE k=13 dumped gap -9.31 | gap -2.43 coast -1.62 inland -2.50 | range trop 6.59 sub 19.46 mid 32.30 | annual sub 21.97 mid 11.94 | land coldest>=18 0.685 coldest<-3 0.070 warmest<10 0.004 | global 22.84 | into land 3.417 residual -1.9e-14
+seed 3 forcing 71.10000000000001 volcanic 1.62 dust 0.21
+PROBE k=0 dumped gap -6.43 | gap -4.94 coast -3.34 inland -6.23 | range trop 9.22 sub 16.53 mid 27.93 | annual sub 24.11 mid 11.78 | land coldest>=18 0.184 coldest<-3 0.562 warmest<10 0.179 | global 25.04 | into land 0.000 residual 8.9e-15
+PROBE k=13 dumped gap -6.30 | gap -2.60 coast -1.99 inland -3.09 | range trop 5.45 sub 15.43 mid 27.90 | annual sub 24.88 mid 11.84 | land coldest>=18 0.211 coldest<-3 0.561 warmest<10 0.179 | global 25.05 | into land 0.400 residual -1.0e-14
+seed 4 forcing 72.64 volcanic 1.83 dust 0.76
+PROBE k=0 dumped gap -9.24 | gap -6.69 coast -3.92 inland -8.12 | range trop 13.10 sub 25.03 mid 31.42 | annual sub 20.77 mid 11.28 | land coldest>=18 0.329 coldest<-3 0.225 warmest<10 0.040 | global 24.30 | into land 0.000 residual -1.4e-14
+PROBE k=13 dumped gap -8.22 | gap -2.60 coast -1.69 inland -3.06 | range trop 6.94 sub 21.94 mid 30.98 | annual sub 22.56 mid 11.79 | land coldest>=18 0.474 coldest<-3 0.206 warmest<10 0.040 | global 24.32 | into land 1.701 residual 6.2e-15
+seed 5 forcing 72.02 volcanic 1.53 dust 0.71
+PROBE k=0 dumped gap -9.41 | gap -7.26 coast -4.32 inland -8.20 | range trop 9.77 sub 13.08 mid 19.87 | annual sub 23.68 mid 14.99 | land coldest>=18 0.451 coldest<-3 0.059 warmest<10 0.035 | global 24.31 | into land 0.000 residual 3.3e-15
+PROBE k=13 dumped gap -8.45 | gap -2.38 coast -1.85 inland -2.55 | range trop 5.45 sub 11.68 mid 19.66 | annual sub 24.49 mid 15.15 | land coldest>=18 0.627 coldest<-3 0.055 warmest<10 0.034 | global 24.28 | into land 1.777 residual 7.9e-15
+seed 6 forcing 71.8 volcanic 1.78 dust 1.02
+PROBE k=0 dumped gap -10.45 | gap -7.52 coast -4.53 inland -8.44 | range trop 10.08 sub 16.83 mid 27.97 | annual sub 21.95 mid 12.25 | land coldest>=18 0.431 coldest<-3 0.104 warmest<10 0.002 | global 23.75 | into land 0.000 residual 6.1e-15
+PROBE k=13 dumped gap -9.25 | gap -2.40 coast -1.82 inland -2.57 | range trop 5.22 sub 14.98 mid 27.82 | annual sub 23.38 mid 12.37 | land coldest>=18 0.611 coldest<-3 0.103 warmest<10 0.002 | global 23.70 | into land 1.916 residual -1.4e-14
+seed 7 forcing 72.24 volcanic 1.09 dust 1.49
+PROBE k=0 dumped gap -12.05 | gap -10.23 coast -3.91 inland -11.58 | range trop 11.66 sub 15.28 mid 29.49 | annual sub 22.05 mid 7.56 | land coldest>=18 0.183 coldest<-3 0.245 warmest<10 0.055 | global 22.48 | into land 0.000 residual 3.8e-15
+PROBE k=13 dumped gap -9.27 | gap -2.42 coast -1.31 inland -2.66 | range trop 5.99 sub 12.99 mid 29.27 | annual sub 24.00 mid 8.29 | land coldest>=18 0.334 coldest<-3 0.212 warmest<10 0.034 | global 21.92 | into land 3.097 residual -4.4e-14
