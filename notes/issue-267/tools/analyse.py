@@ -37,6 +37,8 @@ LOG = {
     "top layer felsic (cont.)": r"layers: continental top layer felsic ([\d.]+)",
     "top layer share (cont.)": r"layers: continental top layer felsic [\d.]+ \(([\d.]+) of the mass",
     "bottom layer felsic (cont.)": r"bottom layer felsic\s+([\d.]+)",
+    "bottom layer depletion (cont.)": r"bottom layer felsic\s+[\d.]+, depletion ([\d.]+)",
+    "felsic melt from fully mobile layers Gt/yr": r"felsic melt up [\d.]+ Gt/yr \(([\d.]+) fully mobile\)",
     "Moho °C (cont.)": r"\| Moho ([\d.]+) °C",
     "Moho °C (> 50 km)": r"> 50 km ([\d.]+) °C \|",
     "felsic melt up Gt/yr": r"felsic melt up ([\d.]+) Gt/yr",
@@ -119,6 +121,12 @@ def analyse_dump(path, run_is_main):
         cm2 = sum(mass(x) * float(x["upper_share"]) for x in cont)
         r["top layer felsic (cont., dumps)"] = sum(mass(x) * float(x["upper_share"]) * float(x["top_felsic"]) for x in cont) / cm2 if cm2 else float("nan")
         r["bottom layer felsic (cont., dumps)"] = sum(mass(x) * float(x["bottom_felsic"]) for x in cont if x["layers"] != "1") / max(1e-9, sum(mass(x) for x in cont if x["layers"] != "1"))
+        if "bottom_share" in rows[0]:
+            bm = lambda x: mass(x) * float(x["bottom_share"])
+            multi = [x for x in cont if x["layers"] != "1"]
+            r["bottom layer felsic, by its mass (cont., dumps)"] = sum(bm(x) * float(x["bottom_felsic"]) for x in multi) / max(1e-9, sum(bm(x) for x in multi))
+            r["bottom layer share (cont., dumps)"] = sum(bm(x) for x in multi) / max(1e-9, sum(mass(x) for x in multi))
+            r["bottom layer depletion (cont., dumps)"] = sum(bm(x) * float(x["bottom_depl"]) for x in multi) / max(1e-9, sum(bm(x) for x in multi))
         mt = [float(x["moho_t"]) for x in cont if x["moho_t"] not in ("NaN", "nan") and float(x["thick"]) > 50e3]
         r["Moho °C of continental > 50 km (dumps)"] = st.mean(mt) if mt else float("nan")
     # Felsic distribution of transitional (cls 1) crust thicker than 15 km (arcs).
@@ -172,67 +180,72 @@ def cell(v):
     return f"{st.mean(v):.4g} [{min(v):.3g}..{max(v):.3g}]" if v else "–"
 
 
-runs = [(Path(r).name, run_summary(r)) for r in sys.argv[1:]]
-names = [n for n, _ in runs]
-print("| metric | " + " | ".join(names) + " |")
-print("|---" * (len(names) + 1) + "|")
-for k in LOG:
-    if all(not s["log"].get(k) for _, s in runs):
-        continue
-    print(f"| {k} | " + " | ".join(cell(s['log'].get(k)) for _, s in runs) + " |")
-print("| foundered by column thickness <40/40-45/45-50/50-55/55-65/>65 km Gt/yr | " + " | ".join("/".join(f"{st.mean(b[i] for b in s['log']['_bins']):.2f}" for i in range(6)) if s['log'].get('_bins') else "–" for _, s in runs) + " |")
-print("| runtime s | " + " | ".join(cell(s["secs"]) for _, s in runs) + " |")
-print("| cap: additions over the cap per run (sum over seeds) | " + " | ".join(f"{sum(c[1] for c in s['caps'])} ({cell([c[1] for c in s['caps']])})" for _, s in runs) + " |")
-print("| additions without receiving crust per run (sum) | " + " | ".join(str(sum(c[3] for c in s["caps"])) for _, s in runs) + " |")
-print("| snapshots with a ledger residual ≥ 0.005 Gt/yr | " + " | ".join(str(s["residual_lines"]) for _, s in runs) + " |")
-for k in runs[0][1]["dump"]:
-    print(f"| {k} (dumps 500–1000) | " + " | ".join(cell(s['dump'].get(k)) for _, s in runs) + " |")
-for p in (0.5, 0.9, 0.99):
-    print(f"| land p{int(p*100)} m (pooled 500–1000) | " + " | ".join(f"{q(s['land'], p):.0f}" for _, s in runs) + " |")
-print()
-for k in ("felsic of continental (true units)", "continental volume (km·cells)", "continental > 50 km %", "> 75 km %", "thickest km", "top layer felsic (cont., dumps)", "bottom layer felsic (cont., dumps)"):
-    print(f"\n{k} by time (mean over seeds)")
-    print("| t | " + " | ".join(names) + " |")
+def main():
+    runs = [(Path(r).name, run_summary(r)) for r in sys.argv[1:]]
+    names = [n for n, _ in runs]
+    print("| metric | " + " | ".join(names) + " |")
     print("|---" * (len(names) + 1) + "|")
-    ts = sorted(runs[0][1]["series"].get(k, {}))
-    for t in ts:
-        print(f"| {t:.0f} | " + " | ".join(f"{st.mean(s['series'][k][t]):.4g}" if t in s['series'].get(k, {}) else "–" for _, s in runs) + " |")
+    for k in LOG:
+        if all(not s["log"].get(k) for _, s in runs):
+            continue
+        print(f"| {k} | " + " | ".join(cell(s['log'].get(k)) for _, s in runs) + " |")
+    print("| foundered by column thickness <40/40-45/45-50/50-55/55-65/>65 km Gt/yr | " + " | ".join("/".join(f"{st.mean(b[i] for b in s['log']['_bins']):.2f}" for i in range(6)) if s['log'].get('_bins') else "–" for _, s in runs) + " |")
+    print("| runtime s | " + " | ".join(cell(s["secs"]) for _, s in runs) + " |")
+    print("| cap: additions over the cap per run (sum over seeds) | " + " | ".join(f"{sum(c[1] for c in s['caps'])} ({cell([c[1] for c in s['caps']])})" for _, s in runs) + " |")
+    print("| additions without receiving crust per run (sum) | " + " | ".join(str(sum(c[3] for c in s["caps"])) for _, s in runs) + " |")
+    print("| snapshots with a ledger residual ≥ 0.005 Gt/yr | " + " | ".join(str(s["residual_lines"]) for _, s in runs) + " |")
+    for k in runs[0][1]["dump"]:
+        print(f"| {k} (dumps 500–1000) | " + " | ".join(cell(s['dump'].get(k)) for _, s in runs) + " |")
+    for p in (0.5, 0.9, 0.99):
+        print(f"| land p{int(p*100)} m (pooled 500–1000) | " + " | ".join(f"{q(s['land'], p):.0f}" for _, s in runs) + " |")
+    print()
+    for k in ("felsic of continental (true units)", "continental volume (km·cells)", "continental > 50 km %", "> 75 km %", "thickest km", "top layer felsic (cont., dumps)", "bottom layer felsic (cont., dumps)"):
+        print(f"\n{k} by time (mean over seeds)")
+        print("| t | " + " | ".join(names) + " |")
+        print("|---" * (len(names) + 1) + "|")
+        ts = sorted(runs[0][1]["series"].get(k, {}))
+        for t in ts:
+            print(f"| {t:.0f} | " + " | ".join(f"{st.mean(s['series'][k][t]):.4g}" if t in s['series'].get(k, {}) else "–" for _, s in runs) + " |")
 
 
-def mann_whitney(a, b):
-    """Two-sided Mann-Whitney U p-value (normal approximation with tie correction; exact
-    enough for 8 vs 8 to say p < 0.01 / 0.05)."""
-    xs = sorted([(v, 0) for v in a] + [(v, 1) for v in b])
-    ranks = [0.0] * len(xs)
-    i = 0
-    while i < len(xs):
-        j = i
-        while j + 1 < len(xs) and xs[j + 1][0] == xs[i][0]:
-            j += 1
-        for k in range(i, j + 1):
-            ranks[k] = (i + j) / 2 + 1
-        i = j + 1
-    r1 = sum(r for r, (_, g) in zip(ranks, xs) if g == 0)
-    n1, n2 = len(a), len(b)
-    u = r1 - n1 * (n1 + 1) / 2
-    mu = n1 * n2 / 2
-    sd = math.sqrt(n1 * n2 * (n1 + n2 + 1) / 12)
-    z = (u - mu) / sd if sd else 0.0
-    return u, math.erfc(abs(z) / math.sqrt(2))
+    def mann_whitney(a, b):
+        """Two-sided Mann-Whitney U p-value (normal approximation with tie correction; exact
+        enough for 8 vs 8 to say p < 0.01 / 0.05)."""
+        xs = sorted([(v, 0) for v in a] + [(v, 1) for v in b])
+        ranks = [0.0] * len(xs)
+        i = 0
+        while i < len(xs):
+            j = i
+            while j + 1 < len(xs) and xs[j + 1][0] == xs[i][0]:
+                j += 1
+            for k in range(i, j + 1):
+                ranks[k] = (i + j) / 2 + 1
+            i = j + 1
+        r1 = sum(r for r, (_, g) in zip(ranks, xs) if g == 0)
+        n1, n2 = len(a), len(b)
+        u = r1 - n1 * (n1 + 1) / 2
+        mu = n1 * n2 / 2
+        sd = math.sqrt(n1 * n2 * (n1 + n2 + 1) / 12)
+        z = (u - mu) / sd if sd else 0.0
+        return u, math.erfc(abs(z) / math.sqrt(2))
 
 
-print("\nMann-Whitney U (two-sided) on per-seed means, first run vs each other run")
-ref_name, ref = runs[0]
-for key in ("continental volume (km·cells)", "felsic of continental (true units)", "continental > 50 km %", "thickest km"):
-    for name, s in runs[1:]:
-        a = [st.mean(v) for v in [ref["seedvals"].get(key, {}).get(sd, []) for sd in sorted(ref["seedvals"].get(key, {}))] if v]
-        b = [st.mean(v) for v in [s["seedvals"].get(key, {}).get(sd, []) for sd in sorted(s["seedvals"].get(key, {}))] if v]
-        if a and b:
-            u, p = mann_whitney(a, b)
-            print(f"- {key}: {ref_name} {st.mean(a):.4g} vs {name} {st.mean(b):.4g}: U = {u:.0f}, p = {p:.4f}")
-for key in ("eclogite foundering Gt/yr", "sea level m", "land %", "highest land m"):
-    for name, s in runs[1:]:
-        a, b = ref["log"].get(key), s["log"].get(key)
-        if a and b:
-            u, p = mann_whitney(a, b)
-            print(f"- {key}: {ref_name} {st.mean(a):.4g} vs {name} {st.mean(b):.4g}: U = {u:.0f}, p = {p:.4f}")
+    print("\nMann-Whitney U (two-sided) on per-seed means, first run vs each other run")
+    ref_name, ref = runs[0]
+    for key in ("continental volume (km·cells)", "felsic of continental (true units)", "continental > 50 km %", "thickest km"):
+        for name, s in runs[1:]:
+            a = [st.mean(v) for v in [ref["seedvals"].get(key, {}).get(sd, []) for sd in sorted(ref["seedvals"].get(key, {}))] if v]
+            b = [st.mean(v) for v in [s["seedvals"].get(key, {}).get(sd, []) for sd in sorted(s["seedvals"].get(key, {}))] if v]
+            if a and b:
+                u, p = mann_whitney(a, b)
+                print(f"- {key}: {ref_name} {st.mean(a):.4g} vs {name} {st.mean(b):.4g}: U = {u:.0f}, p = {p:.4f}")
+    for key in ("eclogite foundering Gt/yr", "sea level m", "land %", "highest land m"):
+        for name, s in runs[1:]:
+            a, b = ref["log"].get(key), s["log"].get(key)
+            if a and b:
+                u, p = mann_whitney(a, b)
+                print(f"- {key}: {ref_name} {st.mean(a):.4g} vs {name} {st.mean(b):.4g}: U = {u:.0f}, p = {p:.4f}")
+
+
+if __name__ == "__main__":
+    main()
