@@ -124,6 +124,13 @@ land 23.5 / 0 / 0 / 0% and freeboard −193 / −873 / −1527 / −2181 m (main
 
 ## The chosen start ocean: 1.25× (v3)
 
+> **Since v3 (Sebastian on #269, 2026-12-10):** the start carbon is recomputed for the 1.25×
+> ocean, so that it is again exactly 10 bar of CO₂ by the real laws: `START_CARBON` = 1.884 ×
+> 10²¹ mol (was 2.02 × 10²¹, derived for 1.5×; the model reads it as 7.20 bar instead of 7.74).
+> Not rerun: the runs below start with 2.02 × 10²¹ mol (7 % more carbon; the CO₂ is set by the
+> sinks within ~100 Myr). The mantle's early cooling (1550 → 1522 °C instead of warming, because
+> the model's sea floor loses 20–30% more heat than Earth's) is recorded in #272.
+
 The volume evidence alone (Pope et al. 2012: ≤ 1.26×; Dong et al. 2021 at the model's 1550 °C:
 ~1.0–1.3×; Chotalia et al.: < 1.5× even with today's basins) clusters at 1.0–1.3×; 1.5× and above
 rest on freeboard inferences with another basin model (Korenaga et al. 2017). Details and the

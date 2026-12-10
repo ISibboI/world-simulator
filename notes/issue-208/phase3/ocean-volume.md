@@ -70,8 +70,9 @@ reasons in the literature: a hotter mantle stores less water, and hydrogen escap
 
 - `presets::EARLY_OCEAN_FACTOR` = 1.25 (was 1.5). At t = 0 (seed 0): freeboard −1527 m,
   land 0%. With 1.0×: −873 m; with 1.5×: −2181 m.
-- The start carbon (2.02 × 10²¹ mol, Sebastian's explicit number on #250) stays. With less
-  ocean it reads as 7.74 bar in the model (7.26 in 1.5×), ~10.7 bar by the real laws.
+- The start carbon is recomputed (Sebastian on #269, 2026-12-10) so that it is again exactly
+  10 bar of CO₂ by the real laws with the 1.25× ocean: 1.884 × 10²¹ mol (was 2.02 × 10²¹ for
+  1.5×; `notes/issue-245/start_carbon.py`); the model reads it as 7.20 bar.
 - Results of the 8-seed rerun at 1.25×: [results.md](results.md), § "The chosen start ocean".
 
 ## Sources
