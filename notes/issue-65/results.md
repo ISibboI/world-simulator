@@ -15,7 +15,8 @@ design, so the coupling was changed (section 1) and everything below is from the
   - Tropical land seasons shrink from a 12.2 to a 7.0 K January–July range. That is below the
     10–20 K of Earth's dry interiors, which is what barren land is.
   - The subtropics (25–40°) get ~2 K milder.
-  - The sea-surface spread along a band halves. Most of that spread was cold sea next to cold land.
+  - The sea-surface spread along a band halves. Near land, that spread was mostly cold sea next
+    to cold land; far from land it also drops by about a third, for a reason not isolated.
 - **Side effects:**
   - More Köppen A climates (+5.7 points) and fewer D.
   - Higher weathering intensity (+27%).
@@ -81,17 +82,26 @@ Myr. Script: [eval65.py](eval65.py); output: [eval-runs-16.txt](eval-runs-16.txt
   carbon cycle's state, not part of this issue.
 - **Where the −3.4 K remainder comes from:** the dry exchange of 13 W/m²/K leaves 2–4 K of the
   albedo deficit. Bright land (0.37) absorbs ~50–60 W/m² less than the tropical sea (0.22), and
-  `B + k + local diffusion` turns that into a few K. The 2026-11-27 sensitivity (k = 10: −3.6 K,
-  k = 20: −2.4 K) shows the same flat dependence on k.
-- **Land evaporation would not close the gap.** Real wet land would also exchange latent heat
-  and sit closer to the sea. Real deserts are warmer than the sea because they do not evaporate.
-  The model has no surface latent heat on land, so it cannot show that.
+  `B + k + local diffusion` turns that into a few K. The fixed-geography probe of the current
+  design (section 4, 1000 Myr, 8 seeds) shows the flat dependence on k:
+
+  | k (W/m²/K) | 0 | 8 | 13 | 20 |
+  |---|---|---|---|---|
+  | gap | −12.5 K | −4.4 K | −3.3 K | −2.5 K |
+  | tropical seasonal range (warmest − coldest month) | 12.3 K | 8.3 K | 7.0 K | 5.9 K |
+
+  ([probe-runs-k8-k20.txt](probe-runs-k8-k20.txt)). A stronger coupling closes more of the gap
+  and costs more of the seasons.
+- **What the model cannot show:** real deserts are warmer than the sea of their latitude because
+  they do not evaporate while the sea does. The model has no surface latent heat at all (neither
+  on land nor as a sea-surface flux), so a dry surface has no advantage over a wet one.
 - **Coast cells lie closer to the sea than inland cells** (−2.4 against −3.6 K): their coarse
   cell also exchanges heat with its own ocean.
 - **Acceptance criterion** (plan, revision 3: within ~±3 K, inland included): **just missed.**
   The overall gap is −3.4 K, inland −3.6 K, and no seed is inside −3.0 K (the closest is
-  −3.06 K). A larger k would reach it (the 2026-11-27 trial gave −2.4 K at k = 20 W/m²/K, inside
-  the plausible range of 8–25), but I did not tune k (decision for Sebastian).
+  −3.06 K). k = 20 W/m²/K, inside the plausible range of 8–25, would reach it (probe: −2.5 K)
+  at the cost of an even smaller tropical seasonal cycle (5.9 K). I did not tune k (decision for
+  Sebastian).
 
 ## 3. Side effects (16 seeds, main against branch)
 
@@ -105,7 +115,7 @@ Myr. Script: [eval65.py](eval65.py); output: [eval-runs-16.txt](eval-runs-16.txt
   out "significant". That is why the batch was extended to 16 seeds.
 - **The 16 seeds were needed.** In seeds 0–7 the degassing (−2.3 Tmol/yr), the land sink (−0.7)
   and the global mean (+0.8 K) all looked different. Seeds 8–15 do not repeat any of that
-  (+0.3, +0.15, −0.3). Those first-batch differences were tectonic chance.
+  (+0.3, +0.15, −0.3). Those first-batch differences were most likely tectonic chance.
 
 | metric (500–1000 Myr) | main | branch | diff | per-seed range | p | Holm |
 |---|---|---|---|---|---|---|
@@ -174,9 +184,9 @@ zero from ~29–30°. (At today's 24 h day the band runs from 25° to 35°.)
 
 - The interior lowland at 40–60° changes its seasonal range by −0.3 to −0.4 K (under 1 K), and
   the cold-winter (D/E) land share by −0.01 to −0.03. **Met.**
-- These latitudes are outside the coupling. The +0.5–0.6 K annual warming there is indirect:
-  warmer subtropical land raises the band means, so the meridional transport carries more heat
-  poleward.
+- These latitudes are outside the coupling. The +0.5–0.6 K annual warming there is indirect,
+  likely because warmer subtropical land raises the band means and the meridional transport
+  carries more heat poleward (not isolated).
 
 **The subtropics (25–40°):**
 
@@ -199,9 +209,12 @@ zero from ~29–30°. (At today's 24 h day the band runs from 25° to 35°.)
 cold sea beside bright, cold land: coarse cells that are mostly land carry an ocean column that
 the in-cell exchange and the local diffusion tie to their land. This is a grid effect of the
 440 km temperature cells (#64). The spread is 2.1 K overall but only 1.1 K more than 1000 km from
-land. With warmer land, that coastal chill disappears. Far from land the spread still drops a
-little (1.06 → 0.73 K), through the local diffusion and the currents. The model has no upwelling
-cold tongues to begin with.
+land. With warmer land, that coastal chill disappears. Far from land the spread still drops by
+about a third (1.06 → 0.73 K in the runs; the reviewer found 0.71 → 0.40 K at |lat| < 15° in 1°
+bins, seeds 0–3). The coupling itself shifts the open sea only uniformly along a band, and the
+runs diverge geographically, so the cause is not isolated (candidates: the local diffusion, the
+gyres' response to the changed band temperatures). The model has no upwelling cold tongues to
+begin with.
 
 ## 5. Conservation and code
 
@@ -228,8 +241,9 @@ cold tongues to begin with.
   other damping terms the explicit flux into thick ice would oscillate.
 - `tropical_coupling_follows_the_hadley_cell`: the weight is ½ exactly at `30° (Ω/Ω₀)^(−1/2)` for
   days of 8–40 h. At 13.2 h it is full to 18.5° and zero from 27.9°.
-- `tropical_land_is_about_as_warm_as_the_sea_of_its_latitude`: a bright test continent warms from
-  below −8 K to above −7 K, by more than 4 K. It keeps a seasonal cycle, and k = 0 moves no heat.
+- `tropical_land_warms_towards_the_sea_of_its_latitude`: on a test planet with a continent
+  from 20°S to 20°N over a third of the longitudes, the bright land goes from below −8 K to above
+  −7 K, by more than 4 K. It keeps a seasonal cycle, and k = 0 moves no heat.
 - `tropical_coupling_leaves_continental_climates_alone`: a 40–70° continent's interior changes
   by < 1 K in range and annual mean.
 
@@ -250,7 +264,8 @@ The model-level test above checks the booking into the surfaces.
 - **No modern-biosphere regression check:** the modern preset was removed in #245.
 - **The gap misses the ±3 K criterion by ~0.4 K:** −3.4 K overall, −3.6 K inland.
 - **Tropical seasons are too small for a dry planet.** Smaller tropical seasons come with any
-  coupling that has no seasonal air of its own; a smaller k would ease it, but widen the gap.
+  coupling that has no seasonal air of its own; a smaller k would ease it, but widen the gap
+  (k = 8: 8.3 K range, −4.4 K gap).
 - **Earth's 1-bar values:** air density, c_p and the bulk coefficients are Earth's, as are A, B
   and the land heat capacity. The barren planet's dense CO₂ atmosphere would couple more
   strongly.

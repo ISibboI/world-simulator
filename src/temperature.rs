@@ -3098,7 +3098,7 @@ mod tests {
     }
 
     #[test]
-    fn tropical_land_is_about_as_warm_as_the_sea_of_its_latitude() {
+    fn tropical_land_warms_towards_the_sea_of_its_latitude() {
         let bright = |coupling: f64| TemperatureParams {
             // A barren continent (#65: the albedo of bare land).
             land_albedo: 0.37,

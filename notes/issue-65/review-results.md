@@ -166,3 +166,86 @@ see the SST flattening and the borderline inland numbers before merging.
   are booked into land (explicit part of the implicit step), ocean and lake forcing. A
   lakes-off run has lake_fraction = 0, so there is no leak. k = 0 is bit-identical apart from
   the logging.
+
+## Re-check of the revised write-up (5d0dccd; code c2ffbc6 + 1c88f64)
+
+**Verdict:** the revised write-up is sound and much more honest than the first one. Sections 2–4
+reproduce. The "Part of #65" verdict fits the data: the criterion is missed, no seed is inside
+−3.0 K, and the closest is −3.06 K. Earlier findings 2–8 and 9–12 are addressed. One claim
+about the SST spread is not shown, and one k-sensitivity figure comes from an older design.
+
+**Code.** `tropical_exchange` is exactly zero-sum per band:
+- the land and lake gain is Σ share·k·(air − T);
+- each coupled cell gives −w·gain/Σw on all of its surfaces, and the shares sum to 1;
+- the sea's conductance is 0, so its pattern changes only by the uniform, weight-scaled offset;
+- k = 0 now zeroes the weights, lakes included.
+
+That also explains the old probe offset: the first design's latent coupling of sea and lakes
+stayed on at k = 0. The new probe baseline reproduces the dumps to 0.0–0.4 K.
+
+**Recomputed and correct:**
+- eval-runs-16.txt against the tables in §2 and §3:
+  - gap −12.42 → −3.40, per seed −3.06 … −3.87, change +6.8 … +12.1, 73%;
+  - sea −2.1, lowland +6.6;
+  - SST std 2.15 → 0.99;
+  - tropical seasonal range −5.2 in 16/16 seeds;
+  - weathering intensity +27% (Holm 0.023), Köppen A +5.7 (Holm 0.032);
+  - Holm over 21 metrics.
+- Global-mean split by seed batch: seeds 0–7 +0.80 K, seeds 8–15 −0.31 K.
+- Section 1 table against sst-spread.txt.
+- Every row of the §4 probe table, split by time from probe-runs.txt:
+  - gap −12.5 → −3.3 and −11.5 → −3.2;
+  - |Jul−Jan| 11.0 → 6.5 (lowest 4.42) and 11.0 → 6.3 (lowest 5.32);
+  - interior 40–60° −0.37 (−0.07 … −0.64);
+  - 25–40° annual +2.3 / +2.2;
+  - A share 0.21 → 0.41 and 0.29 → 0.51;
+  - SST spread 2.19 → 0.96 and 2.26 → 0.99;
+  - global −0.17 / −0.09;
+  - into land 2.6 / 2.4 W/m²;
+  - dumped-model offsets: sea +0.03, lowland +0.11 (1000 Myr).
+
+**Should fix**
+
+R1. **"Far from land the spread still drops a little (1.06 → 0.73 K), through the local
+diffusion and the currents" is understated, and its cause is not shown.** That is −31%. I
+recomputed seeds 0–3 at 600 and 1000 Myr, sea more than 1000 km from land, with 1° bins
+(so latitude changes within a bin don't count) and only |lat| < 15°, where w = 1 and the
+design gives the sea only a uniform offset. Main 0.71 K, branch 0.40 K (−44%). At 15–25°:
+1.06 → 0.76.
+- So the far-field pattern does change by about a third to a half, and the design does not
+  cause that directly.
+- Possible causes: currents carrying the warmer coastal water, or different geography, since the
+  runs diverge.
+- To settle it, add the far-from-land spread to the fixed-geography probe. Otherwise say
+  "drops by a third; cause not isolated (runs diverge geographically)" and drop the mechanism.
+- The same goes for "Most of that spread was cold sea next to cold land" in the short answer.
+  That is right for the near-land part (excess over far-field 1.05 → 0.26 K), but not for all of
+  the halving.
+
+R2. **The k-sensitivity figures come from an older design.** "k = 10: −3.6 K, k = 20: −2.4 K"
+are from the 2026-11-27 probe. §2 and §6 use them for "a larger k would reach it". The current
+design gives −3.4 K at k = 13, already worse than the old −3.6 K at k = 10. So the old curve does
+not transfer, and "k = 20 → −2.4 K, inside ±3 K" is not shown for this design. Either label it as
+the old design and unverified, or run the probe once at k = 20. That is cheap: the fixed-geography
+probe on 8 seeds. Sebastian's decision about k depends on this number.
+
+**Minor**
+
+R3. The "land evaporation would not close the gap" paragraph is muddled. It says wet land would
+sit closer to the sea, then that the model cannot show deserts being warmer. Suggested wording:
+"Without land evaporation, the model cannot make dry land warmer than the sea, as real deserts
+are. Adding soil moisture (#132) would mostly affect wet land."
+
+R4. "Those first-batch differences were tectonic chance" should read "most likely tectonic
+chance". Batch 2 not repeating batch 1 is consistent with noise but does not prove it.
+
+R5. The test `tropical_land_is_about_as_warm_as_the_sea_of_its_latitude` now accepts −7 K (it
+was −5 K before) plus a ≥ 4 K warming. The write-up states this honestly. Rename the test or
+adjust its doc comment so the name does not overclaim.
+
+R6. The mechanism given for the +0.5–0.6 K at 40–60° ("band means raise the meridional
+transport") is plausible but asserted. Write "likely".
+
+The probe also shows the coupled tropical sea at fixed geography 2.4–2.7 K colder than the
+dumps (dumped − model +2.66 / +2.35 K at k = 13). That matches the runs' −2.1 K and the 2.5 W/m²
+moved into land. The write-up reports the runs' figure, which is enough.

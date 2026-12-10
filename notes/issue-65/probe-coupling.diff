@@ -1,8 +1,8 @@
 diff --git a/src/temperature.rs b/src/temperature.rs
-index ec1a6f2..7035d84 100644
+index ec1a6f2..3ac0dca 100644
 --- a/src/temperature.rs
 +++ b/src/temperature.rs
-@@ -3189,6 +3189,167 @@ mod tests {
+@@ -3189,6 +3189,168 @@ mod tests {
  mod probe {
      use super::*;
  
@@ -45,7 +45,8 @@ index ec1a6f2..7035d84 100644
 +            .collect();
 +        let time: f64 = env("PROBE_TIME").parse().unwrap();
 +        let mesh = SphereMesh::icosphere(6);
-+        for coupling in [0.0, 13.0] {
++        let k: f64 = std::env::var("PROBE_K").map_or(13.0, |v| v.parse().unwrap());
++        for coupling in [0.0, k] {
 +            let mut params = crate::presets::Parameters::new(
 +                6.371e6,
 +                crate::presets::Start::new(None).unwrap(),
