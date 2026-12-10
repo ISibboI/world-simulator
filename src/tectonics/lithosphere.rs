@@ -70,12 +70,6 @@ const LID_ISOTHERM: f64 = 1200.0;
 /// `weak_zones::FULL_STRENGTH_AGE`.
 const FULL_THICKNESS_AGE: f64 = 100.0;
 
-/// Share of the slab resistance at the reference that is the bending of the plate into the
-/// trench, the rest being the mantle's viscous resistance to the sinking slab: bending can
-/// dissipate a large part of a slab's energy, ~40% in Conrad & Hager (1999)'s preferred
-/// models (*mem.*; less in Buffett 2006, more in Korenaga 2003's parameterisation).
-const BENDING_SHARE: f64 = 0.4;
-
 /// Depletion buoyancy of melting residue: `Δρ/ρ ≈ β F` for a melt fraction `F`; at F = 0.2
 /// the residue is 0.4–1.1% lighter (Schutt & Lesher 2006), β = 0.02–0.06; 0.04 in the middle
 /// (Jordan 1979; Oxburgh & Parmentier 1977). Integrated over the residue column it is `β`
@@ -120,6 +114,12 @@ pub struct LithosphereParams {
     /// (Conrad & Hager 1999; Korenaga 2003); 1 if the radius scales with the thickness
     /// (Buffett 2006; Ribe 2010). A sensitivity parameter, not a calibration.
     pub bending_exponent: f64,
+    /// Share of the slab resistance at the reference that is the bending of the plate into the
+    /// trench, the rest being the mantle's viscous resistance to the sinking slab: bending can
+    /// dissipate a large part of a slab's energy, ~40% in Conrad & Hager (1999)'s preferred
+    /// models (*mem.*; less in Buffett 2006, more in Korenaga 2003's parameterisation, where
+    /// the plates' speed is set by bending). A sensitivity parameter, not a calibration.
+    pub bending_share: f64,
 }
 
 impl Default for LithosphereParams {
@@ -130,6 +130,7 @@ impl Default for LithosphereParams {
             lid: true,
             arc_melt: true,
             bending_exponent: 3.0,
+            bending_share: 0.4,
         }
     }
 }
@@ -144,6 +145,7 @@ impl LithosphereParams {
             "lid" => self.lid = on,
             "arc_melt" => self.arc_melt = on,
             "bending_exponent" => self.bending_exponent = value,
+            "bending_share" => self.bending_share = value.clamp(0.0, 1.0),
             _ => anyhow::bail!("unknown lithosphere parameter {name}"),
         }
         Ok(())
@@ -357,6 +359,8 @@ pub struct Coupling {
     pub lid: Lid,
     /// Exponent of the lid's thickness in the bending resistance.
     pub bending_exponent: f64,
+    /// Share of the slab resistance that is bending (see [`LithosphereParams::bending_share`]).
+    pub bending_share: f64,
     /// Arc crust per subducted sample relative to the reference.
     pub arc_melt: f64,
     /// The subduct-or-resist decision.
@@ -402,6 +406,7 @@ impl Coupling {
             unreacted_length: 1.0,
             lid: Lid::new(mantle_temperature, params.lid),
             bending_exponent: params.bending_exponent,
+            bending_share: params.bending_share,
             arc_melt,
             criterion: SubductionCriterion::REFERENCE,
             absolute_threshold: SUBDUCTION_RESISTANCE_BUOYANCY,
@@ -447,15 +452,16 @@ impl Coupling {
     }
 
     /// Slab resistance relative to the reference for a slab of age `slab_age` (Myr): the
-    /// mantle's share (`1 −` [`BENDING_SHARE`]) × the viscosity, the bending × the stiff lid's
+    /// mantle's share (`1 −` [`Coupling::bending_share`]) × the viscosity, the bending × the stiff lid's
     /// thickness to the [`Coupling::bending_exponent`] (3: bending ∝ η h³ at a fixed bending
     /// radius, Conrad & Hager 1999; 1 if the radius scales with the thickness, Buffett 2006).
     pub fn slab_resistance(&self, slab_age: f64) -> f64 {
         if self.viscosity == 1.0 && !self.lid.enabled {
             return 1.0;
         }
-        (1.0 - BENDING_SHARE) * self.viscosity
-            + BENDING_SHARE * math::powf(self.lid.bending_factor(slab_age), self.bending_exponent)
+        (1.0 - self.bending_share) * self.viscosity
+            + self.bending_share
+                * math::powf(self.lid.bending_factor(slab_age), self.bending_exponent)
     }
 
     /// The slab terms of a trench whose arriving crust sample is `crust`, in units of the
