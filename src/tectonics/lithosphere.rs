@@ -478,7 +478,7 @@ impl Coupling {
     }
 
     /// The slab terms of a trench whose arriving crust sample is `crust`, in units of the
-    /// thermal pull per area of a slab of the reference age ([`Coupling::unit`]):
+    /// thermal pull per area of a slab of the reference age ([`unit()`]):
     ///
     /// - shallow, from the arriving sample: its unreacted crust's deficit against the mantle,
     ///   `h (ρ₀ − ρ_c)` (compositional, at a common temperature: the thermal contraction is

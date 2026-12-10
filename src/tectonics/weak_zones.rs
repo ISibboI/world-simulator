@@ -154,7 +154,7 @@ pub fn thermal_strength(age: f64) -> f64 {
 }
 
 /// [`thermal_strength`] over a mantle whose lithosphere is `lid` times as thick as over
-/// today's (see [`Lid::factor`]), at most 1.
+/// today's (see [`Lid::strength_factor`]), at most 1.
 pub(super) fn lid_strength(age: f64, lid: Lid) -> f64 {
     let strength = thermal_strength(age);
     if lid == Lid::REFERENCE {
