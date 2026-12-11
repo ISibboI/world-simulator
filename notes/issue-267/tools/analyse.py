@@ -38,7 +38,7 @@ LOG = {
     "top layer share (cont.)": r"layers: continental top layer felsic [\d.]+ \(([\d.]+) of the mass",
     "bottom layer felsic (cont.)": r"bottom layer felsic\s+([\d.]+)",
     "bottom layer depletion (cont.)": r"bottom layer felsic\s+[\d.]+, depletion ([\d.]+)",
-    "felsic melt from fully mobile layers Gt/yr": r"felsic melt up [\d.]+ Gt/yr \(([\d.]+) (?:fully mobile|at the largest melt fraction)\)",
+    "felsic melt, hottest part (k4d: all-at-once ≥ 800 °C; pm: ≥ 950 °C) Gt/yr": r"felsic melt up [\d.]+ Gt/yr \(([\d.]+) (?:fully mobile|at the largest melt fraction)\)",
     "Moho °C (cont.)": r"\| Moho ([\d.]+) °C",
     "Moho °C (> 50 km)": r"> 50 km ([\d.]+) °C[^|]*\|",
     "felsic melt up Gt/yr": r"felsic melt up ([\d.]+) Gt/yr",
@@ -112,6 +112,9 @@ def analyse_dump(path, run_is_main):
     r["> 40 km mafic %"] = 100 * sum(1 for x in rows if tm(x) > 40e3) / n
     r["continental > 50 km %"] = 100 * sum(1 for x in cont if float(x["thick"]) > 50e3) / n
     r["continental > 60 km %"] = 100 * sum(1 for x in cont if float(x["thick"]) > 60e3) / n
+    r["> 70 km %"] = 100 * sum(1 for x in rows if float(x["thick"]) > 70e3) / n
+    # 75 km is the thickness cap (max_crust_thickness): > 74 km counts columns at the cap.
+    r["> 74 km (at the cap) %"] = 100 * sum(1 for x in rows if float(x["thick"]) > 74e3) / n
     r["> 75 km %"] = 100 * sum(1 for x in rows if float(x["thick"]) > 75e3) / n
     r["> 80 km %"] = 100 * sum(1 for x in rows if float(x["thick"]) > 80e3) / n
     r["thickest km"] = max(float(x["thick"]) for x in rows) / 1e3

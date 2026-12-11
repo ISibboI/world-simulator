@@ -300,3 +300,115 @@ first run, −10% with it. **No runtime cost of K = 4 detected** (resolution ~10
 **Caveats.** The runs differ from k2b in two ways at once (latent heat and depletion); k2d
 separates K but not those two. The depletion's bottom-layer effect is significant, its flux and
 foundering effects are not. Columns are ~110 km cell means.
+
+## 10. Partial melting of felsic crust (Sebastian 2026-12-11, option a)
+
+§9 found that 90% of k4d's 12.7 Gt/yr felsic melt came from the rule that a layer whose middle is
+above 800 °C gives up all its fertile felsic material at once; mixing brought fertile material
+back into hot layers and the same material cycled again and again. Sebastian chose to replace it
+with a temperature-dependent melt fraction. Plan: `plan-partial-melt.md`; evaluation:
+`evaluation-pm.md`; tables: `table-pm.md`.
+
+**What changed** (351b524, 6e14d71)
+- **Melt fraction of fertile felsic crust** `F(T)`: 0 at or below 800 °C, 20% just above,
+  linear to 50% at 950 °C, constant above (`eclogite.felsic_solidus` 800, `felsic_melting_range`
+  150, new `felsic_melt_onset` 0.2 and `felsic_melt_fraction` 0.5). Fluid-absent (dehydration)
+  melting: muscovite breakdown near 800 °C gives little melt, biotite breakdown the bulk, at
+  ~850–875 °C in pelites (Vielzeuf & Holloway 1988, ~40% within 25 K at 1 GPa), ~950 °C in
+  metagreywackes (Vielzeuf & Montel 1994), progressively to 975 °C in a plagioclase-poor pelite
+  (Patiño Douce & Johnston 1991), ~20% at 825–900 and ~35% by 1000 °C in tonalite (Rutter &
+  Wyllie 1988); synthesis Clemens & Vielzeuf 1987. **Linear, not stepped:** each rock melts in
+  steps, but the steps lie at different temperatures for different rocks and pressures, and a
+  layer is the mean of a ~110 km cell and kilometres of mixed rock, so their sum is a ramp.
+- **What F is a fraction of:** a layer of felsic fraction `f` is read as fertile source rock (the
+  felsic end member) mixed with refractory granulite at the floor `f_res` = 0.2, so its fertile
+  source is `P = (f − f_res)/(1 − f_res)`. Moving melt up lowers `P` by exactly the mass moved, so
+  `S = P + e` (e: melt already given up) is the source before melting. The layer gives up
+  `max(0, F(T)·S − e)`, with the 1 Myr segregation time. At constant T it gives up `F·S` once and
+  then nothing; it melts again only when hotter or when fertile material is mixed in. The
+  depletion is now `D = e/(e + P)`, on the scale of F (k4d's `e/(e + φ)` read higher: its 0.30 is
+  ~0.25 on the new scale). `eclogite.depletion=0` still drains every step.
+- **Foundering does not refertilise** (evaluation finding, 6e14d71): removing mafic mass raised
+  `P` on the composition scale; that rise is now recorded as extracted (refractory). Basalt mixed
+  in lowers `P` (clamped at 0), which only suppresses melting.
+- Log: the "> 50 km" Moho prints `none` when there is no such crust (it printed 0 °C, which
+  `analyse.py` skipped but `metric_tests.py` averaged in — six such snapshots in k4d seeds 2, 4
+  and 7; §9's 824 °C is the dump value and was not affected; both scripts now skip them); the
+  cell count is shown. The second melt figure is now the melt from layers at the
+  largest melt fraction (≥ 950 °C).
+
+**Runs:** 8 seeds × 1000 Myr, `--duration 1000 --snapshot-interval 100 --cell-dump` (as k4d),
+GitHub runners: `pm` (351b524), **`pm2` (6e14d71, the PR's code)**. Per-seed means over
+500–1000 Myr; exact two-sided Mann–Whitney U and Wilcoxon signed-rank paired by seed, and Holm's
+correction over the ~25 metrics of a comparison (with 8 seeds the smallest paired p is 0.0078,
+i.e. all seeds the same sign).
+
+| | main | k4d (all at once) | pm | **pm2 (PR)** |
+|---|---|---|---|---|
+| **felsic melt moved up, Gt/yr** | – | 12.7 | 1.3 | **2.1** |
+| … all-at-once part (k4d, ≥ 800 °C) / at F = 50% (pm, ≥ 950 °C) | – | 11.5 | 0.7 | **1.3** |
+| … the rest (k4d 700–800 °C; pm 800–950 °C) | – | 1.2 | 0.7 | **0.7** |
+| **continental volume at 1000 Myr** | −3.4% | −11.4% | −10.4% | **−9.8%** |
+| felsic crystalline mass 0→1000 Myr (all crust) | (−5.0%)¹ | −6.5% | −6.8% | **−6.0%** |
+| felsic fraction of continental crust | 0.608¹ | 0.651 | 0.630 | **0.645** |
+| eclogite foundering, Gt/yr | 1.36 | 2.53 | 1.42 | **1.90** |
+| bottom layer felsic (dumps; by its mass) | – | 0.28 (0.26) | 0.36 (0.31) | **0.40 (0.35)** |
+| bottom layer depletion (log; new scale) | – | 0.30 (~0.25) | 0.14 | **0.33** |
+| continental crust > 50 km, % of cells | 0.82 | 0.65 | 0.43 | **0.52** |
+| > 60 km / > 70 km / at the 75 km cap, % of cells | 0.028 / 0.0003 / 0 | 0.034 / 0.007 / 0.003 | 0.010 / 0.001 / 0.0002 | **0.028 / 0.010 / 0.004** |
+| thickest column, km | 58.6 | 65.8 | 61.9 | **66.0** |
+| highest land, m | 2903 | 3374 | 3231 | **3573** |
+| sea level (dry offset), m | 836 | 766 | 817 | **785** |
+| land % | 21.4 | 22.6 | 18.9 | **22.7** |
+| Moho of continental crust / of crust > 50 km, °C | – | 586 / 824 | 573 / 798 | **600 / 826** |
+| runtime (GitHub), s | 1112 | 1212 | 1375 | **1349** |
+
+¹ main has no felsic fraction; its figures are the continental-type share × 0.63, not strictly
+comparable.
+
+**Results**
+- **The churn is gone.** Felsic melt falls from 12.7 to 2.1 Gt/yr (pm2; pm 1.3), lower in all 8
+  seeds (paired p = 0.0078, MW 0.015; pm MW 0.005); both runs replicate it. The remaining flux is
+  episodic (per seed 0.2–5.6 Gt/yr): seeds 1 and 6 carry most of it while they build hot thick
+  crust, i.e. crust that is newly thickened and heated, which should melt. In the dumps the hot
+  bottom layers sit at their melt fraction: of 65,419 bottom layers above 800 °C (pm2, 500–1000 Myr)
+  59% have `D` within 0.05 of `F(T)`, 28% above it (cooled since), and of the 14% below it most
+  are at the floor (nothing to melt); in k4d the same layers were drained to the floor every step.
+- **Nothing else changed detectably against k4d** (pm2 against k4d, after Holm's correction only
+  runtime survives; the flux drop is clear from its size and from all 8 seeds, even though its MW
+  p = 0.015 does not survive a correction over 25 metrics): continental volume (−9.8% against −11.4%, p = 0.96/0.74), felsic mass and fraction,
+  foundering (1.9 against 2.5, p = 0.57), land, relief, sea level, thickness statistics and Moho
+  temperatures. The layered crust still loses more volume than main (−9.8% against −3.4%, MW 0.028,
+  paired 0.055; the shrinkage accepted on 2026-12-10).
+- **The bottom layer becomes more felsic** (0.40 against 0.28, all 8 seeds; MW 0.007). Mostly
+  the two-end-member scale: melting moves pure felsic material, so the residue of a felsic layer
+  keeps nearly its felsic fraction (50% melting of f = 0.9 leaves f ≈ 0.82; a real restite is a
+  granulite of ~0.4–0.6 on this scale). Before, the all-at-once rule drove the residue to the floor.
+  Earth's lower crust would be ~0.2–0.3 here, so the bottom layer is now somewhat too felsic. It
+  does not reach the heat budget: the Moho temperature uses the column's bulk felsic fraction.
+- **pm against pm2** (the foundering fix): the depletion of the bottom layer rises (0.14 → 0.33,
+  as intended: residues of foundering count as refractory); the flux (1.3 → 2.1), foundering and
+  land differ within noise (p ≥ 0.06). pm's lower land (18.9%) was noise: pm2 is back at 22.7%.
+- **No plateau runaway** (#256/#260): crust > 60 km stays at ≤ 0.03% of the cells, > 70 km at
+  0.01% (a few cells), the thickest column at 66 km (k4d 66, main 59). Hot thick plateaus come and
+  go in all variants (pm seed 6: 2211 cells > 50 km at 1000 Myr, Moho 1112 °C; k4d seed 1: 1156
+  cells at 800 Myr; main seed 1: 1030 cells), so they are not caused by this change; Moho
+  temperatures above ~1100 °C under thick crust are a pre-existing issue of the Moho temperature
+  model.
+- **Runtime: no cost.** GitHub 1349 against 1212 s (+11%, all seeds), but that is a runner batch
+  effect: local, back to back, the same seed (0, 300 Myr, one core each, run side by side): pm 303.8
+  and 383.8 s against k4d 303.1 and 380.4 s (+0.2%, +0.9%).
+
+**Caveats**
+- 20% at 800 °C is at the upper end of the literature for crust as a whole (muscovite melting
+  gives ~5–15% in pelites, little in greywackes and tonalites before biotite breaks down at
+  ≳ 850 °C); the jump at 800 °C also releases a burst when a layer's middle crosses 800 °C by a
+  change of the layer geometry (a vertical-resolution effect of 4 layers, bounded by F·S). Kept as
+  set by Sebastian. Migmatites retain ~5–10% of their melt (not modelled).
+- The residue keeps a felsic composition (above). A fix would need a restite composition (a third
+  end member or a separate refractory felsic quantity, which would also make the foundering
+  bookkeeping exact).
+- Lateral mixing by relative depth can still carry fertile material into hot lower layers; it is
+  no longer amplified (each portion melts once per temperature) but not separately measured.
+- Columns are ~110 km cell means; layer temperatures are judged at their middle on a linear
+  geotherm.

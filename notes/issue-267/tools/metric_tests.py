@@ -16,7 +16,7 @@ from analyse import analyse_dump, dumps, parse_log  # noqa: E402
 
 LOG_KEYS = [
     "felsic melt up Gt/yr",
-    "felsic melt from fully mobile layers Gt/yr",
+    "felsic melt, hottest part (k4d: all-at-once ≥ 800 °C; pm: ≥ 950 °C) Gt/yr",
     "eclogite foundering Gt/yr",
     "foundering continental Gt/yr",
     "mafic melt Gt/yr",
@@ -39,8 +39,8 @@ DUMP_KEYS = [
     "felsic of continental (true units)",
     "continental > 50 km %",
     "continental > 60 km %",
-    "> 75 km %",
-    "> 80 km %",
+    "> 70 km %",
+    "> 74 km (at the cap) %",
 ]
 
 
@@ -87,6 +87,7 @@ def main():
                 if k not in keys:
                     keys.append(k)
     names = [Path(r).name for r in data]
+    tested = {}
     print("| metric (per-seed means 500–1000 Myr) | " + " | ".join(names) + " |")
     print("|---" * (len(names) + 1) + "|")
     for k in keys:
@@ -108,8 +109,23 @@ def main():
                     except ValueError:
                         pw = float("nan")
                     cell += f" (MW {mw:.2g}, paired {pw:.2g})"
+                    tested.setdefault(Path(r).name, []).append((mw, k))
             cells.append(cell)
         print(f"| {k} | " + " | ".join(cells) + " |")
+    # Holm's step-down correction over all metrics of one comparison (Mann-Whitney p): with
+    # ~25 metrics, single p-values around 0.02-0.05 are expected by chance. (With 8 seeds the
+    # smallest paired Wilcoxon p is 0.0078: all seeds change the same way.)
+    print()
+    for name, tests in tested.items():
+        tests.sort()
+        m = len(tests)
+        surviving, running = [], 0.0
+        for i, (p, k) in enumerate(tests):
+            running = max(running, min(1.0, (m - i) * p))
+            if running < 0.05:
+                surviving.append(f"{k} (Holm p {running:.2g})")
+        print(f"- {Path(ref).name} vs {name}, Holm-corrected MW over {m} metrics, p < 0.05: "
+              + ("; ".join(surviving) if surviving else "none"))
 
 
 if __name__ == "__main__":
