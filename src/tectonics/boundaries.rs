@@ -396,6 +396,9 @@ impl Simulation {
         let mut eroded = Vec::new();
         let mut additions = Vec::new();
         let mut collisions: HashMap<(u32, u32), u32> = HashMap::default();
+        // Cells of continental collision contacts and their lower plates (see
+        // `mark_lower_plate_fronts`).
+        let mut collision_fronts: Vec<(u32, u32)> = Vec::new();
         let mut candidates: Vec<(Ownership, Crust)> = Vec::with_capacity(plates.len());
 
         let (matches, found) = matching::match_plates(
@@ -547,6 +550,9 @@ impl Simulation {
                 *collisions
                     .entry(pair_key(winner.plate, contact.loser.plate))
                     .or_default() += 1;
+                if loser_crust.is_continental_origin() {
+                    collision_fronts.push((contact.cell, contact.loser.plate));
+                }
                 ledger.record(Term::CollisionConsumed, -loser_crust.mass());
                 trench_sediment.altered_stacked += loser_crust.altered_carbon();
                 cover_budget.record_removal(
@@ -1031,6 +1037,7 @@ impl Simulation {
         trench_sediment.carbonate_subducted += carbonate;
         trench_sediment.altered_eroded += altered;
         trench_sediment.marble_eroded += marble;
+        mark_lower_plate_fronts(mesh, plates, owners, &collision_fronts);
         ResolvedBoundaries {
             additions,
             collisions,
@@ -1311,6 +1318,35 @@ impl Simulation {
             }
         }
         change
+    }
+}
+
+/// Marks the lower plate's continental lithosphere next to continental collision contacts
+/// (`fronts`: contact cell and lower plate) as reworked ([`Crust::mark_reworked`]): its
+/// leading edge is bent, thrust and underthrust below the orogen (the Lesser and Sub-Himalaya
+/// are Indian crust, ~100–150 km wide; the foreland beyond stays strong, elastic thickness
+/// 40–80 km under the Ganges basin: Jackson, McKenzie & Priestley 2008). One ring of cells
+/// (~110 km) stands for this thrust belt; the stacking marks only the overriding plate's band
+/// (see [`Crust::mark_orogeny`]), and the lower plate's front keeps advancing into unmarked
+/// foreland as its contact cells are consumed (#144).
+fn mark_lower_plate_fronts(
+    mesh: &SphereMesh,
+    plates: &mut [Plate],
+    owners: &[Ownership],
+    fronts: &[(u32, u32)],
+) {
+    for &(cell, plate) in fronts {
+        for &neighbor in mesh.neighbors(cell) {
+            let owner = owners[neighbor as usize];
+            if owner.plate != plate {
+                continue;
+            }
+            if let Some(crust) = plates[plate as usize].crust[owner.local as usize].as_mut()
+                && crust.is_continental_origin()
+            {
+                crust.mark_reworked();
+            }
+        }
     }
 }
 
@@ -1659,6 +1695,7 @@ fn stretch_rift_marking(
     // stretching compounds in the donors).
     let (mut donor_thickness, mut donor_heat) = (0.0, 0.0);
     let (mut orogeny, mut orogenic, mut rifted) = (NO_OROGENY, 0.0, 0.0);
+    let mut craton = 0.0;
     // A plume's heating is kept as a reset of the strength age (the latest of the donors'); it
     // does not enter the heat budget of the stretching, which follows `birth`.
     let mut floor = FloorMix::default();
@@ -1671,6 +1708,7 @@ fn stretch_rift_marking(
         reheated = reheated.max(crust.reheated);
         orogenic += crust.thickness * share * crust.density * crust.orogenic;
         rifted += crust.thickness * share * crust.density * crust.rifted;
+        craton += crust.thickness * share * crust.density * crust.craton;
         let beta = 1.0 / (1.0 - share);
         let fraction = 1.0 - (1.0 - thermal_fraction(crust.age(time))) / beta;
         if let Some(age) = age_for_thermal_fraction(fraction) {
@@ -1710,6 +1748,7 @@ fn stretch_rift_marking(
         metasediment: metasediment / mass.max(1e-9),
         orogeny: NO_OROGENY,
         orogenic: 0.0,
+        craton: 0.0,
         rifted: 0.0,
         reheated,
         cohort: Cohort {
@@ -1718,7 +1757,12 @@ fn stretch_rift_marking(
             carbonate: (carbonate / sediment.max(1e-9)).clamp(0.0, 1.0),
         },
     };
-    crust.mix_orogeny(orogeny, orogenic / mass.max(1e-9), rifted / mass.max(1e-9));
+    crust.mix_orogeny(
+        orogeny,
+        orogenic / mass.max(1e-9),
+        rifted / mass.max(1e-9),
+        craton / mass.max(1e-9),
+    );
     // The new sample is crust stretched by `beta` into the gap.
     crust.mark_extension((beta - 1.0) * fabric);
     plate.crust[local as usize] = Some(crust);
@@ -1781,6 +1825,7 @@ fn heal_gap(
     let mut carbon = CrustCarbon::NONE;
     let mut birth = f64::NEG_INFINITY;
     let (mut orogeny, mut orogenic, mut rifted) = (NO_OROGENY, 0.0, 0.0);
+    let mut craton = 0.0;
     let mut floor = FloorMix::default();
     let mut reheated = NO_REHEATING;
     for &neighbor in &neighbors {
@@ -1791,6 +1836,7 @@ fn heal_gap(
         reheated = reheated.max(crust.reheated);
         orogenic += crust.thickness * share * crust.density * crust.orogenic;
         rifted += crust.thickness * share * crust.density * crust.rifted;
+        craton += crust.thickness * share * crust.density * crust.craton;
         let given = crust.thickness * share;
         floor.add(crust, given);
         thickness += given;
@@ -1819,6 +1865,7 @@ fn heal_gap(
         metasediment: metasediment / mass.max(1e-9),
         orogeny: NO_OROGENY,
         orogenic: 0.0,
+        craton: 0.0,
         rifted: 0.0,
         reheated,
         cohort: Cohort {
@@ -1827,7 +1874,12 @@ fn heal_gap(
             carbonate: (carbonate / sediment.max(1e-9)).clamp(0.0, 1.0),
         },
     };
-    crust.mix_orogeny(orogeny, orogenic / mass.max(1e-9), rifted / mass.max(1e-9));
+    crust.mix_orogeny(
+        orogeny,
+        orogenic / mass.max(1e-9),
+        rifted / mass.max(1e-9),
+        craton / mass.max(1e-9),
+    );
     plate.crust[local as usize] = Some(crust);
     plate.consumed[local as usize] = false;
     statistics.enclosed_fills += 1;
@@ -1982,6 +2034,7 @@ mod tests {
                             metasediment: 0.0,
                             orogeny: NO_OROGENY,
                             orogenic: 0.0,
+                            craton: 0.0,
                             rifted: 0.0,
                             reheated: NO_REHEATING,
                             cohort: Cohort::NONE,
@@ -2000,6 +2053,7 @@ mod tests {
                             metasediment: 0.0,
                             orogeny: NO_OROGENY,
                             orogenic: 0.0,
+                            craton: 0.0,
                             rifted: 0.0,
                             reheated: NO_REHEATING,
                             cohort: Cohort::NONE,
@@ -2057,6 +2111,7 @@ mod tests {
             metasediment: 0.0,
             orogeny: 400.0,
             orogenic: 1.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -2195,6 +2250,7 @@ mod tests {
                 metasediment: 0.0,
                 orogeny: NO_OROGENY,
                 orogenic: 0.0,
+                craton: 0.0,
                 rifted: 0.0,
                 reheated: NO_REHEATING,
                 cohort: Cohort::NONE,
@@ -2236,6 +2292,7 @@ mod tests {
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -2260,6 +2317,7 @@ mod tests {
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -2345,6 +2403,8 @@ mod tests {
                 metasediment: 0.0,
                 orogeny: NO_OROGENY,
                 orogenic: 0.0,
+                // Old cratonic lithosphere at full strength.
+                craton: 1.0,
                 rifted: 0.0,
                 reheated: NO_REHEATING,
                 cohort: Cohort::NONE,
@@ -2486,7 +2546,7 @@ mod tests {
         simulation.plates[0].crust[cell as usize]
             .as_mut()
             .unwrap()
-            .mix_orogeny(-500.0, 0.2, 0.0);
+            .mix_orogeny(-500.0, 0.2, 0.0, 0.0);
         simulation.apply_additions(&[CrustAddition {
             cell,
             plate: 0,
@@ -2657,7 +2717,7 @@ mod tests {
         simulation.plates[0].crust[local]
             .as_mut()
             .unwrap()
-            .mix_orogeny(-500.0, 1.0, 0.0);
+            .mix_orogeny(-500.0, 1.0, 0.0, 1.0);
         simulation.apply_additions(&[collision_addition(cell, 35e3)]);
         let gained = |c: u32| simulation.surface_crust(c).thickness - 35e3;
         // Fresh belt, strength bounded at 0.5: 8× the share.
@@ -2861,6 +2921,7 @@ mod tests {
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -3321,6 +3382,7 @@ mod tests {
                 metasediment: 0.0,
                 orogeny: NO_OROGENY,
                 orogenic: 0.0,
+                craton: 0.0,
                 rifted: 0.0,
                 reheated: NO_REHEATING,
                 cohort: Cohort::NONE,
@@ -3646,6 +3708,7 @@ mod tests {
             metasediment: 0.0,
             orogeny,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort {

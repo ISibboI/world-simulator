@@ -827,6 +827,12 @@ impl TemperatureModel {
         &self.fields
     }
 
+    /// The fields of the last update, to set up a test case on a stepped planet.
+    #[cfg(test)]
+    pub fn fields_mut(&mut self) -> &mut TemperatureFields {
+        &mut self.fields
+    }
+
     /// The rotation of the last update (#208; today's before the first).
     pub fn rotation(&self) -> Rotation {
         self.rotation

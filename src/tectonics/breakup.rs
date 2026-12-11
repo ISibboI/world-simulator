@@ -235,11 +235,14 @@ pub struct BreakupStatistics {
 }
 
 /// The relative strength of the lithosphere per cell: in sliding (and, times
-/// [`BreakupParams::compression`], in closing), and in opening, where a plume's magma helps
+/// [`BreakupParams::compression`], in closing), where a plume head's pervasive melt weakens it
+/// (see `weak_zones::melt_strength`, #216), and in opening, where a plume's magma helps more
 /// (see `weak_zones::magma_weakening`).
 pub(super) struct Strength {
     pub(super) shear: Vec<f64>,
     pub(super) tension: Vec<f64>,
+    /// The strength without the plume melt and magma, on which a magma-fed rift's dyking acts.
+    pub(super) intact: Vec<f64>,
 }
 
 /// A candidate section: the cells of one side (indices into the piece) and its overload.
@@ -308,6 +311,19 @@ struct PlumeSearch {
     ordinary: Option<(f64, (u32, Vec<u32>), DVec3)>,
     /// The most overloaded one as a magma-fed rift.
     rift: Option<Rift>,
+}
+
+impl Simulation {
+    /// The relative strength of the lithosphere under `crust` at the world position `r`:
+    /// without plume melt and magma, in sliding (closing: times [`BreakupParams::compression`])
+    /// and in opening (see [`Strength`]).
+    fn cell_strength(&self, crust: &Crust, r: DVec3) -> (f64, f64, f64) {
+        let s = lithosphere_strength(crust, self.time);
+        // A plume head's pervasive melt weakens all modes (#216), never below a ridge axis.
+        let melted = (s * self.melt_strength_at(crust, r)).max(MIN_STRENGTH.min(s));
+        // Magma-assisted opening (dykes), at most as strong as in sliding.
+        (s, melted, dyked(s, self.magma_weakening_at(r)).min(melted))
+    }
 }
 
 /// The opening strength of lithosphere of relative strength `s` with the magma factor `magma`:
@@ -535,6 +551,7 @@ impl Simulation {
         let mut strength = Strength {
             shear: vec![0.0; cell_count],
             tension: vec![0.0; cell_count],
+            intact: vec![0.0; cell_count],
         };
         let mut continental = vec![false; cell_count];
         let mut plate_cells: Vec<Vec<u32>> = vec![Vec::new(); self.plates.len()];
@@ -556,10 +573,8 @@ impl Simulation {
                 * to_metres_per_second;
             let f = forces[c] - v * drag[c];
             load[c] = f - r * f.dot(r);
-            let s = lithosphere_strength(&crust, self.time);
-            strength.shear[c] = s;
-            // Magma-assisted opening, but never weaker than a ridge axis.
-            strength.tension[c] = dyked(s, self.magma_weakening_at(r));
+            (strength.intact[c], strength.shear[c], strength.tension[c]) =
+                self.cell_strength(&crust, r);
             continental[c] = crust.is_continental_origin();
             plate_cells[owner.plate as usize].push(cell);
         }
@@ -825,7 +840,7 @@ impl Simulation {
     fn rift_tension(&self, strength: &Strength, cell: usize, magma: Option<RiftMagma>) -> f64 {
         match magma {
             Some(magma) if self.mesh.vertex(cell as u32).dot(magma.plume) > magma.min_dot => {
-                strength.tension[cell].min(dyked(strength.shear[cell], magma.magma))
+                strength.tension[cell].min(dyked(strength.intact[cell], magma.magma))
             }
             _ => strength.tension[cell],
         }
@@ -1522,6 +1537,7 @@ mod tests {
         let strength = Strength {
             shear: vec![1.0; n],
             tension: vec![1.0; n],
+            intact: vec![1.0; n],
         };
         let params = simulation.params.breakup.clone();
         let section = simulation
@@ -1655,6 +1671,35 @@ mod tests {
         assert!((0.3..0.7).contains(&fraction), "{fraction}");
     }
 
+    /// A plume head's melt weakens the lithosphere above it in sliding and closing too (#216),
+    /// less than its magma does in opening, and only around the head's arrival.
+    #[test]
+    fn plume_head_melt_weakens_sliding_and_closing() {
+        let mut simulation =
+            Simulation::new(SphereMesh::icosphere(3), 4, TectonicParams::default(), 1);
+        let ocean = crate::tectonics::crust::new_oceanic_crust(-250.0);
+        let centre = DVec3::Z;
+        let strength = |simulation: &Simulation| simulation.cell_strength(&ocean, centre);
+        // No plume: one strength for all modes.
+        let (intact, shear, tension) = strength(&simulation);
+        assert_eq!((intact, shear, tension), (1.0, 1.0, 1.0));
+        simulation.mantle.insert_plume(super::super::mantle::Plume {
+            position: centre,
+            age: 10.0,
+            lifetime: 200.0,
+            peak_flux: 5e-3,
+        });
+        let (intact, shear, tension) = strength(&simulation);
+        assert_eq!(intact, 1.0);
+        assert!((shear - 0.3).abs() < 1e-9, "{shear}");
+        assert!((tension - 0.1).abs() < 1e-9, "{tension}");
+        // Switched off, only the magma's dyking remains.
+        simulation.params.pervasive_melt_strength = 1.0;
+        let (_, shear, tension) = strength(&simulation);
+        assert_eq!(shear, 1.0);
+        assert!((tension - 0.1).abs() < 1e-9, "{tension}");
+    }
+
     #[test]
     fn plume_swells_open_sections_through_the_plume() {
         let simulation = Simulation::new(SphereMesh::icosphere(4), 4, TectonicParams::default(), 1);
@@ -1689,6 +1734,7 @@ mod tests {
         let strength = Strength {
             shear: vec![1.0; n],
             tension: (0..n as u32).map(magma).collect(),
+            intact: vec![1.0; n],
         };
         let drag = vec![1.0; n];
         let params = simulation.params.breakup.clone();
@@ -1762,6 +1808,7 @@ mod tests {
         let strength = Strength {
             shear: vec![1.0; n],
             tension: vec![1.0; n],
+            intact: vec![1.0; n],
         };
         let drag = vec![1.0; n];
         let params = simulation.params.breakup.clone();
