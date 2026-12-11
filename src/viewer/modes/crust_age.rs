@@ -389,7 +389,7 @@ mod tests {
             rifted: 0.0,
             since_orogeny: f32::NAN,
             strength_thermal: 1.0,
-            strength_thinning: 1.0,
+            strength_continental: 1.0,
             temperature: 0.0,
             temperature_january: 0.0,
             temperature_july: 0.0,

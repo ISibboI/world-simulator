@@ -65,7 +65,7 @@ const CHANNELS: [Code; 43] = [
     Code::Share,
     // Time since the last orogeny: 0.25 Myr.
     Code::Unsigned(0.25),
-    // Thermal and thinning terms of the lithosphere strength (shares; the combined strength
+    // Thermal and continental terms of the lithosphere strength (shares; the combined strength
     // is good to ~0.005, against a range of 0.05 to 1).
     Code::Share,
     Code::Share,
@@ -184,7 +184,7 @@ fn attributes(cell: &CellInfo) -> [f32; CHANNELS.len()] {
         cell.orogenic,
         cell.since_orogeny,
         cell.strength_thermal,
-        cell.strength_thinning,
+        cell.strength_continental,
         cell.temperature,
         cell.temperature_january,
         cell.temperature_july,
@@ -406,7 +406,7 @@ impl Planes {
                     orogenic: value(4),
                     since_orogeny: value(5),
                     strength_thermal: value(6),
-                    strength_thinning: value(7),
+                    strength_continental: value(7),
                     temperature: value(8),
                     temperature_january: value(9),
                     temperature_july: value(10),
@@ -465,8 +465,9 @@ pub struct State {
     pub plates: Vec<PlateInfo>,
 }
 
-/// Version of the format, the first byte of every frame.
-const VERSION: u8 = 20;
+/// Version of the format, the first byte of every frame (21: channel 7 holds the continental
+/// strength term of #214 instead of the thinning term).
+const VERSION: u8 = 21;
 /// Bytes per plate: its rotation (angular velocity), id and orientation.
 pub const PLATE_BYTES: usize = 32;
 /// Bytes before the compressed part: version, kind, time, cells, plates and the global state
@@ -620,7 +621,7 @@ mod tests {
                 x * 0.25
             },
             strength_thermal: (x * 0.013).fract(),
-            strength_thinning: 1.0 - (x * 0.007).fract(),
+            strength_continental: 1.0 - (x * 0.007).fract(),
             temperature: (x * 0.1).cos() * 30.0,
             temperature_january: f32::NAN,
             temperature_july: -12.34,
@@ -738,8 +739,8 @@ mod tests {
                 0.5 / 254.0,
             ),
             (
-                original.strength_thinning,
-                decoded.strength_thinning,
+                original.strength_continental,
+                decoded.strength_continental,
                 0.5 / 254.0,
             ),
             (original.temperature, decoded.temperature, 0.05),

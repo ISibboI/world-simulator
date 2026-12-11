@@ -825,6 +825,12 @@ impl Planet {
         self.temperature.fields()
     }
 
+    /// The temperature fields of the last step, to set up a test case on a stepped planet.
+    #[cfg(test)]
+    pub fn temperature_mut(&mut self) -> &mut TemperatureFields {
+        self.temperature.fields_mut()
+    }
+
     /// The regolith of the last erosion step (#197).
     pub fn regolith(&self) -> &RegolithFields {
         &self.regolith
