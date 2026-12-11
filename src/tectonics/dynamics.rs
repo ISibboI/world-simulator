@@ -735,8 +735,8 @@ impl Simulation {
         let coupling = self.coupling();
         if coupling.bending_convergence {
             let mantle = unit * coupling.mantle_resistance();
-            let bending = params.slab_pull * boundary_length / speed
-                * coupling.bending_resistance(slab_age);
+            let bending =
+                params.slab_pull * boundary_length / speed * coupling.bending_resistance(slab_age);
             if coupling.slab_mantle_convergence {
                 (0.0, mantle + bending)
             } else {
@@ -1380,7 +1380,11 @@ mod tests {
         assert!(!trenches.is_empty());
         let speed = |plate: usize, b: &BoundaryCell| {
             let r = simulation.mesh.vertex(b.cell);
-            simulation.plates[plate].angular_velocity.cross(r).dot(b.normal) * 637.1
+            simulation.plates[plate]
+                .angular_velocity
+                .cross(r)
+                .dot(b.normal)
+                * 637.1
         };
         let n = trenches.len() as f64;
         (

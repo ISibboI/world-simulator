@@ -188,12 +188,16 @@ impl Default for LithosphereParams {
     }
 }
 
-/// The central present-day calibration of C (bending ≈ 40% of the plates' resisting power at
-/// 1350 °C with the plates' speed unchanged; plan-abc §C, results-abc).
-pub const CENTRAL_BENDING_SCALE: f64 = 1.0;
+/// The central present-day calibration of C: with A and B, bending is 40% of the mantle's and
+/// the bending's resisting power at 1350 °C (Conrad & Hager 2001's "up to 40%"), with the
+/// plates' speed, the sea-floor age and the oceanic heat loss within 5% of step 2's (4 seeds ×
+/// 200 Myr at a fixed 1350 °C; `notes/issue-208/step2/results-abc.md`). Fitted at 1350 °C
+/// only.
+pub const CENTRAL_BENDING_SCALE: f64 = 2.1;
 
-/// See [`CENTRAL_BENDING_SCALE`].
-pub const CENTRAL_MANTLE_SCALE: f64 = 1.0;
+/// See [`CENTRAL_BENDING_SCALE`]: the basal drag (and the mantle flow's traction) and the
+/// mantle's part of the slab resistance × 0.75.
+pub const CENTRAL_MANTLE_SCALE: f64 = 0.75;
 
 impl LithosphereParams {
     /// Sets the switch `name` (without the `lithosphere.` prefix; off for 0).
@@ -646,7 +650,9 @@ impl Coupling {
     pub fn bending_resistance(&self, slab_age: f64) -> f64 {
         let bending = &self.bending;
         let thickness = if bending.absolute {
-            bending.shape.absolute_bending(slab_age, bending.thermal_limit)
+            bending
+                .shape
+                .absolute_bending(slab_age, bending.thermal_limit)
                 / bending.reference.absolute_reference()
         } else {
             self.lid.bending_factor(slab_age)
@@ -754,8 +760,17 @@ mod tests {
         }
     }
 
+    /// The coupling with A and B (the defaults) but without C's calibration scales.
     fn at(mantle_temperature: f64) -> Coupling {
-        with(&LithosphereParams::default(), mantle_temperature)
+        with(&unscaled(), mantle_temperature)
+    }
+
+    fn unscaled() -> LithosphereParams {
+        LithosphereParams {
+            bending_scale: 1.0,
+            mantle_scale: 1.0,
+            ..LithosphereParams::default()
+        }
     }
 
     fn with(params: &LithosphereParams, mantle_temperature: f64) -> Coupling {
@@ -838,7 +853,7 @@ mod tests {
     fn the_thermal_limit_makes_young_slabs_thin() {
         let params = LithosphereParams {
             bending_thermal_limit: true,
-            ..LithosphereParams::default()
+            ..unscaled()
         };
         let today = with(&params, REFERENCE_MANTLE_TEMPERATURE);
         // A 10 Myr plate is ~40 km thick: (40/112)³ ≈ 0.05.
@@ -856,12 +871,7 @@ mod tests {
     fn the_present_day_total_is_unchanged_by_a_and_b() {
         // A and B without C: the slab coefficient at 1350 °C is today's, split into the
         // mantle's part and the bending.
-        let params = LithosphereParams {
-            bending_scale: 1.0,
-            mantle_scale: 1.0,
-            ..LithosphereParams::default()
-        };
-        let today = with(&params, REFERENCE_MANTLE_TEMPERATURE);
+        let today = with(&unscaled(), REFERENCE_MANTLE_TEMPERATURE);
         assert!(today.bending_convergence);
         for age in [5.0, 50.0, 120.0] {
             assert!((today.slab_resistance(age) - 1.0).abs() < 1e-15, "{age}");
@@ -899,6 +909,15 @@ mod tests {
         // At the reference: bending 2 × 0.4, mantle 0.5 × 0.6, drag 0.5.
         let today = with(&params, REFERENCE_MANTLE_TEMPERATURE);
         assert!((today.slab_resistance(40.0) - (0.8 + 0.3)).abs() < 1e-15);
+        // The defaults carry the central calibration.
+        let central = with(&LithosphereParams::default(), REFERENCE_MANTLE_TEMPERATURE);
+        assert_eq!(central.drag, CENTRAL_MANTLE_SCALE);
+        assert!(
+            (central.slab_resistance(40.0)
+                - (0.6 * CENTRAL_MANTLE_SCALE + 0.4 * CENTRAL_BENDING_SCALE))
+                .abs()
+                < 1e-15
+        );
     }
 
     #[test]

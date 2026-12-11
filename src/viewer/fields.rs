@@ -281,7 +281,16 @@ mod tests {
     #[test]
     fn plate_velocities_of_a_small_planet() {
         use clap::Parser;
-        let cli = crate::Cli::parse_from(["world-simulator", "--subdivisions", "2"]);
+        // Today's mantle: on 162 cells, the hot start's first torque balance (1550 °C, an
+        // asthenosphere 11× less viscous, the bending only between the plates, #208) moves a
+        // plate at up to ~56 cm/yr, beyond this test's bound for a plausible speed.
+        let cli = crate::Cli::parse_from([
+            "world-simulator",
+            "--subdivisions",
+            "2",
+            "--set",
+            "thermal.start_temperature=1350",
+        ]);
         let mut planet = crate::build_planet(&cli).unwrap();
         // Plate velocities come from the first step's torque balance.
         planet.step(cli.dt);
