@@ -1622,7 +1622,8 @@ impl Planet {
 
     /// Logs the climate of the step every step (#232), for the trajectory between the
     /// snapshots: the global (area) mean temperature and permanent ice that the step's carbon
-    /// cycle saw, and the reduced gases' forcing and the volcanic aerosol source after the step.
+    /// cycle saw, the reduced gases' forcing and the volcanic aerosol source after the step, and
+    /// the heat the tropical band coupling moved into the land (#65).
     fn log_climate(&self) {
         let fields = self.temperature.fields();
         // The cells have nearly equal areas.
@@ -1630,13 +1631,16 @@ impl Planet {
         info!(
             time = %format_args!("{:.1}", self.tectonics.time()),
             "climate: mean {:.2} °C, permanent ice {:.1}% of the surface | forcing of the reduced \
-             gases {:+.2} W/m², volcanic aerosol source {:.2} × Earth",
+             gases {:+.2} W/m², volcanic aerosol source {:.2} × Earth | tropical band coupling \
+             (#65) into land {:.3} W/m², residual {:.1e} W/m²",
             fields.annual_mean.iter().sum::<f64>() / cells,
             100.0 * fields.ice.iter().filter(|&&ice| ice > 0.5).count() as f64 / cells,
             self.escape
                 .gases()
                 .map_or(0.0, |gases| gases.state().forcing()),
             self.temperature.aerosol_sources().volcanic,
+            fields.tropical_land_heating,
+            fields.tropical_coupling_residual,
         );
     }
 
