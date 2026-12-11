@@ -6,10 +6,12 @@
 //! * **slab pull** along trenches, where the subducting slab pulls its plate towards the trench.
 //!   It grows with the thickness of the slab, i.e. with the square root of its age;
 //! * **ridge push** on the young flanks of spreading ridges, away from the ridge;
-//! * **slab resistance** at trenches: the mantle resists the sinking of the slab and the bending
-//!   of the plate into the trench, which opposes the motion of the subducting plate towards the
-//!   trench relative to the mantle (Forsyth & Uyeda 1975, Conrad & Hager 1999). It limits the
-//!   speed that slab pull alone can give a plate, also a small one;
+//! * **slab resistance** at trenches: the mantle resists the sinking of the slab, which opposes
+//!   the motion of the subducting plate towards the trench relative to the mantle (Forsyth &
+//!   Uyeda 1975), and the plate resists being bent into the trench, which opposes the
+//!   convergence of the two plates across the trench, on both of them (Conrad & Hager 1999;
+//!   Korenaga 2003; see [`super::lithosphere`]). It limits the speed that slab pull alone can
+//!   give a plate, also a small one;
 //! * **basal drag** between each plate and the mantle below it, `τ = c (v_mantle − v_plate)`,
 //!   stronger under thick continental keels;
 //! * **collision resistance** where continental crust of two plates converges, which opposes the
@@ -329,7 +331,7 @@ impl Simulation {
             driving[boundary.plate as usize] += r.cross(force) * radius;
             // Slab resistance −k ((v_p − v_mantle) · n) n at R r gives the torque
             // −k R² m mᵀ ω + k R (v_mantle · n) m with m = r × n.
-            let resistance = self.slab_resistance(boundary);
+            let (resistance, _) = self.slab_resistances(boundary);
             if resistance > 0.0 {
                 let m = r.cross(boundary.normal);
                 drag[boundary.plate as usize] += outer(m, m) * (resistance * radius * radius);
@@ -352,6 +354,25 @@ impl Simulation {
             for i in 0..3 {
                 rhs[3 * plate + i] = driving[plate][i];
             }
+        }
+
+        // Bending at trenches (A): the force −k ((v_p − v_q) · n) n on the subducting plate p
+        // at R r and the opposite on the overriding plate q give, with m = r × n and
+        // (ω × r) · n = ω · m, the torques ∓k R² m mᵀ (ω_p − ω_q): symmetric blocks, like the
+        // shear coupling below. Its power is k ((v_p − v_q) · n)² ≥ 0.
+        for boundary in &boundaries {
+            let (_, bending) = self.slab_resistances(boundary);
+            if bending <= 0.0 {
+                continue;
+            }
+            let r = self.mesh.vertex(boundary.cell);
+            let m = r.cross(boundary.normal);
+            let block = outer(m, m) * (bending * radius * radius);
+            let (p, q) = (boundary.plate as usize, boundary.other as usize);
+            add_block(&mut base, size, p, p, block);
+            add_block(&mut base, size, q, q, block);
+            add_block(&mut base, size, p, q, -block);
+            add_block(&mut base, size, q, p, -block);
         }
 
         // Boundary shear coupling: the force −k ((v_p − v_q) · t) t on p (and the opposite on q)
@@ -684,22 +705,46 @@ impl Simulation {
             .collect()
     }
 
-    /// Slab resistance coefficient (N·s/m) at a boundary cell: at trenches, the force opposing
-    /// the motion of the plate towards the trench relative to the mantle per unit of that speed.
-    /// It grows with the length of the sunken slab like slab pull, so that full slab pull of
-    /// reference-age lithosphere alone moves a plate at [`TectonicParams::slab_sinking_speed`].
-    pub(super) fn slab_resistance(&self, boundary: &BoundaryCell) -> f64 {
+    /// Slab resistance coefficients (N·s/m) at a boundary cell, `(mantle, bending)`: at
+    /// trenches, the force per unit of speed opposing
+    ///
+    /// - `mantle`: the motion of the subducting plate towards the trench relative to the
+    ///   mantle (the mantle's resistance to the slab; with
+    ///   [`LithosphereParams::bending_convergence`] off, the bending too);
+    /// - `bending`: the convergence of the two plates across the trench, on both plates (A of
+    ///   `notes/issue-208/step2/plan-abc.md`; 0 with `bending_convergence` off).
+    ///
+    /// The mantle's part grows with the length of the sunken slab like slab pull, so that at
+    /// today's calibration full slab pull of reference-age lithosphere alone moves a plate at
+    /// [`TectonicParams::slab_sinking_speed`] (mantle and bending together, with the scales of
+    /// C at 1). The bending on the convergence does not: the plate is bent at the hinge however
+    /// long the slab below is (Conrad & Hager 1999: `Φ ∝ η_L (h/R)³ u²` per trench length);
+    /// with `bending_convergence` off it grows with the slab as in step 2. With
+    /// [`LithosphereParams::slab_mantle_convergence`], the mantle's part is in `bending` too.
+    pub(super) fn slab_resistances(&self, boundary: &BoundaryCell) -> (f64, f64) {
         let params = &self.params;
         let BoundaryKind::Trench { slab_age } = boundary.kind else {
-            return 0.0;
+            return (0.0, 0.0);
         };
         let boundary_length = self.boundary_length_per_cell();
         let length_factor = self.slab_length_factor(boundary);
         // cm/yr → m/s.
         let speed = params.slab_sinking_speed / 100.0 / (SECONDS_PER_MYR / 1e6);
+        let unit = params.slab_pull * length_factor * boundary_length / speed;
         // The mantle's share with its viscosity, the bending's with the lid (#208 step 2).
-        let factor = self.coupling().slab_resistance(slab_age);
-        params.slab_pull * length_factor * boundary_length / speed * factor
+        let coupling = self.coupling();
+        if coupling.bending_convergence {
+            let mantle = unit * coupling.mantle_resistance();
+            let bending = params.slab_pull * boundary_length / speed
+                * coupling.bending_resistance(slab_age);
+            if coupling.slab_mantle_convergence {
+                (0.0, mantle + bending)
+            } else {
+                (mantle, bending)
+            }
+        } else {
+            (unit * coupling.slab_resistance(slab_age), 0.0)
+        }
     }
 
     /// Net negative buoyancy of a slab of the given age (Myr) and length (m), relative to a full
@@ -1032,6 +1077,13 @@ pub struct LithosphereDiagnostics {
     /// Slab resistance (mantle and bending) relative to today's for slabs of 20 and 80 Myr.
     pub bending_young: f64,
     pub bending_old: f64,
+    /// The mantle's part of the slab resistance and the bending's for slabs of 20 and 80 Myr,
+    /// relative to today's total (with the scales of the calibration).
+    pub slab_mantle: f64,
+    pub bend_young: f64,
+    pub bend_old: f64,
+    /// The basal drag's factor (viscosity and the calibration's mantle scale).
+    pub drag: f64,
     /// Thermal contraction relative to today's.
     pub thermal: f64,
     /// Length of the unreacted slab relative to today's.
@@ -1064,6 +1116,10 @@ impl Simulation {
             lid_strength: coupling.lid.strength_factor(),
             bending_young: coupling.slab_resistance(20.0),
             bending_old: coupling.slab_resistance(80.0),
+            slab_mantle: coupling.mantle_resistance(),
+            bend_young: coupling.bending_resistance(20.0),
+            bend_old: coupling.bending_resistance(80.0),
+            drag: coupling.drag,
             thermal: coupling.thermal,
             unreacted: coupling.unreacted_length,
             arc_melt: coupling.arc_melt,
@@ -1288,8 +1344,14 @@ mod tests {
     #[test]
     fn slab_resistance_limits_the_speed_towards_the_trench() {
         let mut params = reference_params();
-        // Hardly any basal drag: only slab resistance limits the motion.
+        // Hardly any basal drag: only slab resistance limits the motion. With the whole slab
+        // resistance against the mantle (step 2's law): with the bending on the convergence
+        // (A), the free overriding plate would be pushed along and the two plates would move
+        // together (see `bending_resists_the_convergence_on_both_plates`).
         params.basal_drag *= 1e-4;
+        params.lithosphere.bending_convergence = false;
+        params.lithosphere.bending_scale = 1.0;
+        params.lithosphere.mantle_scale = 1.0;
         let sinking_speed = params.slab_sinking_speed;
         let mut simulation = one_sided_trench(params.clone());
         let mantle = vec![DVec3::ZERO; simulation.mesh.len()];
@@ -1305,6 +1367,50 @@ mod tests {
         let mut free = one_sided_trench(params);
         free.update_plate_velocities(&mantle);
         assert!(mean_trench_convergence(&free) * 637.1 > 10.0 * speed);
+    }
+
+    /// Mean speeds (cm/yr) at the trench cells along their normals: plate 0 (subducting) and
+    /// plate 1 (overriding).
+    fn trench_speeds(simulation: &Simulation) -> (f64, f64) {
+        let boundaries = simulation.boundary_cells();
+        let trenches: Vec<_> = boundaries
+            .iter()
+            .filter(|b| matches!(b.kind, BoundaryKind::Trench { .. }))
+            .collect();
+        assert!(!trenches.is_empty());
+        let speed = |plate: usize, b: &BoundaryCell| {
+            let r = simulation.mesh.vertex(b.cell);
+            simulation.plates[plate].angular_velocity.cross(r).dot(b.normal) * 637.1
+        };
+        let n = trenches.len() as f64;
+        (
+            trenches.iter().map(|b| speed(0, b)).sum::<f64>() / n,
+            trenches.iter().map(|b| speed(1, b)).sum::<f64>() / n,
+        )
+    }
+
+    #[test]
+    fn bending_resists_the_convergence_on_both_plates() {
+        // A: the bending is a force pair across the trench. It holds the subducting plate back
+        // and pushes the overriding plate along with it: the convergence falls, the
+        // overriding plate moves with the subducting one. On the mantle flow (A off) it holds
+        // the subducting plate only.
+        let mut on = reference_params();
+        on.lithosphere.bending_share = 1.0;
+        on.lithosphere.bending_scale = 3.0;
+        let mut off = on.clone();
+        off.lithosphere.bending_convergence = false;
+        let mut results = Vec::new();
+        for params in [on, off] {
+            let mut simulation = one_sided_trench(params);
+            let mantle = vec![DVec3::ZERO; simulation.mesh.len()];
+            simulation.update_plate_velocities(&mantle);
+            results.push(trench_speeds(&simulation));
+        }
+        let ((p_on, q_on), (p_off, q_off)) = (results[0], results[1]);
+        assert!(p_on > 0.0 && p_off > 0.0, "{results:?}");
+        assert!(p_on - q_on < p_off - q_off, "{results:?}");
+        assert!(q_on > q_off + 0.1 * (p_off - q_off).abs(), "{results:?}");
     }
 
     #[test]

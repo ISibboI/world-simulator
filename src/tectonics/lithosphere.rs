@@ -62,6 +62,18 @@ const SURFACE_SOLIDUS: f64 = 1120.0;
 /// Korenaga 2006: ~60 km today, about twice as deep in the Archean, *mem.*).
 const REFERENCE_DRY_DEPTH: f64 = 62e3;
 
+/// Depth (m) of the wet (water-undersaturated) solidus below the dry one: upwelling mantle with
+/// ~100–200 ppm water starts to melt and dehydrate this much deeper (Hirth & Kohlstedt 1996:
+/// ~115 km against 60–70 km under ridges today; Korenaga 2003; Korenaga 2006, Fig. 4: "wet
+/// solidus is placed 50 km below dry solidus"). The base of the wet-to-dry transition, which
+/// Korenaga's plate thickness follows in a hotter mantle.
+const WET_SOLIDUS_OFFSET: f64 = 50e3;
+
+/// Thickness (m) at which small-scale convection caps the thermal plate at subduction today
+/// (Parsons & McKenzie 1978; Korenaga & Jordan 2002, 2003; Korenaga 2006 takes 100 km for the
+/// present-day plate; plate models 95–125 km: Stein & Stein 1992, Parsons & Sclater 1977).
+const BENDING_THICKNESS_CAP: f64 = 100e3;
+
 /// Isotherm (°C) that bounds the thermal lithosphere: ~0.9 of the reference mantle's
 /// temperature contrast, the base of the conductive lid in the plate model.
 const LID_ISOTHERM: f64 = 1200.0;
@@ -124,6 +136,35 @@ pub struct LithosphereParams {
     /// [`LithosphereParams::viscosity`]); off, only the slab's sinking does. For the
     /// sensitivity of the result to the drag, which dominates it (see the results).
     pub drag_viscosity: bool,
+    /// A (#208 step 2, plan-abc): the bending resists the convergence at the trench,
+    /// `(v_p − v_q)·n`, as a force pair on both plates (Conrad & Hager 1999; Korenaga 2003,
+    /// 2006). Off: it resists the subducting plate's motion against the mantle, as the mantle's
+    /// part of the slab resistance does.
+    pub bending_convergence: bool,
+    /// B: the bending follows the absolute thickness of the plate at the trench, cubed:
+    /// `max(min(h_th, 100 km), z_wd)` against today's (see [`bending_thickness`]). Off: the
+    /// stiff lid relative to today's lid of the same age ([`Lid::bending_factor`]).
+    pub bending_absolute: bool,
+    /// With [`LithosphereParams::bending_absolute`]: the plate at the trench is only as thick as
+    /// its thermal boundary layer has grown, at most the dry layer (`min(h_th, max(100 km,
+    /// z_wd))`; Korenaga 2006 §2.5.3). A sensitivity switch.
+    pub bending_thermal_limit: bool,
+    /// C: factor on the bending part of the slab resistance at every mantle temperature, from
+    /// the present-day calibration (plan-abc §C). 1: step 2's calibration.
+    pub bending_scale: f64,
+    /// C: factor on the mantle's dissipation, the basal drag (and the mantle flow's traction,
+    /// the same coefficient) and the mantle's part of the slab resistance, from the present-day
+    /// calibration (plan-abc §C). 1: step 2's calibration.
+    pub mantle_scale: f64,
+    /// Whether the lid's strength factor ([`Lid::strength_factor`]) also applies to continental
+    /// lithosphere (cratons included). Off: continental-origin lithosphere keeps today's
+    /// strength at every mantle temperature.
+    pub lid_continents: bool,
+    /// With [`LithosphereParams::bending_convergence`]: the mantle's part of the slab
+    /// resistance also acts on the convergence at the trench instead of the subducting plate's
+    /// motion against the mantle flow (which is partly driven by the slabs themselves). A
+    /// sensitivity switch (plan-abc, review S4).
+    pub slab_mantle_convergence: bool,
 }
 
 impl Default for LithosphereParams {
@@ -136,9 +177,23 @@ impl Default for LithosphereParams {
             bending_exponent: 3.0,
             bending_share: 0.4,
             drag_viscosity: true,
+            bending_convergence: true,
+            bending_absolute: true,
+            bending_thermal_limit: false,
+            bending_scale: CENTRAL_BENDING_SCALE,
+            mantle_scale: CENTRAL_MANTLE_SCALE,
+            lid_continents: true,
+            slab_mantle_convergence: false,
         }
     }
 }
+
+/// The central present-day calibration of C (bending ≈ 40% of the plates' resisting power at
+/// 1350 °C with the plates' speed unchanged; plan-abc §C, results-abc).
+pub const CENTRAL_BENDING_SCALE: f64 = 1.0;
+
+/// See [`CENTRAL_BENDING_SCALE`].
+pub const CENTRAL_MANTLE_SCALE: f64 = 1.0;
 
 impl LithosphereParams {
     /// Sets the switch `name` (without the `lithosphere.` prefix; off for 0).
@@ -152,6 +207,13 @@ impl LithosphereParams {
             "bending_exponent" => self.bending_exponent = value,
             "bending_share" => self.bending_share = value.clamp(0.0, 1.0),
             "drag_viscosity" => self.drag_viscosity = on,
+            "bending_convergence" => self.bending_convergence = on,
+            "bending_absolute" => self.bending_absolute = on,
+            "bending_thermal_limit" => self.bending_thermal_limit = on,
+            "bending_scale" => self.bending_scale = value.max(0.0),
+            "mantle_scale" => self.mantle_scale = value.max(0.0),
+            "lid_continents" => self.lid_continents = on,
+            "slab_mantle_convergence" => self.slab_mantle_convergence = on,
             _ => anyhow::bail!("unknown lithosphere parameter {name}"),
         }
         Ok(())
@@ -210,6 +272,32 @@ impl LidShape {
     fn bending(&self, age: f64) -> f64 {
         self.thermal(age).max(self.dry)
     }
+
+    /// Depth (m) of the wet-to-dry transition: where the upwelling mantle crosses the wet
+    /// solidus and starts to dehydrate, [`WET_SOLIDUS_OFFSET`] below the dry solidus.
+    fn wet_to_dry(&self) -> f64 {
+        self.dry + WET_SOLIDUS_OFFSET
+    }
+
+    /// Absolute thickness (m) of the plate at the trench for bending, for a slab of thermal age
+    /// `age` (Myr; B of plan-abc): the thermal lid capped by small-scale convection at
+    /// [`BENDING_THICKNESS_CAP`], or the dehydrated layer down to the wet-to-dry transition,
+    /// whichever is deeper (Korenaga 2003, 2006). With `thermal_limit`, the thermal lid only
+    /// grows down to that depth: `min(h_th, max(cap, z_wd))`.
+    fn absolute_bending(&self, age: f64, thermal_limit: bool) -> f64 {
+        let dry = self.wet_to_dry();
+        if thermal_limit {
+            self.thermal(age).min(BENDING_THICKNESS_CAP.max(dry))
+        } else {
+            self.thermal(age).min(BENDING_THICKNESS_CAP).max(dry)
+        }
+    }
+
+    /// The reference thickness (m) of the absolute bending law: the thickest plate over this
+    /// mantle, `max(cap, z_wd)` (112 km over today's mantle).
+    fn absolute_reference(&self) -> f64 {
+        BENDING_THICKNESS_CAP.max(self.wet_to_dry())
+    }
 }
 
 /// The lithosphere's thickness relative to that over the reference mantle (see [`Coupling::lid`]).
@@ -218,6 +306,9 @@ pub struct Lid {
     shape: LidShape,
     reference: LidShape,
     enabled: bool,
+    /// Whether the strength factor applies to continental lithosphere too
+    /// ([`LithosphereParams::lid_continents`]).
+    continents: bool,
 }
 
 impl Lid {
@@ -232,9 +323,10 @@ impl Lid {
             dry: 0.0,
         },
         enabled: false,
+        continents: true,
     };
 
-    fn new(mantle_temperature: f64, enabled: bool) -> Self {
+    fn new(mantle_temperature: f64, enabled: bool, continents: bool) -> Self {
         if !enabled || mantle_temperature == REFERENCE_MANTLE_TEMPERATURE {
             return Self::REFERENCE;
         }
@@ -242,6 +334,7 @@ impl Lid {
             shape: LidShape::of(mantle_temperature),
             reference: LidShape::of(REFERENCE_MANTLE_TEMPERATURE),
             enabled: true,
+            continents,
         }
     }
 
@@ -253,6 +346,16 @@ impl Lid {
             return 1.0;
         }
         self.shape.isotherm / self.reference.isotherm
+    }
+
+    /// [`Lid::strength_factor`] for lithosphere that is continental (`continental`) or not: 1
+    /// for continental lithosphere with [`LithosphereParams::lid_continents`] off.
+    pub fn strength_factor_for(&self, continental: bool) -> f64 {
+        if continental && !self.continents {
+            1.0
+        } else {
+            self.strength_factor()
+        }
     }
 
     /// Thickness of the stiff lid of thermal age `age` (Myr) for bending, relative to that over
@@ -337,6 +440,23 @@ pub struct SlabColumn {
     pub deep: f64,
 }
 
+/// The bending law of [`Coupling`] (B and C of plan-abc).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Bending {
+    /// Absolute thickness (B).
+    absolute: bool,
+    /// The thermal limit of the absolute thickness.
+    thermal_limit: bool,
+    /// Factor on the bending (C).
+    scale: f64,
+    /// Factor on the mantle's dissipation (C).
+    mantle_scale: f64,
+    /// The lid over the step's mantle (today's with the lid switch off).
+    shape: LidShape,
+    /// The lid over today's mantle.
+    reference: LidShape,
+}
+
 /// The slab's parameters that the coupling needs (from [`super::TectonicParams`]).
 #[derive(Clone, Copy, Debug)]
 pub struct SlabShape {
@@ -369,6 +489,14 @@ pub struct Coupling {
     pub bending_exponent: f64,
     /// Share of the slab resistance that is bending (see [`LithosphereParams::bending_share`]).
     pub bending_share: f64,
+    /// Whether the bending resists the convergence at the trench (A; see
+    /// [`LithosphereParams::bending_convergence`]).
+    pub bending_convergence: bool,
+    /// Whether the mantle's part of the slab resistance acts on the convergence too (see
+    /// [`LithosphereParams::slab_mantle_convergence`]).
+    pub slab_mantle_convergence: bool,
+    /// The bending law (B and C; see [`Coupling::bending_resistance`]).
+    bending: Bending,
     /// Arc crust per subducted sample relative to the reference.
     pub arc_melt: f64,
     /// The subduct-or-resist decision.
@@ -407,19 +535,38 @@ impl Coupling {
         } else {
             1.0
         };
+        let drag = if params.drag_viscosity {
+            viscosity
+        } else {
+            1.0
+        };
         let mut coupling = Self {
             mantle_temperature,
             viscosity,
-            drag: if params.drag_viscosity {
-                viscosity
+            drag: if params.mantle_scale == 1.0 {
+                drag
             } else {
-                1.0
+                drag * params.mantle_scale
             },
             thermal: 1.0,
             unreacted_length: 1.0,
-            lid: Lid::new(mantle_temperature, params.lid),
+            lid: Lid::new(mantle_temperature, params.lid, params.lid_continents),
             bending_exponent: params.bending_exponent,
             bending_share: params.bending_share,
+            bending_convergence: params.bending_convergence,
+            slab_mantle_convergence: params.slab_mantle_convergence,
+            bending: Bending {
+                absolute: params.bending_absolute,
+                thermal_limit: params.bending_thermal_limit,
+                scale: params.bending_scale,
+                mantle_scale: params.mantle_scale,
+                shape: LidShape::of(if params.lid {
+                    mantle_temperature
+                } else {
+                    REFERENCE_MANTLE_TEMPERATURE
+                }),
+                reference: LidShape::of(REFERENCE_MANTLE_TEMPERATURE),
+            },
             arc_melt,
             criterion: SubductionCriterion::REFERENCE,
             absolute_threshold: SUBDUCTION_RESISTANCE_BUOYANCY,
@@ -464,17 +611,52 @@ impl Coupling {
         coupling
     }
 
-    /// Slab resistance relative to the reference for a slab of age `slab_age` (Myr): the
-    /// mantle's share (`1 −` [`Coupling::bending_share`]) × the viscosity, the bending × the stiff lid's
-    /// thickness to the [`Coupling::bending_exponent`] (3: bending ∝ η h³ at a fixed bending
-    /// radius, Conrad & Hager 1999; 1 if the radius scales with the thickness, Buffett 2006).
+    /// Slab resistance relative to the reference for a slab of age `slab_age` (Myr), mantle
+    /// and bending together: [`Coupling::mantle_resistance`] + [`Coupling::bending_resistance`].
+    /// With both scales 1 and the relative bending law, exactly step 2's
+    /// `(1 − s) η + s λⁿ` (1 at the reference).
     pub fn slab_resistance(&self, slab_age: f64) -> f64 {
-        if self.viscosity == 1.0 && !self.lid.enabled {
-            return 1.0;
+        let bending = &self.bending;
+        if !bending.absolute && bending.scale == 1.0 && bending.mantle_scale == 1.0 {
+            if self.viscosity == 1.0 && !self.lid.enabled {
+                return 1.0;
+            }
+            return (1.0 - self.bending_share) * self.viscosity
+                + self.bending_share
+                    * math::powf(self.lid.bending_factor(slab_age), self.bending_exponent);
         }
-        (1.0 - self.bending_share) * self.viscosity
-            + self.bending_share
-                * math::powf(self.lid.bending_factor(slab_age), self.bending_exponent)
+        self.mantle_resistance() + self.bending_resistance(slab_age)
+    }
+
+    /// The mantle's part of the slab resistance relative to the reference total: its share
+    /// (`1 −` [`Coupling::bending_share`]) × the viscosity × the mantle scale (C). It resists
+    /// the subducting plate's motion through the mantle.
+    pub fn mantle_resistance(&self) -> f64 {
+        (1.0 - self.bending_share) * self.viscosity * self.bending.mantle_scale
+    }
+
+    /// The bending part of the slab resistance for a slab of age `slab_age` (Myr), relative to
+    /// the reference total: [`Coupling::bending_share`] × the bending scale (C) × the plate's
+    /// thickness factor to the [`Coupling::bending_exponent`] (3: bending ∝ η_L (h/R)³ at a
+    /// fixed bending radius R ≈ 200 km, Conrad & Hager 1999, Korenaga 2006; 1 if the radius
+    /// scales with the thickness, Buffett 2006). The thickness factor is absolute (B):
+    /// `h(a, T_p) / h_ref` with `h = max(min(h_th, 100 km), z_wd)` and `h_ref` = 112 km, today's
+    /// thickest plate (1 for every slab age over today's mantle); or relative
+    /// ([`Lid::bending_factor`]) with the switch off.
+    pub fn bending_resistance(&self, slab_age: f64) -> f64 {
+        let bending = &self.bending;
+        let thickness = if bending.absolute {
+            bending.shape.absolute_bending(slab_age, bending.thermal_limit)
+                / bending.reference.absolute_reference()
+        } else {
+            self.lid.bending_factor(slab_age)
+        };
+        let factor = if thickness == 1.0 {
+            1.0
+        } else {
+            math::powf(thickness, self.bending_exponent)
+        };
+        self.bending_share * bending.scale * factor
     }
 
     /// The slab terms of a trench whose arriving crust sample is `crust`, in units of the
@@ -573,12 +755,163 @@ mod tests {
     }
 
     fn at(mantle_temperature: f64) -> Coupling {
+        with(&LithosphereParams::default(), mantle_temperature)
+    }
+
+    fn with(params: &LithosphereParams, mantle_temperature: f64) -> Coupling {
         Coupling::new(
             mantle_temperature,
-            &LithosphereParams::default(),
+            params,
             &EclogiteParams::default(),
             slab(),
         )
+    }
+
+    /// Step 2's bending law and calibration (A, B and C off).
+    fn step2() -> LithosphereParams {
+        LithosphereParams {
+            bending_convergence: false,
+            bending_absolute: false,
+            bending_scale: 1.0,
+            mantle_scale: 1.0,
+            ..LithosphereParams::default()
+        }
+    }
+
+    /// Step 2's slab resistance, as it was written there.
+    fn step2_slab_resistance(coupling: &Coupling, slab_age: f64) -> f64 {
+        if coupling.viscosity == 1.0 && !coupling.lid.enabled {
+            return 1.0;
+        }
+        (1.0 - coupling.bending_share) * coupling.viscosity
+            + coupling.bending_share
+                * math::powf(
+                    coupling.lid.bending_factor(slab_age),
+                    coupling.bending_exponent,
+                )
+    }
+
+    #[test]
+    fn the_old_switches_reproduce_step_2() {
+        for temperature in [1250.0, 1350.0, 1450.0, 1550.0, 1650.0] {
+            let coupling = with(&step2(), temperature);
+            for age in [0.0, 5.0, 20.0, 60.0, 100.0, 150.0] {
+                assert_eq!(
+                    coupling.slab_resistance(age),
+                    step2_slab_resistance(&coupling, age),
+                    "{temperature} {age}"
+                );
+            }
+            assert_eq!(coupling.drag, coupling.viscosity);
+            assert!(!coupling.bending_convergence);
+        }
+    }
+
+    #[test]
+    fn the_absolute_plate_is_korenagas() {
+        let reference = LidShape::of(REFERENCE_MANTLE_TEMPERATURE);
+        // Today's wet-to-dry transition, 50 km below the dry solidus (62 km): 112 km, deeper
+        // than the convective cap, so every slab bends as a 112 km plate today.
+        assert!((reference.absolute_reference() - 112e3).abs() < 1e3);
+        let today = at(REFERENCE_MANTLE_TEMPERATURE);
+        for age in [0.0, 5.0, 20.0, 60.0, 100.0, 150.0] {
+            assert_eq!(today.bending_resistance(age), today.bending_share, "{age}");
+        }
+        // 166 km at 1550 °C for every slab age: (166/112)³ ≈ 3.26 (Korenaga ~×3.4).
+        let hot = at(1550.0);
+        for age in [5.0, 20.0, 60.0, 100.0] {
+            let factor = hot.bending_resistance(age) / hot.bending_share;
+            assert!((3.1..3.4).contains(&factor), "{age} {factor}");
+        }
+        let warm = at(1450.0).bending_resistance(50.0) / today.bending_share;
+        assert!((1.8..2.0).contains(&warm), "{warm}");
+        // A cool mantle (1250 °C): the dry layer (85 km) is above the cap, so old slabs bend
+        // as the capped thermal plate, 100 km, young ones as the dry layer.
+        let cool = at(1250.0);
+        let old = cool.bending_resistance(100.0) / cool.bending_share;
+        let expected = math::powf(100e3 / reference.absolute_reference(), 3.0);
+        assert!((old - expected).abs() < 1e-9, "{old} {expected}");
+        assert!(cool.bending_resistance(5.0) < cool.bending_resistance(100.0));
+    }
+
+    #[test]
+    fn the_thermal_limit_makes_young_slabs_thin() {
+        let params = LithosphereParams {
+            bending_thermal_limit: true,
+            ..LithosphereParams::default()
+        };
+        let today = with(&params, REFERENCE_MANTLE_TEMPERATURE);
+        // A 10 Myr plate is ~40 km thick: (40/112)³ ≈ 0.05.
+        let young = today.bending_resistance(10.0) / today.bending_share;
+        assert!((0.03..0.08).contains(&young), "{young}");
+        // Plates older than ~80 Myr reach the 112 km of the dry layer.
+        assert_eq!(today.bending_resistance(100.0), today.bending_share);
+        // The hot mantle's thinner thermal lid is thinner still when young; old slabs reach
+        // the deeper dry layer only if they have cooled that far.
+        let hot = with(&params, 1550.0);
+        assert!(hot.bending_resistance(10.0) < today.bending_resistance(10.0));
+    }
+
+    #[test]
+    fn the_present_day_total_is_unchanged_by_a_and_b() {
+        // A and B without C: the slab coefficient at 1350 °C is today's, split into the
+        // mantle's part and the bending.
+        let params = LithosphereParams {
+            bending_scale: 1.0,
+            mantle_scale: 1.0,
+            ..LithosphereParams::default()
+        };
+        let today = with(&params, REFERENCE_MANTLE_TEMPERATURE);
+        assert!(today.bending_convergence);
+        for age in [5.0, 50.0, 120.0] {
+            assert!((today.slab_resistance(age) - 1.0).abs() < 1e-15, "{age}");
+            assert!((today.mantle_resistance() - 0.6).abs() < 1e-15);
+        }
+        assert_eq!(today.drag, 1.0);
+    }
+
+    #[test]
+    fn the_calibration_moves_resistance_from_the_mantle_into_bending() {
+        let params = LithosphereParams {
+            bending_scale: 2.0,
+            mantle_scale: 0.5,
+            ..LithosphereParams::default()
+        };
+        for temperature in [REFERENCE_MANTLE_TEMPERATURE, 1550.0] {
+            let scaled = with(&params, temperature);
+            let unscaled = with(
+                &LithosphereParams {
+                    bending_scale: 1.0,
+                    mantle_scale: 1.0,
+                    ..params.clone()
+                },
+                temperature,
+            );
+            assert!((scaled.drag - 0.5 * unscaled.drag).abs() < 1e-15);
+            assert!(
+                (scaled.mantle_resistance() - 0.5 * unscaled.mantle_resistance()).abs() < 1e-15
+            );
+            assert!(
+                (scaled.bending_resistance(30.0) - 2.0 * unscaled.bending_resistance(30.0)).abs()
+                    < 1e-12
+            );
+        }
+        // At the reference: bending 2 × 0.4, mantle 0.5 × 0.6, drag 0.5.
+        let today = with(&params, REFERENCE_MANTLE_TEMPERATURE);
+        assert!((today.slab_resistance(40.0) - (0.8 + 0.3)).abs() < 1e-15);
+    }
+
+    #[test]
+    fn continents_can_keep_todays_strength() {
+        let params = LithosphereParams {
+            lid_continents: false,
+            ..LithosphereParams::default()
+        };
+        let hot = with(&params, 1550.0);
+        assert_eq!(hot.lid.strength_factor_for(true), 1.0);
+        assert!(hot.lid.strength_factor_for(false) < 0.8);
+        let old = at(1550.0);
+        assert_eq!(old.lid.strength_factor_for(true), old.lid.strength_factor());
     }
 
     #[test]
@@ -668,7 +1001,7 @@ mod tests {
 
     #[test]
     fn the_hot_lid_is_thinner_but_stiffer_in_bending_when_young() {
-        let hot = at(1550.0);
+        let hot = with(&step2(), 1550.0);
         let strength = hot.lid.strength_factor();
         assert!((0.7..0.8).contains(&strength), "{strength}");
         assert!(hot.lid.bending_factor(10.0) > 1.6);

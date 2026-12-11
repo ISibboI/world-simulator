@@ -141,7 +141,7 @@ impl StrengthTerms {
             1.0
         };
         Self {
-            thermal: lid_strength(crust.strength_age(time), lid),
+            thermal: lid_strength(crust.strength_age(time), lid, crust.is_continental_origin()),
             thinning,
         }
     }
@@ -154,13 +154,14 @@ pub fn thermal_strength(age: f64) -> f64 {
 }
 
 /// [`thermal_strength`] over a mantle whose lithosphere is `lid` times as thick as over
-/// today's (see [`Lid::strength_factor`]), at most 1.
-pub(super) fn lid_strength(age: f64, lid: Lid) -> f64 {
+/// today's (see [`Lid::strength_factor`]), at most 1; `continental` for continental-origin
+/// lithosphere (see [`Lid::strength_factor_for`]).
+pub(super) fn lid_strength(age: f64, lid: Lid, continental: bool) -> f64 {
     let strength = thermal_strength(age);
     if lid == Lid::REFERENCE {
         strength
     } else {
-        (strength * lid.strength_factor()).min(1.0)
+        (strength * lid.strength_factor_for(continental)).min(1.0)
     }
 }
 

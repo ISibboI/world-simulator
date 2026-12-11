@@ -565,7 +565,11 @@ impl Simulation {
     /// it carries less weak crust over the same mantle lid (passive margins are strong).
     pub(super) fn sheet_strength(&self, crust: &Crust) -> f64 {
         let mut strength = super::weak_zones::combine_strength(
-            super::weak_zones::lid_strength(crust.strength_age(self.time), self.coupling().lid),
+            super::weak_zones::lid_strength(
+                crust.strength_age(self.time),
+                self.coupling().lid,
+                crust.is_continental_origin(),
+            ),
             1.0,
             crust.orogenic,
             crust.rifted,
@@ -659,11 +663,18 @@ impl Simulation {
             if boundary.kind != BoundaryKind::Ridge {
                 force[cell] += self.boundary_force(boundary);
             }
-            let resistance = self.slab_resistance(boundary);
+            let (resistance, bending) = self.slab_resistances(boundary);
             if resistance > 0.0 {
                 let mantle = balance.mantle_velocity[cell];
                 let speed = (velocity(boundary.plate, r) - mantle).dot(boundary.normal);
                 force[cell] -= boundary.normal * (resistance * speed);
+            }
+            if bending > 0.0 {
+                // The bending resists the convergence, on both plates (as in the torque balance).
+                let relative = velocity(boundary.plate, r) - velocity(boundary.other, r);
+                let resisting = boundary.normal * (bending * relative.dot(boundary.normal));
+                force[cell] -= resisting;
+                force[boundary.neighbor as usize] += resisting;
             }
             let k = 0.5 * params.basal_drag * params.boundary_coupling_width * length_per_cell;
             if k > 0.0 {
@@ -777,6 +788,7 @@ impl Simulation {
                     * super::weak_zones::lid_strength(
                         crusts[cell as usize].strength_age(self.time),
                         self.coupling().lid,
+                        crusts[cell as usize].is_continental_origin(),
                     );
                 force[cell as usize] -= g * (scale * thickness);
             }

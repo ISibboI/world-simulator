@@ -259,7 +259,9 @@ pub struct TectonicParams {
     pub max_slab_length: f64,
     /// Speed (cm/yr) at which slab resistance balances full slab pull of reference-age
     /// lithosphere: the fastest that slab pull alone can move a plate towards its trench
-    /// relative to the mantle. Earth's fastest subducting plates move at ~8–10 cm/yr.
+    /// relative to the mantle. Earth's fastest subducting plates move at ~8–10 cm/yr. With the
+    /// scales of the present-day calibration (`lithosphere.bending_scale`,
+    /// `lithosphere.mantle_scale`) other than 1, it is the speed at the unscaled coefficients.
     pub slab_sinking_speed: f64,
     /// A decaying slab shorter than this (m) has broken off: the trench stops acting.
     pub min_slab_length: f64,

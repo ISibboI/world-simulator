@@ -1979,6 +1979,14 @@ mod tests {
             "lithosphere.lid=0",
             "--set",
             "lithosphere.arc_melt=0",
+            "--set",
+            "lithosphere.bending_convergence=0",
+            "--set",
+            "lithosphere.bending_absolute=0",
+            "--set",
+            "lithosphere.bending_scale=1",
+            "--set",
+            "lithosphere.mantle_scale=1",
         ]);
         let mut planet = crate::build_planet(&cli).unwrap();
         for _ in 0..STEPS {
