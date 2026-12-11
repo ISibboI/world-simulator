@@ -189,9 +189,10 @@ impl Layers {
     /// floor `residual`) that has left as melt, `e / (e + P)` with `e` the extracted melt and
     /// `P` the fertile source it still has; 0 for a fertile layer, 1 for one drained to the
     /// floor by melting. On the scale of the melt fraction
-    /// ([`super::eclogite::felsic_melt_fraction_at`]). Material at or below the floor (basalt,
-    /// cumulates, granulite) mixed in changes neither, so it leaves the depletion as it is;
-    /// fertile felsic material dilutes it.
+    /// ([`super::eclogite::felsic_melt_fraction_at`]). Granulite at the floor mixed in changes
+    /// neither, so it leaves the depletion as it is; material below the floor (basalt,
+    /// cumulates) lowers the fertile source (it is clamped at 0 per layer), which only raises
+    /// the depletion and suppresses melting; fertile felsic material dilutes it.
     pub fn depletion_of(&self, index: usize, residual: f64) -> f64 {
         let extracted = self.extracted[index];
         let fertile = self.fertile_source_of(index, residual);
@@ -322,12 +323,31 @@ impl Layers {
     /// Removes `amount` (a fraction of the column's mass) of mafic material from the layer
     /// `index`, at most its mafic part; returns the fraction removed. The column's mass falls by
     /// it, its felsic mass stays.
-    pub fn remove_mafic(&mut self, index: usize, amount: f64) -> f64 {
+    ///
+    /// Losing eclogite creates no fertile rock, but on the composition scale the layer's fertile
+    /// source (see [`Layers::fertile_source_of`], above the floor `residual`) rises by up to
+    /// `residual / (1 − residual)` per unit of mafic mass removed: the felsic part of the
+    /// refractory granulite whose mafic part foundered would read as fertile. That rise is
+    /// recorded as extracted melt (it is refractory, #267 evaluation), so for melt fractions up
+    /// to 1/2 foundering never adds melt a layer can give up (it lowers it by at most
+    /// `(1 − 2F)` times the rise). Exact bookkeeping would need a separate refractory felsic
+    /// quantity.
+    pub fn remove_mafic(&mut self, index: usize, amount: f64, residual: f64) -> f64 {
         let mut profile = self.profile::<{ MAX_LAYERS }>(1.0);
         let mafic = (profile.mass[index] - profile.felsic[index]).max(0.0);
         let amount = amount.clamp(0.0, mafic);
+        let source = |mass: f64, felsic: f64| {
+            if residual >= 1.0 {
+                0.0
+            } else {
+                ((felsic - residual * mass) / (1.0 - residual)).max(0.0)
+            }
+        };
+        let before = source(profile.mass[index], profile.felsic[index]);
         // The extracted melt stays with the felsic material, all of which stays.
         profile.mass[index] -= amount;
+        let after = source(profile.mass[index], profile.felsic[index]);
+        profile.extracted[index] += (after - before).max(0.0);
         if profile.total() > 0.0 {
             *self = profile.to_layers(MAX_LAYERS);
         } else {
@@ -877,7 +897,7 @@ mod tests {
         assert!((moved - 0.39 * LOWER_FELSIC).abs() < 1e-12);
         assert!((layers.felsic() - CONTINENTAL_FELSIC).abs() < 1e-12);
         assert_eq!(layers.bottom_felsic(), 0.0);
-        let removed = layers.remove_mafic(1, 0.1);
+        let removed = layers.remove_mafic(1, 0.1, LOWER_FELSIC);
         assert!((removed - 0.1).abs() < 1e-12);
         assert!((layers.felsic() * 0.9 - CONTINENTAL_FELSIC).abs() < 1e-12);
     }

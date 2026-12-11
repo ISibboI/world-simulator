@@ -430,7 +430,9 @@ pub fn felsic_melt_fraction_at(params: &EclogiteParams, temperature: f64) -> f64
         return 0.0;
     }
     let overstep = ((temperature - params.felsic_solidus) / params.felsic_melting_range).min(1.0);
-    params.felsic_melt_onset + (params.felsic_melt_fraction - params.felsic_melt_onset) * overstep
+    // The largest fraction is at least the onset (the curve never falls with temperature).
+    let largest = params.felsic_melt_fraction.max(params.felsic_melt_onset);
+    params.felsic_melt_onset + (largest - params.felsic_melt_onset) * overstep
 }
 
 /// Felsic melting at the base of hot crust (#267) for `dt` Myr: with a linear geotherm from
@@ -449,7 +451,9 @@ pub fn felsic_melt_fraction_at(params: &EclogiteParams, temperature: f64) -> f64
 /// added to `e` ([`EclogiteParams::depletion`]). At a constant temperature the layer gives up
 /// `F S` and then nothing; it melts again only when it gets hotter or fertile material is
 /// mixed in (dehydration melting exhausts the hydrous minerals, the residue is refractory until
-/// hotter). Basalt, cumulates or granulite mixed in change neither `P` nor `e`. Without
+/// hotter). Granulite at the floor mixed in changes neither `P` nor `e`; basalt or cumulates
+/// lower `P` (it is clamped at 0 per layer), which only suppresses melting; foundering records
+/// the apparent rise of `P` as extracted ([`super::Layers::remove_mafic`]). Without
 /// depletion the layer gives up `F(T) P (1 − e^{−dt/t_seg})` every step and drains.
 ///
 /// The melt crystallises in the same column (in the top layer), so the latent heat it took at
@@ -590,7 +594,11 @@ pub(super) fn founder(
     }
     let before = *crust;
     let removed = eclogite.map(|thickness| thickness * fraction);
-    let foundered = crust.remove_mafic(&removed, MAFIC_DENSITY.max(crust.density));
+    let foundered = crust.remove_mafic(
+        &removed,
+        MAFIC_DENSITY.max(crust.density),
+        params.residual_felsic,
+    );
     let melt = foundered * mafic_melt_fraction(params, temperature);
     // The tonalitic melt crystallises in the column too: no net latent heat (see
     // `melt_felsic`).
@@ -1078,6 +1086,55 @@ mod tests {
             4,
         );
         assert!(melt_felsic(&params, &mut mixed, 1.0).0 > 1e-3 * mass);
+    }
+
+    /// Foundering and basalt create no melt (#267 evaluation): a layer that has given up the
+    /// melt of its temperature melts no more after mafic mass foundered from it or basalt was
+    /// mixed into it, and its depletion does not fall.
+    #[test]
+    fn foundering_and_basalt_do_not_refertilise() {
+        let params = EclogiteParams::default();
+        let residual = params.residual_felsic;
+        // A mafic-rich lower layer (0.4 felsic) entirely above 950 °C.
+        let mut crust = Crust {
+            layers: Layers::from_parts(&[(0.5, 0.9), (0.5, 0.4)]),
+            moho_temperature: 2000.0,
+            ..continent(40e3, 1000.0)
+        };
+        for _ in 0..60 {
+            melt_felsic(&params, &mut crust, 1.0);
+        }
+        let column = crust.thickness * crust.density;
+        assert!(melt_felsic(&params, &mut crust, 1.0).0 < 1e-12 * column);
+        let depletion = crust.layers.bottom_depletion(residual);
+        assert!((depletion - 0.5).abs() < 1e-9, "{depletion}");
+        // Foundering takes most of the bottom layer's mafic mass (its felsic fraction rises far
+        // above the floor).
+        let mut foundered = crust;
+        let mafic = foundered.layers.share(1) * (1.0 - foundered.layers.bottom_felsic());
+        let mut thickness = [0.0; MAX_LAYERS];
+        thickness[1] = 0.8 * mafic * foundered.thickness;
+        let removed = foundered.remove_mafic(&thickness, foundered.density, residual);
+        assert!(removed > 0.0);
+        assert!(foundered.layers.bottom_felsic() > crust.layers.bottom_felsic() + 0.1);
+        assert!(foundered.layers.bottom_depletion(residual) >= depletion - 1e-12);
+        let mass = foundered.thickness * foundered.density;
+        assert!(melt_felsic(&params, &mut foundered, 1.0).0 < 1e-12 * mass);
+        // Basalt mixed into the bottom layer.
+        let mut basalt = crust;
+        let mut added = Layers::from_parts(&[(0.5, 0.9), (0.5, 0.0)]);
+        added.merge_to(2);
+        basalt.layers.add(
+            column,
+            0.2 * column,
+            &added,
+            crate::tectonics::Placement::Mixed,
+            2,
+        );
+        assert!(basalt.layers.bottom_depletion(residual) >= depletion - 1e-12);
+        // The geometry is unchanged (both stacks split in halves), so only the composition
+        // could make it melt; the fresh granite in the top layer does not melt.
+        assert!(melt_felsic(&params, &mut basalt, 1.0).0 < 1e-12 * column);
     }
 
     /// Below the solidus nothing melts, even fertile crust at the base of a column at 800 °C.

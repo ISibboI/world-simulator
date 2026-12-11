@@ -23,6 +23,10 @@ LOG_KEYS = [
     "land %",
     "Moho °C (> 50 km)",
     "bottom layer depletion (cont.)",
+    "Moho °C (cont.)",
+    "sea level m",
+    "highest land m",
+    "conversion net Gt/yr",
 ]
 DUMP_KEYS = [
     "continental volume (km·cells)",
@@ -32,6 +36,11 @@ DUMP_KEYS = [
     "bottom layer felsic (cont., dumps)",
     "bottom layer felsic, by its mass (cont., dumps)",
     "Moho °C of continental > 50 km (dumps)",
+    "felsic of continental (true units)",
+    "continental > 50 km %",
+    "continental > 60 km %",
+    "> 75 km %",
+    "> 80 km %",
 ]
 
 
@@ -44,7 +53,9 @@ def per_seed(run):
         snaps, _ = parse_log(seed / "log.txt")
         late = [s for s in snaps if 500 <= s["t"] <= 1000]
         for k in LOG_KEYS:
-            v = [s[k] for s in late if k in s]
+            # Logs before 2026-12-11 print 0 °C for the Moho of crust > 50 km when there is
+            # none (newer ones "none", not matched): skipped, as in analyse.py.
+            v = [s[k] for s in late if k in s and not (k == "Moho °C (> 50 km)" and s[k] == 0)]
             if v:
                 values["log: " + k] = st.mean(v)
         dump_values = {}
