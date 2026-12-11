@@ -412,3 +412,127 @@ comparable.
   no longer amplified (each portion melts once per temperature) but not separately measured.
 - Columns are ~110 km cell means; layer temperatures are judged at their middle on a linear
   geotherm.
+
+## 11. Restite per layer, melt onset 10% (Sebastian 2026-12-11)
+
+Sebastian decided: track the restite per layer, so that melting leaves a residue of the right
+composition, make the foundering bookkeeping exact, and start the melt fraction at 10% at
+800 °C. Plan (with its review): `plan-restite.md`; evaluation: `evaluation-rs.md`; tables:
+`table-rs.md`.
+
+**What changed** (bce6bd6)
+- **Each layer carries its restite** `r` (part of its felsic fraction `f`) and the melt its
+  restite has given up `e` (degree `D = e/(r + e)`); `f − r` is fertile felsic material. All
+  extensive, carried by mixing, merges (Ward's criterion now in the felsic and restite
+  fractions), placements and removal exactly like the felsic mass.
+- **Melting** (`Layers::melt`): the share `1 − e^{−dt/t_seg}` of the fertile material is
+  processed per step; of `q` processed, `F q` melts and `(1 − F) q` stays as restite of degree
+  `F`; the restite gives up `max(0, F(r + e) − e)` more, i.e. only when heated past the
+  temperature it last melted at. The melt rises into the top layer as fertile material.
+  Literature: fluid-absent melts are granitic (~70–75 wt% SiO₂, little Fe–Mg; Clemens &
+  Vielzeuf 1987; Vielzeuf & Holloway 1988; Patiño Douce & Johnston 1991; Vielzeuf & Montel 1994);
+  residues are granulites (garnet ± sillimanite/kyanite or orthopyroxene, plagioclase, quartz),
+  by mass balance ~61–64 wt% SiO₂ and Fe–Mg-rich.
+- **How restite maps onto the model:** it counts as **felsic** for the classification, the
+  felsic budget and the radiogenic heat (the melt carried its K, U, Th up within the same
+  column, and the model's heat reads the column's bulk felsic mass), it **does not founder**
+  (quartz- and plagioclase-bearing restites stay at or below mantle density; Jull & Kelemen
+  2001, Behn & Kelemen 2006, Hacker et al. 2011), density is not composition-dependent in this
+  model, and eroded restite becomes fertile sediment again (weathering rehydrates it; it does
+  not regain its K, named).
+- **Foundering is exact:** it removes mafic mass only and leaves the fertile material, the
+  restite and `e` as they are, so it cannot make a layer fertile. The `f_res` floor, the
+  `eclogite.residual_felsic` parameter, the 6e14d71 patch and the `eclogite.depletion` switch
+  (with no memory it would have drained the start granulite) are gone.
+- **Refractory crust by construction:** the start continents' lower layer and the lower part of
+  arc crust (`Layers::differentiated`: cumulates of 0.2) have their felsic part as restite at
+  degree 0.5 (`REFRACTORY_DEGREE`, the default largest melt fraction), so they never melt on
+  the curve (they do if `felsic_melt_fraction` is raised above 0.5).
+- **Melt fraction:** `felsic_melt_onset` 0.1 (was 0.2): 10% just above 800 °C, linear to 50% at
+  950 °C.
+- Log: bottom-layer restite, the restite's degree, the melt from restite; dump: `bottom_restite`,
+  `layer_parts` (per layer share:felsic:restite:extracted); viewer "Crust layers" row shows the
+  bottom layer's restite; history codec **v22** on this branch (main is at v22 too, so a merge
+  with main needs renumbering to v23); state hash includes the restite.
+- Tests: conservation of mass, felsic, restite and extracted melt through random mixing,
+  placements, merges, erosion, thinning from below, foundering and melting
+  (`restite_and_extracted_melt_are_conserved`); the residue after melting (`melting_leaves_restite`,
+  `hot_layer_gives_up_its_melt_fraction_once`: a fertile layer of 0.9 at ≥ 950 °C ends as
+  0.55 of its mass, all its felsic part restite of degree 0.5); no re-fertilisation
+  (`foundering_and_basalt_do_not_refertilise`, `depleted_layers_do_not_melt_again`); the onset
+  (`felsic_melt_fraction_curve`: 0.1 just above 800 °C, 0.3 at 875 °C); the refractory start
+  crust (`refractory_granulite_does_not_melt`); metasediment taken from the fertile part.
+
+**Run `rs`:** 8 seeds × 1000 Myr as pm2 (`--duration 1000 --snapshot-interval 100
+--cell-dump`, GitHub runners), compared with pm2, k4d and main; per-seed means 500–1000 Myr,
+exact Mann–Whitney U and Wilcoxon paired by seed, Holm over the ~25 metrics.
+
+| | main | k4d | pm2 | **rs** |
+|---|---|---|---|---|
+| felsic melt moved up, Gt/yr | – | 12.7 | 2.08 | **2.08** |
+| … at the largest melt fraction (≥ 950 °C) | – | – | 1.34 | **1.11** |
+| … from restite melting again | – | – | – | **0.37** |
+| continental volume at 1000 Myr | −3.4% | −11.4% | −9.8% | **−10.5%** |
+| felsic fraction of continental crust | 0.608¹ | 0.651 | 0.645 | **0.642** |
+| eclogite foundering, Gt/yr | 1.36 | 2.53 | 1.90 | **1.79** |
+| bottom layer felsic (dumps; by its mass) | – | 0.28 (0.26) | 0.40 (0.35) | **0.40 (0.34)** |
+| … of it restite / fertile (by mass) | – | – | – | **0.27 / 0.07** |
+| bottom layer silica index (by mass) | – | – | – | **0.25–0.34**² |
+| layers 1–4 of 4: felsic / restite | – | – | – | **0.81/0.11, 0.59/0.29, 0.53/0.33, 0.39/0.29** |
+| restite in continental crust (0 / 500 / 1000 Myr) | – | – | – | **0.078 / 0.18 / 0.23** |
+| continental crust > 50 km, % of cells | 0.82 | 0.65 | 0.52 | **0.40** |
+| > 60 / > 70 km / at the 75 km cap, % of cells | 0.028 / 0.0003 / 0 | 0.034 / 0.007 / 0.003 | 0.028 / 0.010 / 0.004 | **0.018 / 0.005 / 0.001** |
+| thickest column, km | 58.6 | 65.8 | 66.0 | **64.3** |
+| plateau episodes: seeds with > 500 cells > 50 km in a dump | 8 | 4 | 5 | **6** |
+| highest land, m | 2903 | 3374 | 3573 | **3437** |
+| sea level (dry offset), m | 836 | 766 | 785 | **787** |
+| land % | 21.4 | 22.6 | 22.7 | **21.8** |
+| Moho of continental crust / of crust > 50 km, °C | – | 586 / 824 | 600 / 826 | **586 / 811** |
+| runtime (GitHub), s | 1112 | 1212 | 1349 | **1340** |
+
+¹ main has no felsic fraction (continental-type share × 0.63). ² Silica index: fertile felsic
+at 1, mafic at 0, restite at its mass-balance silica for its degree (source 66.6 wt% SiO₂, melt
+72.5); it scores the start granulite (which stands for 0.2 on the silica scale) at 0.13, so
+0.25 is a lower bound and the felsic fraction 0.34 an upper bound.
+
+**Results**
+- **The residue is now labelled; the composition the model uses did not change.** The bottom
+  layer is still 0.40 felsic (0.34 by mass, pm2 0.35, p = 0.96), but about 80% of that is now
+  restite (0.27) and only 0.07 fertile. On a silica scale it is 0.25–0.34, at or somewhat above
+  Earth-like lower crust (~0.2–0.3). The rest of the gap to Rudnick & Gao's 0.2 is the absence of
+  mafic material, not the residue: a felsic restite is intermediate in silica (~61–64 wt%) and
+  cannot make a lower crust of 53 wt% by itself. Since restite counts as felsic for density,
+  heat and foundering (by physics, above), nothing else reads the label except melting and the
+  merge order.
+- **Nothing physical changed detectably against pm2.** Melt flux (2.08 against 2.08 Gt/yr,
+  p = 0.65), volume, felsic fraction, foundering, land, relief, sea level, thickness
+  statistics (> 70 km 0.005% against 0.010%, p = 0.13; at the cap 0.001% against 0.004%,
+  p = 0.13), plateau episodes and Moho temperatures are within noise; after Holm only the
+  bottom-layer "depletion" differs (0.47 against 0.33), a change of definition (it now includes
+  the start granulite at 0.5 by construction). The power is low: per-seed trajectories
+  decorrelate between the codes (seed 6's melt 5.6 → 2.0 Gt/yr, seed 4's 2.3 → 4.1), so the
+  smallest detectable change in the flux is about ±100%. Main still keeps more volume
+  (−3.4% against −10.5%, MW 0.007).
+- **Two changes are confounded:** the lower onset (less melt at 800–950 °C) and dropping the
+  floor (all felsic material of a mixed layer fertile, more melt) pull in opposite directions;
+  the net flux is unchanged. 0.37 Gt/yr (18%) of the melt is restite melting again when heated.
+- **Restite accumulates:** 0.078 of continental mass at the start (the start granulite), 0.18
+  at 500 Myr, 0.23 at 1000 Myr, still rising but slower — about a third of the felsic-derived
+  material. It lumps the start granulite (≤ 0.078), the felsic part of arc cumulates (refractory
+  by construction; ~25% of the production by a rough estimate) and true melt residue (roughly
+  10–15% of continental mass, the high end of plausible for crust that is hot and reworked).
+  Stacking and merges bring ~0.10 restite into the top layer (which stands for upper and middle
+  crust, ~45% of the mass), where it never melts.
+- **Runtime:** unchanged (GitHub 1340 against 1349 s; runner batches vary).
+
+**Caveats**
+- One degree per layer for all its restite (conservative: never more melt than separately
+  tracked restites); the start granulite at degree 0.5 suppresses the remelting of new restite
+  mixed into the same layer below 950 °C.
+- Arc cumulates are refractory by construction, so their dehydration melting (amphibolite →
+  tonalite, 850–1000 °C; Rapp & Watson 1995) is not a source of felsic melt here (only
+  foundering eclogite melts).
+- Heat counts restite as felsic with a fixed depth profile, so melt moving up never cools the
+  Moho (the stabilising effect of differentiation is missing; pre-existing).
+- No global restite ledger; conservation is verified by unit tests.
+- Columns are ~110 km cell means; layer temperatures at their middle on a linear geotherm.
