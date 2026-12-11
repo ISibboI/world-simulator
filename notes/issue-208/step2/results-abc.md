@@ -11,28 +11,43 @@ bootstrap). Code: e68fb66 (runs), f0ef652 (+ a doc link).
 heat loss, but A has a side effect that rules it out as a default as it stands: it destroys the
 continents.**
 
-- **Heat loss and mantle temperature: still classical, less so.** With the drag following the
-  viscosity (the default), ABC's mantle cools 1550 → 1468 °C in 1000 Myr (step 2: 1424, base:
-  1513); the apparent exponent of the fixed-mantle sweep is n ≈ 3.2 (step 2: 3.1 over the same
-  1350–1550 °C), classical. **The sea floor goes Korenaga's way**: it gets *older* in a hot mantle
-  (evolving: 75 Myr against step 2's 32 and base's 61), and the convergence at trenches falls
-  with T_p (power diagnostic: 3.3 cm/yr at 1350 °C, 1.0 at 1550 °C). The loss still rises,
-  because the ocean grows as the continents disappear and its floor is hotter.
+- **Fixed-mantle sweep (drag following the viscosity, the default): still classical.** n ≈ 3.2
+  for the loss and 2.0 for the loss per oceanic area (step 2: 3.1 / 2.5 over the same
+  1350–1550 °C); the sea floor is younger at 1550 than at 1350 °C (45 against 62 Myr).
+- **Evolving runs: the mantle cools less than in step 2 (1468 °C at 1000 Myr; step 2 1424, base
+  1513), but this is confounded by the lost continents** (evaluation M4): the sea floor is
+  *older* than base's (75 against 61 Myr) and the heat flow per oceanic area is *lower* (129
+  against 137 mW/m²); the extra loss (+9.6 TW against base) comes from ~1.4× more ocean area once
+  the continents are gone, not from faster spreading. Neither "classical" nor "Korenaga" fits
+  this run; it is a different planet. In the diagnostic the convergence at trenches falls with
+  T_p (3.3 cm/yr at 1350 °C, 1.0 at 1550 °C).
 - **Without the drag's viscosity, ABC is Korenaga-like.** `abc-nodrag`: the mantle *warms* for
   ~300 Myr (1550 → 1559 °C) and is at 1529 °C at 1000 Myr (base 1513, Holm p 0.03); the sea floor
   is 107 Myr old (base 61); the sweep's loss per oceanic area falls with T_p (n = −0.37, 90%
   −0.56…−0.16: Korenaga's sign), the loss itself is flat (n = 0.32).
 - **The side effect: continental crust is consumed** in every ABC variant: 34% → **6–12%** of the
-  surface (mean over 200–1000 Myr; base 34%, step 2 31%), felsic crust 16.6 → **4.4–9.2** ×10⁹ Gt.
+  surface (mean over 200–1000 Myr; base 34%, step 2 31%), **1.5–5.2% at 1000 Myr** in abc
+  (4–7% in abc-nodrag), felsic crust 16.6 → **4.4–9.2** ×10⁹ Gt (mean; 1.3 at 1000 Myr in abc),
+  land 1–5% at the end. It starts also at today's mantle (1350 °C sweep after 300 Myr:
+  continental 35.5% step 2, 31.8% A and low, 28.1% central, 25.9% tl, 23.0% high: A starts it,
+  C's larger bending makes it worse, B alone does nothing).
   The attribution sweeps put it on **A** (A only at 1550 °C: 10.8% continental after 300 Myr; B
   only: 31.7%; step 2: 30.4%). The crust budget shows how (1550 °C sweeps, 200–300 Myr): collision consumption 405 Gt/yr with A
   only against 173 with B only and 245 in step 2, and "additions lost" (stacked crust above the
   thickness cap, delaminated) 50 Gt/yr against 1–3. A's force pair
   transmits the slab's pull across every trench to the overriding plate, which is pushed into
-  its other neighbours; continents are crushed and stacked beyond the cap. The bending in A is
-  also no longer a resistance to the plates' motion over the mantle, so in a hot, soft mantle the
-  whole lithosphere spins: net rotation ~12 cm/yr at 1550 °C (diagnostic), mean speeds of
-  10–16 cm/yr in the mantle frame (with only ~1–4 cm/yr of convergence).
+  its other neighbours; continents are crushed and stacked beyond the cap. Over 100–300 Myr of abc against
+  base: collision stacking 227–327 against 16–39 Gt/yr, eclogite foundering −25…−42 against
+  −1…−3, continental denudation 26–29 against 5–10 Gt/yr (evaluation); abc-nodrag goes the same
+  way mainly through sediment subduction and foundering. The bending in A is also no longer a
+  resistance to the plates' motion over the mantle, so in a hot, soft mantle the whole
+  lithosphere spins: net rotation ~12 cm/yr at 1550 °C (diagnostic), mean speeds of 10–16 cm/yr
+  in the mantle frame, only ~3.7 cm/yr after removing the net rotation, and ~1–4 cm/yr of
+  convergence. **The "mean speed" of the ABC runs with the drag on is mostly net rotation and is
+  no evidence for either direction.**
+- **The plates' deformation runs away with A** (evaluation M3): the sheet's deformation speed
+  rms 18 cm/yr in abc (base 0.7, step 2 3.0), peaks of ~1000 cm/yr, ~4 unconverged sheet solves
+  per snapshot (base 0); the same in A only at 1550 °C.
 - **#272:** at 1350 °C the loss is unchanged by construction (41.6 against 41.5 TW).
 
 So the honest answer for this rheology: B and C alone do not change the direction (B only: n =
@@ -118,13 +133,14 @@ climate and carbon are invalid from there; the table includes it.
 - **abc against step 2:** T_p **+44 K**, loss at T_ref −5.3 TW, age +43 Myr (all Holm 0.031):
   ABC moves the model towards Korenaga relative to step 2, but not past base.
 - **abc-nodrag against base:** T_p **+16 K** (Holm 0.031), age +46 Myr (0.031), loss at T_ref
-  and speed n.s.; continental −22 points. Against nodrag (step 2's law with the drag off): T_p +18 K, age +49 Myr (Holm 0.031 each).
+  and speed n.s.; continental −22 points. This is the only variant that leans Korenaga, and it
+  loses its continents too. Against nodrag (step 2's law with the drag off): T_p +18 K, age +49 Myr (Holm 0.031 each).
 - **The bracket:** low, central and high all cool the mantle about alike (1454–1468 °C); the share
   does not decide the direction. The thermal limit (abc-tl) also cools it (1453 °C) and leaves
   9 plates (the lithosphere coalesces when young slabs barely bend).
-- **Lid strength off on continents (abc-nolidc):** no measurable effect on the continents
-  (6.6% against 6.4%) — A's loss of continents swamps it; the decision stays open but is not
-  testable on top of A.
+- **Lid strength off on continents (abc-nolidc):** without the failed seed 5, no measurable
+  effect (7 seeds against abc: continental −0.3 points p 0.73, felsic p 0.92, T_p +7 K p 0.11) —
+  A's loss of continents swamps it; the decision stays open but is not testable on top of A.
 
 ## Fixed-mantle sweep (4 seeds × 300 Myr, means 200–300 Myr; n by OLS, 90% seed bootstrap)
 
@@ -135,14 +151,17 @@ climate and carbon are invalid from there; the table includes it.
 | **abc** | 41.6 / 62 / 4.2 / 30% | 65.0 / 45 / 13.7 / 17% | **3.19 (2.90…3.52)** classical | 1.97 (1.55…2.43) |
 | **abc-nodrag** | = abc | 43.5 / 85 / 3.6 / 23% | **0.32 (0.11…0.60)** neutral | **−0.37 (−0.56…−0.16) Korenaga** |
 | abc-low | 41.0 / 62 / 4.3 / 33% | 64.7 / 41 / 13.8 / 14% | 3.30 | 1.50 |
-| abc-high | 39.2 / 72 / 4.0 / 26% | 69.5 / 40 / 12.7 / 19% | 4.11 | 3.52 |
+| abc-high‡ | 39.4 / 74 / 3.9 / 25% | 69.5 / 40 / 12.7 / 19% | 4.17 | 3.54 |
 | abc-tl | 40.4 / 65 / 4.6 / 29% | 61.0 / 49 / 15.8 / 11% | 2.97 | 1.36 |
 | A+B (no C) | 40.9 / 55 / 4.4 / 33% | 56.0 / 53 / 10.8 / 14% | 2.23 | 0.46 |
 | A only | = A+B | 62.1 / 48 / 13.1 / 11% | 2.96 | 0.91 |
 | B only | = step 2 | 60.8 / 33 / 7.4 / 32% | 2.74 | 2.31 |
 | mantle part on convergence (S4) | 42.2 / 60 / 4.5 / 27% | 62.9 / 48 / 12.2 / 15% | 2.86 | 1.83 |
 
-(step 2 and off over 1350–1550 °C, as the new sweeps; n over 1350–1650 °C was 3.28 / 0.77.)
+(step 2 and off over 1350–1550 °C, as the new sweeps; n over 1350–1650 °C was 3.28 / 0.77.
+‡ without seed 2 at 1350 °C, whose climate failed at ~250 Myr, inside the window.) With 4 seeds
+the smallest exact sign-flip p is 0.125 and the seed bootstrap has 35 distinct resamples: the
+intervals are too narrow and the sweep's direction calls are **descriptive only** (evaluation S4).
 
 - β (`Nu ∝ Ra^β`) has the sign of n: positive (classical) for every variant with the drag's
   viscosity; for abc-nodrag the loss is flat and the loss per oceanic area falls (β < 0).
@@ -173,29 +192,53 @@ climate and carbon are invalid from there; the table includes it.
 - Large scatter between calibrations at 1550 °C (low: 4.1 cm/yr convergence, tl: 10.9): 2 seeds,
   a 100 Myr window, and plate reorganisations; read as indicative only.
 
-## A bug found (not caused by the coupling's physics)
+## A bug found (triggered by the new runs)
 
 Two of the ~100 new seed runs (abc-nolidc seed 5 at 137 Myr; sweep-abc-high-1350 seed 2) lost
 the whole ocean for one step: the surface hydrology classified the ocean as a closed
 depression ("sea-fed lakes … 1.58e9 km³ poured over sills", ocean volume 1.6e9 → 6e5 km³), the
-climate froze and the carbon budget turned NaN. The tectonic state was normal (reproduced
+climate failed (global temperature 4.9e6 °C at 200 Myr in abc-nolidc seed 5, 5.8e270 °C in
+sweep-abc-high-1350 seed 2) and the carbon budget turned NaN. Both seeds are excluded from the
+corrected numbers (‡; abc-nolidc with 7 seeds); the diagnostic run c1550oneside seed 1 failed
+the same way. The tectonic state was normal (reproduced
 locally with the same state hash; elevation −6.8…+4.7 km the step before). It is a fragility of
 the lake/ocean detection, triggered by the new runs' topography (few continents, a ring of
 high crust?); none of the 136 earlier seed runs hit it. Worth its own issue.
+
+## Changes after the evaluation
+
+An independent evaluation (fresh agent, diff and raw data, not these notes; it recomputed the
+sweep and evolving tables from the logs, which agree) found the code correct (signs, torques,
+symmetric positive semi-definite blocks, power k u², no double counting; old behaviour
+reproduced, sweep-b-1350 = sweep-step2-1350 seed for seed) and these points, taken in:
+- M1: the continents fall at 1350 °C too, and C's larger bending worsens it (Answer);
+- M2: the mean speed with the drag on is mostly net rotation (Answer);
+- M3: the failed seeds are excluded, and the sheet's runaway deformation is reported;
+- M4: the evolving abc's cooling is confounded by the lost continents, not classical by itself;
+- S2: the force on the overriding plate is a modelling choice (Caveats);
+- S3: today's state is only marginally comparable after the recalibration (300 Myr sweep: age
+  +10%, plates +19%, continental −16% and falling);
+- S4: the 4-seed sweeps are descriptive.
+
+Not done: the two extra unit tests of plan F1 (torque pair, equal rotations) beyond the
+behavioural test `bending_resists_the_convergence_on_both_plates`.
 
 ## Caveats
 
 - The power diagnostic and the calibration use 2–4 seeds and a 100–200 Myr window; the 1350 °C
   states are not fully stationary.
 - A's force pair puts the whole bending reaction on the overriding plate (a trench welded to
-  the upper plate). On Earth the force an upper plate can take across the megathrust is limited
+  the upper plate). This is a modelling choice, not required by the physics: the dissipation
+  depends on the convergence, but whether its reaction reaches the upper plate depends on the
+  interplate coupling — the same reason the plan gave for not moving the mantle part. On Earth the force an upper plate can take across the megathrust is limited
   by the interface's strength (~10¹²–10¹³ N/m), and trenches migrate relative to upper plates
   (back-arc extension); neither is in the rigid-plate model. A one-sided variant (no reaction on
   q, a non-symmetric system) was tried as a diagnostic and is ill-posed (unbounded power); it is
   not reported.
 - S6 (no slab-length factor for the bending) and A were not separated.
-- Earth-like checks at 1350 °C hold for speed, age and loss, but A costs ~6 points of
-  continental area in 300 Myr even there.
+- Earth-like checks at 1350 °C hold for speed and loss; the sea-floor age (+10%) and plates
+  (+19%) are at the tolerances in the 300 Myr sweep, and A costs ~6 points of continental area
+  in 300 Myr even there. No A–C run is Earth-like over 1000 Myr (2–7% continents at the end).
 - The grid: trenches are one ~110 km cell wide, and the force pair acts at the trench cell and
   its neighbour; the net rotation and the continent loss are not grid effects that a finer grid
   would remove.
