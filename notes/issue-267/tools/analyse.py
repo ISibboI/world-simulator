@@ -38,9 +38,9 @@ LOG = {
     "top layer share (cont.)": r"layers: continental top layer felsic [\d.]+ \(([\d.]+) of the mass",
     "bottom layer felsic (cont.)": r"bottom layer felsic\s+([\d.]+)",
     "bottom layer depletion (cont.)": r"bottom layer felsic\s+[\d.]+, depletion ([\d.]+)",
-    "felsic melt from fully mobile layers Gt/yr": r"felsic melt up [\d.]+ Gt/yr \(([\d.]+) fully mobile\)",
+    "felsic melt from fully mobile layers Gt/yr": r"felsic melt up [\d.]+ Gt/yr \(([\d.]+) (?:fully mobile|at the largest melt fraction)\)",
     "Moho °C (cont.)": r"\| Moho ([\d.]+) °C",
-    "Moho °C (> 50 km)": r"> 50 km ([\d.]+) °C \|",
+    "Moho °C (> 50 km)": r"> 50 km ([\d.]+) °C[^|]*\|",
     "felsic melt up Gt/yr": r"felsic melt up ([\d.]+) Gt/yr",
     "mafic melt Gt/yr": r"mafic melt\s+([\d.]+) Gt/yr",
     "conversion surface Gt/yr": r"felsic crust \+ felsic sediment \(Gt/yr\):.*surface ([+-][\d.]+)",
@@ -149,7 +149,8 @@ def run_summary(run):
             per_seed_log.setdefault("_bins", []).append([st.mean(b[i] for b in bins) for i in range(len(bins[0]))])
         late = [s for s in snaps if 500 <= s["t"] <= 1000]
         for k in LOG:
-            # The log prints 0 °C for the Moho of thick crust when there is none.
+            # Logs before 2026-12-11 print 0 °C for the Moho of thick crust when there is none;
+            # newer ones print "none", which the pattern does not match (skipped either way).
             v = [s[k] for s in late if k in s and not (k == "Moho °C (> 50 km)" and s[k] == 0)]
             if v:
                 per_seed_log.setdefault(k, []).append(st.mean(v))

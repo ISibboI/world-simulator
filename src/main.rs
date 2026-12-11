@@ -938,17 +938,28 @@ fn log_composition(
         .zip(previous.foundered_by_thickness)
         .map(|(now, before)| format!("{:.2}", rate(*now, before)))
         .collect();
+    // The mean Moho temperature of continental crust thicker than 50 km, or "none" when there
+    // is no such crust (it printed 0 °C before).
+    let thick_moho = if thick_moho.1 > 0.0 {
+        format!(
+            "{:.0} °C ({} cells)",
+            thick_moho.0 / thick_moho.1,
+            thick_moho.1
+        )
+    } else {
+        "none".to_string()
+    };
     info!(
         "    layers: continental top layer felsic {:.3} ({:.2} of the mass), bottom layer felsic \
-         {:.3}, depletion {:.3} | Moho {:.0} °C, > 50 km {:.0} °C | felsic melt up {:.2} Gt/yr \
-         ({:.2} fully mobile), mafic melt {:.2} Gt/yr | foundered by column thickness < 40/40–45/45–50/50–55/55–65/> 65 km: {} \
+         {:.3}, depletion {:.3} | Moho {:.0} °C, > 50 km {} | felsic melt up {:.2} Gt/yr \
+         ({:.2} at the largest melt fraction), mafic melt {:.2} Gt/yr | foundered by column thickness < 40/40–45/45–50/50–55/55–65/> 65 km: {} \
          Gt/yr",
         top / f64::max(share, 1e-9),
         share / f64::max(mass, 1e-9),
         bottom / f64::max(bottom_mass, 1e-9),
         depletion / f64::max(bottom_mass, 1e-9),
         moho / f64::max(mass, 1e-9),
-        thick_moho.0 / f64::max(thick_moho.1, 1.0),
+        thick_moho,
         rate(ledger.felsic_melt, previous.felsic_melt),
         rate(ledger.felsic_melt_full, previous.felsic_melt_full),
         rate(ledger.mafic_melt, previous.mafic_melt),

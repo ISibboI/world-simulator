@@ -172,15 +172,29 @@ impl Layers {
         self.depletion_of(self.count() - 1, residual)
     }
 
-    /// Depletion of the layer `index` (#267): the share of its fertile felsic material (above
-    /// the refractory floor `residual`) that has left as melt, `e / (e + φ)` with `e` the
-    /// extracted melt and `φ` the fertile felsic mass it still has; 0 for a fertile layer, 1
-    /// for one drained to the floor by melting. Material at or below the floor (basalt,
+    /// Fertile source rock of the layer `index` (#267), per unit of its present mass: the layer
+    /// is read as fertile felsic rock (the felsic end member) mixed with refractory granulite of
+    /// the felsic fraction `residual`, so the fertile part is `(f − residual) / (1 − residual)`
+    /// (0 at or below the floor). Moving felsic melt out of the layer lowers it by exactly the
+    /// mass moved.
+    pub fn fertile_source_of(&self, index: usize, residual: f64) -> f64 {
+        if residual >= 1.0 {
+            return 0.0;
+        }
+        ((self.felsic[index] - residual) / (1.0 - residual)).max(0.0)
+    }
+
+    /// Depletion of the layer `index` (#267): the degree of melting it has given up, the share
+    /// of its fertile source rock (see [`Layers::fertile_source_of`], above the refractory
+    /// floor `residual`) that has left as melt, `e / (e + P)` with `e` the extracted melt and
+    /// `P` the fertile source it still has; 0 for a fertile layer, 1 for one drained to the
+    /// floor by melting. On the scale of the melt fraction
+    /// ([`super::eclogite::felsic_melt_fraction_at`]). Material at or below the floor (basalt,
     /// cumulates, granulite) mixed in changes neither, so it leaves the depletion as it is;
     /// fertile felsic material dilutes it.
     pub fn depletion_of(&self, index: usize, residual: f64) -> f64 {
         let extracted = self.extracted[index];
-        let fertile = (self.felsic[index] - residual).max(0.0);
+        let fertile = self.fertile_source_of(index, residual);
         if extracted + fertile > 0.0 {
             extracted / (extracted + fertile)
         } else {
@@ -753,8 +767,12 @@ mod tests {
         layers.move_felsic_up(1, 0.1);
         assert_eq!(layers.extracted_of(0), 0.0);
         assert!((layers.extracted_of(1) - 0.1 / 0.4).abs() < 1e-12);
-        // Per unit of the residue's mass 0.25 extracted and 0.5 − 0.2 fertile left.
-        assert!((layers.depletion_of(1, LOWER_FELSIC) - 0.25 / 0.55).abs() < 1e-12);
+        // Per unit of the residue's mass 0.25 extracted and (0.5 − 0.2) / 0.8 fertile source
+        // left; the fertile source before melting (0.5 of the layer's 0.5) is conserved.
+        assert!((layers.depletion_of(1, LOWER_FELSIC) - 0.25 / 0.625).abs() < 1e-12);
+        let source =
+            |l: &Layers| l.share(1) * (l.fertile_source_of(1, LOWER_FELSIC) + l.extracted_of(1));
+        assert!((source(&layers) - 0.5 * 0.5).abs() < 1e-12);
         // Basalt mixed in leaves the depletion as it is (nothing fertile added) …
         let mut diluted = layers;
         diluted.add(

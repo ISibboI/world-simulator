@@ -63,7 +63,8 @@ pub struct MassLedger {
     /// Felsic melt that rose from the lower layers into the top layer (diagnostic, #267; kg/m²
     /// summed over samples, a move within the crust, not a crust term).
     pub felsic_melt: f64,
-    /// The part of [`Self::felsic_melt`] from fully mobile layers (#267 diagnostic).
+    /// The part of [`Self::felsic_melt`] from layers at the largest melt fraction (#267
+    /// diagnostic; before 2026-12-11 from fully mobile layers).
     pub felsic_melt_full: f64,
     /// Tonalitic melt of foundering eclogite that stayed in the crust as felsic material
     /// (diagnostic, #267): a conversion of mafic into felsic mass; the crust mass ledger books
