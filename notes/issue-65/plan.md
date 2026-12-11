@@ -61,13 +61,15 @@ temperature:
   m/s (tropical surface wind, trades): **7.2 W/m²/K**.
 
 Sum **k ≈ 13 W/m²/K**, a parameter `tropical_coupling` (0 turns it off). No latent heat: the
-model has no surface latent flux anywhere (the check's remaining −2…−3 K is that), so the same `k`
-applies to land, sea and lakes. The air density and `c_p` are Earth's, as for the rest of the
+model has no surface latent flux anywhere, so the same `k` applies to land, sea and lakes.
+(Corrected 2026-12-11: this line first said the check's remaining −2…−3 K "is" the missing latent
+heat. Land evaporation would cool land and widen the gap, and is weak on a barren planet; see
+[seasonal-air.md](seasonal-air.md).) The air density and `c_p` are Earth's, as for the rest of the
 energy balance (A, B and the land heat capacity are Earth's 1-bar values too).
 
 Not a tuning to a target: `k` comes from the two exchange terms above, and the 2026-11-27 trial
 showed the response is flat around it (5 → −5.2 K, 10 → −3.6 K, 20 → −2.4 K on the barren gap).
-It is not set to close the gap; the latent part will stay missing.
+It is not set to close the gap.
 
 ### Width: the Hadley cell of #255
 
@@ -155,7 +157,7 @@ one the results write-up.
    does not decide the result.
 3. **Acceptance criteria** stated before the runs (review 3):
    - the gap: report per-seed range; resolved if the barren lowland gap is within ~±3 K
-     (inland included; the missing latent heat of wet land is a known remainder);
+     (inland included);
    - tropical seasonal range (|Jul − Jan|, lowland 10–25°): should stay within Earth's 5–20 K
      (rain forest to dry interiors); flag if it falls below 5 K;
    - extratropical continental climates (non-inferiority): |Jul − Jan| of interior lowland at

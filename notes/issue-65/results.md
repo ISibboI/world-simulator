@@ -1,6 +1,12 @@
 # #65 option 1: tropical band coupling — results (2026-12-11)
 
-Plan: [plan.md](plan.md), with its [review](review-plan.md). The first version of this write-up
+Plan: [plan.md](plan.md), with its [review](review-plan.md).
+
+**Update 2026-12-11** ([seasonal-air.md](seasonal-air.md)): the band's air is already that of
+the current substep (the band-mean sea surface at that moment), not a yearly mean, so a
+"seasonal band air" changes nothing. The tropical seasons are small because the tropical sea's
+own seasonal cycle is small (~1.3 K January–July). The remaining gap is not missing land
+evaporation (which would cool land); the corrected text is in §2 and §6. The first version of this write-up
 had an [independent evaluation](review-results.md). That evaluation found a real flaw in the first
 design, so the coupling was changed (section 1) and everything below is from the second design.
 
@@ -92,9 +98,12 @@ Myr. Script: [eval65.py](eval65.py); output: [eval-runs-16.txt](eval-runs-16.txt
 
   ([probe-runs-k8-k20.txt](probe-runs-k8-k20.txt)). A stronger coupling closes more of the gap
   and costs more of the seasons.
-- **What the model cannot show:** real deserts are warmer than the sea of their latitude because
-  they do not evaporate while the sea does. The model has no surface latent heat at all (neither
-  on land nor as a sea-surface flux), so a dry surface has no advantage over a wet one.
+- **What the model cannot show:** real deserts are warmer than the sea of their latitude partly
+  because the sea loses ~100 W/m² of latent heat and bare desert does not. The model has no
+  separate surface latent flux (its `A + B T` treats land and sea alike), so a dry surface has
+  no advantage over a wet one. Adding land evaporation would not help: it cools land and would
+  widen the gap, and on a barren planet (no transpiration, bare soil dry within days) it is
+  weak anyway.
 - **Coast cells lie closer to the sea than inland cells** (−2.4 against −3.6 K): their coarse
   cell also exchanges heat with its own ocean.
 - **Acceptance criterion** (plan, revision 3: within ~±3 K, inland included): **just missed.**
@@ -201,7 +210,10 @@ zero from ~29–30°. (At today's 24 h day the band runs from 25° to 35°.)
   (Sahara, Arabia, central Australia).
 - A barren planet's land is all dry, so 6–7 K is **below** the plausible range for it. One probe
   case (seed 2, 1000 Myr) is at 4.4 K, under the 5 K flag set before the runs.
-- The cause is that the band's air has the small seasonal cycle of a sea-dominated band. Real
+- The cause is that the band's air has the small seasonal cycle of a sea-dominated band. (The air
+  is taken from the sea surface of the current substep, not a yearly mean; the tropical sea's
+  summer − winter difference is only ~1.3 K, the lowland's 7.0 K; see
+  [seasonal-air.md](seasonal-air.md).) Real
   monsoon and desert continents heat the air above them in summer (heat lows, the warm upper
   troposphere of monsoons). The coupling has no air of its own and cannot do that.
 
@@ -264,9 +276,13 @@ The model-level test above checks the booking into the surfaces.
 - **No modern-biosphere regression check:** the modern preset was removed in #245.
 - **The gap misses the ±3 K criterion by ~0.4 K:** −3.4 K overall, −3.6 K inland.
 - **Tropical seasons are too small for a dry planet.** Smaller tropical seasons come with any
-  coupling that has no seasonal air of its own; a smaller k would ease it, but widen the gap
+  coupling to an air that follows the sea (whose seasonal cycle is small), rather than air that
+  the land heats in summer; a smaller k would ease it, but widen the gap
   (k = 8: 8.3 K range, −4.4 K gap).
 - **Earth's 1-bar values:** air density, c_p and the bulk coefficients are Earth's, as are A, B
   and the land heat capacity. The barren planet's dense CO₂ atmosphere would couple more
   strongly.
-- **No land evaporation** (soil moisture) in the energy balance. That is a larger step (#132).
+- **No separate surface latent flux** in the energy balance. This is not what leaves the
+  remaining gap open: land evaporation would cool land and widen the gap, and is weak on a barren
+  planet. Candidate causes of the remainder (albedo deficit against a finite exchange, advective
+  warming, land albedo) are discussed in [seasonal-air.md](seasonal-air.md).
