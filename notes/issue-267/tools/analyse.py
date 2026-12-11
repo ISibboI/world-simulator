@@ -37,8 +37,10 @@ LOG = {
     "top layer felsic (cont.)": r"layers: continental top layer felsic ([\d.]+)",
     "top layer share (cont.)": r"layers: continental top layer felsic [\d.]+ \(([\d.]+) of the mass",
     "bottom layer felsic (cont.)": r"bottom layer felsic\s+([\d.]+)",
-    "bottom layer depletion (cont.)": r"bottom layer felsic\s+[\d.]+, depletion ([\d.]+)",
-    "felsic melt, hottest part (k4d: all-at-once ≥ 800 °C; pm: ≥ 950 °C) Gt/yr": r"felsic melt up [\d.]+ Gt/yr \(([\d.]+) (?:fully mobile|at the largest melt fraction)\)",
+    "bottom layer depletion (cont.)": r"bottom layer felsic\s+[\d.]+, (?:restite [\d.]+, )?depletion ([\d.]+)",
+    "bottom layer restite (cont.)": r"bottom layer felsic\s+[\d.]+, restite ([\d.]+)",
+    "felsic melt from restite Gt/yr": r"at the largest melt fraction, ([\d.]+) from restite\)",
+    "felsic melt, hottest part (k4d: all-at-once ≥ 800 °C; pm: ≥ 950 °C) Gt/yr": r"felsic melt up [\d.]+ Gt/yr \(([\d.]+) (?:fully mobile|at the largest melt fraction)",
     "Moho °C (cont.)": r"\| Moho ([\d.]+) °C",
     "Moho °C (> 50 km)": r"> 50 km ([\d.]+) °C[^|]*\|",
     "felsic melt up Gt/yr": r"felsic melt up ([\d.]+) Gt/yr",
@@ -130,6 +132,27 @@ def analyse_dump(path, run_is_main):
             r["bottom layer felsic, by its mass (cont., dumps)"] = sum(bm(x) * float(x["bottom_felsic"]) for x in multi) / max(1e-9, sum(bm(x) for x in multi))
             r["bottom layer share (cont., dumps)"] = sum(bm(x) for x in multi) / max(1e-9, sum(mass(x) for x in multi))
             r["bottom layer depletion (cont., dumps)"] = sum(bm(x) * float(x["bottom_depl"]) for x in multi) / max(1e-9, sum(bm(x) for x in multi))
+        if "bottom_restite" in rows[0]:
+            r["bottom layer restite, by its mass (cont., dumps)"] = sum(bm(x) * float(x["bottom_restite"]) for x in multi) / max(1e-9, sum(bm(x) for x in multi))
+            r["bottom layer fertile, by its mass (cont., dumps)"] = sum(bm(x) * (float(x["bottom_felsic"]) - float(x["bottom_restite"])) for x in multi) / max(1e-9, sum(bm(x) for x in multi))
+            # Silica index of the bottom layer (#267 plan-restite): fertile felsic at 1, mafic at
+            # 0, restite at its mass-balance composition (source 66.6 wt% SiO2, melt 72.5, its
+            # degree D): (66.6 - 72.5 D) / (1 - D), on the scale 50.5..66.6. Bottom layer only.
+            def silica(x):
+                parts = x["layer_parts"].split(";")
+                sh, f, rr, e = (float(v) for v in parts[-1].split(":"))
+                d = e / (rr + e) if rr + e > 0 else 0.0
+                res = ((66.6 - 72.5 * d) / (1 - d) - 50.5) / (66.6 - 50.5) if d < 1 else 0.0
+                return (f - rr) + rr * res
+            r["bottom layer silica index, by its mass (cont., dumps)"] = sum(bm(x) * silica(x) for x in multi) / max(1e-9, sum(bm(x) for x in multi))
+            # Per layer (top first) of 4-layer continental columns: felsic and restite by mass.
+            four = [x for x in cont if x["layers"] == "4"]
+            for i in range(4):
+                lm = lambda x: mass(x) * float(x["layer_parts"].split(";")[i].split(":")[0])
+                val = lambda x, j: float(x["layer_parts"].split(";")[i].split(":")[j])
+                tot = max(1e-9, sum(lm(x) for x in four))
+                r[f"layer {i + 1} of 4 felsic (cont., dumps)"] = sum(lm(x) * val(x, 1) for x in four) / tot
+                r[f"layer {i + 1} of 4 restite (cont., dumps)"] = sum(lm(x) * val(x, 2) for x in four) / tot
         mt = [float(x["moho_t"]) for x in cont if x["moho_t"] not in ("NaN", "nan") and float(x["thick"]) > 50e3]
         r["Moho °C of continental > 50 km (dumps)"] = st.mean(mt) if mt else float("nan")
     # Felsic distribution of transitional (cls 1) crust thicker than 15 km (arcs).

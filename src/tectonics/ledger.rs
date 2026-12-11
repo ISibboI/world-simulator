@@ -66,6 +66,9 @@ pub struct MassLedger {
     /// The part of [`Self::felsic_melt`] from layers at the largest melt fraction (#267
     /// diagnostic; before 2026-12-11 from fully mobile layers).
     pub felsic_melt_full: f64,
+    /// The part of [`Self::felsic_melt`] from restite melting again when heated past its
+    /// degree of melting (#267 diagnostic).
+    pub felsic_melt_restite: f64,
     /// Tonalitic melt of foundering eclogite that stayed in the crust as felsic material
     /// (diagnostic, #267): a conversion of mafic into felsic mass; the crust mass ledger books
     /// only the residue that foundered.

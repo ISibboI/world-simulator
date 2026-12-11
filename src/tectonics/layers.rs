@@ -18,6 +18,13 @@
 //! merge first. Every operation conserves the column's mass and felsic mass exactly (up to
 //! rounding). See `notes/issue-267/plan.md`.
 //!
+//! Each layer also carries its **restite** (part of its felsic fraction: the granulitic residue
+//! of felsic melting, and the dry granulite of the start continents' lower crust and of arc
+//! cumulates) and the melt its restite has given up ([`Layers::melt`]). Both are masses: mixing,
+//! merging and removal carry them exactly like the felsic mass, foundering (mafic mass only)
+//! leaves them, and only melting turns fertile felsic material into restite. Merges use the
+//! felsic and the restite fraction in Ward's criterion. See `notes/issue-267/plan-restite.md`.
+//!
 //! [`TectonicParams::crust_layers`]: super::TectonicParams::crust_layers
 
 use super::crust::CONTINENTAL_FELSIC;
@@ -43,15 +50,24 @@ pub const LOWER_FELSIC: f64 = 0.2;
 pub const UPPER_FELSIC: f64 =
     (CONTINENTAL_FELSIC - (1.0 - CONTINENTAL_UPPER_SHARE) * LOWER_FELSIC) / CONTINENTAL_UPPER_SHARE;
 
+/// Degree of melting (melt given up over the source) of refractory granulite in new crust: the
+/// felsic part of the start continents' lower layer and of arc cumulates (#267, plan-restite):
+/// dry granulite that has given up the largest melt fraction of the curve
+/// ([`super::eclogite::EclogiteParams::felsic_melt_fraction`]), so it does not melt again.
+pub const REFRACTORY_DEGREE: f64 = 0.5;
+
 /// A stack of up to [`MAX_LAYERS`] layers, top first: each layer's share of the column's mass
-/// (the shares sum to 1) and its felsic mass fraction.
+/// (the shares sum to 1), its felsic mass fraction, the part of that which is restite, and the
+/// melt its restite has given up (see [`Layers::restite_of`], [`Layers::extracted_of`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layers {
     len: u8,
     share: [f64; MAX_LAYERS],
     felsic: [f64; MAX_LAYERS],
-    /// Melt each layer has given up, per unit of its present mass (see
-    /// [`Layers::depletion_of`]).
+    /// Restite per unit of the layer's mass, part of `felsic` (see [`Layers::restite_of`]).
+    restite: [f64; MAX_LAYERS],
+    /// Melt the layer's restite has given up, per unit of the layer's present mass (see
+    /// [`Layers::extracted_of`]).
     extracted: [f64; MAX_LAYERS],
 }
 
@@ -75,49 +91,95 @@ impl Default for Layers {
     }
 }
 
+/// Melt that left a layer in [`Layers::melt`] (fractions of the column's mass).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Melt {
+    /// All melt that rose into the top layer.
+    pub total: f64,
+    /// The part of it that came from restite melting again (heated past its degree).
+    pub from_restite: f64,
+}
+
 impl Layers {
-    /// One layer of the felsic fraction `felsic`.
+    const EMPTY: Self = Self {
+        len: 0,
+        share: [0.0; MAX_LAYERS],
+        felsic: [0.0; MAX_LAYERS],
+        restite: [0.0; MAX_LAYERS],
+        extracted: [0.0; MAX_LAYERS],
+    };
+
+    /// One layer of the felsic fraction `felsic`, all of it fertile.
     pub fn uniform(felsic: f64) -> Self {
-        let mut layers = Self {
-            len: 1,
-            share: [0.0; MAX_LAYERS],
-            felsic: [0.0; MAX_LAYERS],
-            extracted: [0.0; MAX_LAYERS],
-        };
+        let mut layers = Self::EMPTY;
+        layers.len = 1;
         layers.share[0] = 1.0;
         layers.felsic[0] = felsic.clamp(0.0, 1.0);
         layers
     }
 
     /// Bulk continental crust (#267): a felsic-dominated upper layer
-    /// ([`CONTINENTAL_UPPER_SHARE`] of the mass, [`UPPER_FELSIC`]) over a mafic-dominated lower
-    /// layer ([`LOWER_FELSIC`]); in bulk [`CONTINENTAL_FELSIC`].
+    /// ([`CONTINENTAL_UPPER_SHARE`] of the mass, [`UPPER_FELSIC`], fertile) over a
+    /// mafic-dominated lower layer ([`LOWER_FELSIC`], its felsic part refractory granulite, see
+    /// [`REFRACTORY_DEGREE`]); in bulk [`CONTINENTAL_FELSIC`].
     pub fn continental() -> Self {
-        Self::from_parts(&[
-            (CONTINENTAL_UPPER_SHARE, UPPER_FELSIC),
-            (1.0 - CONTINENTAL_UPPER_SHARE, LOWER_FELSIC),
+        Self::from_profile(&[
+            Part::fertile(CONTINENTAL_UPPER_SHARE, UPPER_FELSIC),
+            Part::refractory(1.0 - CONTINENTAL_UPPER_SHARE, LOWER_FELSIC),
         ])
     }
 
     /// Crust of the bulk felsic fraction `felsic` split into a part of the upper-layer
-    /// composition ([`UPPER_FELSIC`]) on top and a part of the lower-layer composition
-    /// ([`LOWER_FELSIC`]) below: arc crust, its melt over its cumulates (#267). Outside that
-    /// range, one layer.
+    /// composition ([`UPPER_FELSIC`], fertile) on top and a part of the lower-layer composition
+    /// ([`LOWER_FELSIC`], refractory) below: arc crust, its melt over its cumulates (#267).
+    /// Outside that range, one fertile layer.
     pub fn differentiated(felsic: f64) -> Self {
         if felsic <= LOWER_FELSIC || felsic >= UPPER_FELSIC {
             return Self::uniform(felsic);
         }
         let upper = (felsic - LOWER_FELSIC) / (UPPER_FELSIC - LOWER_FELSIC);
-        Self::from_parts(&[(upper, UPPER_FELSIC), (1.0 - upper, LOWER_FELSIC)])
+        Self::from_profile(&[
+            Part::fertile(upper, UPPER_FELSIC),
+            Part::refractory(1.0 - upper, LOWER_FELSIC),
+        ])
     }
 
-    /// Layers from `(share, felsic)` pairs, top first, the shares normalised (at most
-    /// [`MAX_LAYERS`], merged by the usual rule beyond). Uniform mafic crust if the shares are
-    /// all zero.
+    #[cfg(test)]
+    /// Layers from `(share, felsic)` pairs, top first, all fertile, the shares normalised (at
+    /// most [`MAX_LAYERS`], merged by the usual rule beyond). Uniform mafic crust if the shares
+    /// are all zero.
     pub fn from_parts(parts: &[(f64, f64)]) -> Self {
+        let parts: Vec<Part> = parts
+            .iter()
+            .map(|&(share, felsic)| Part::fertile(share, felsic))
+            .collect();
+        Self::from_profile(&parts)
+    }
+
+    #[cfg(test)]
+    /// Layers from `(share, felsic, restite, extracted)`, top first, all per unit of the
+    /// layer's mass (restite at most the felsic fraction), the shares normalised.
+    pub fn from_parts_with_restite(parts: &[(f64, f64, f64, f64)]) -> Self {
+        let parts: Vec<Part> = parts
+            .iter()
+            .map(|&(share, felsic, restite, extracted)| {
+                let share = share.max(0.0);
+                let felsic = felsic.clamp(0.0, 1.0);
+                Part {
+                    mass: share,
+                    felsic: share * felsic,
+                    restite: share * restite.clamp(0.0, felsic),
+                    extracted: share * extracted.max(0.0),
+                }
+            })
+            .collect();
+        Self::from_profile(&parts)
+    }
+
+    fn from_profile(parts: &[Part]) -> Self {
         let mut profile = Profile::<{ MIX_CAPACITY }>::new();
-        for &(share, felsic) in parts {
-            profile.push_bottom(share.max(0.0), share.max(0.0) * felsic.clamp(0.0, 1.0), 0.0);
+        for part in parts {
+            profile.push_bottom(*part);
         }
         profile.to_layers(MAX_LAYERS)
     }
@@ -132,10 +194,19 @@ impl Layers {
         (0..self.count()).map(|i| (self.share[i], self.felsic[i]))
     }
 
-    /// Bulk felsic mass fraction of the column.
+    /// Bulk felsic mass fraction of the column (felsic-derived material, restite included).
     pub fn felsic(&self) -> f64 {
         self.iter()
             .map(|(share, felsic)| share * felsic)
+            .sum::<f64>()
+            .clamp(0.0, 1.0)
+    }
+
+    #[cfg(test)]
+    /// Bulk restite mass fraction of the column.
+    pub fn restite(&self) -> f64 {
+        (0..self.count())
+            .map(|i| self.share[i] * self.restite[i])
             .sum::<f64>()
             .clamp(0.0, 1.0)
     }
@@ -150,66 +221,83 @@ impl Layers {
         self.felsic[self.count() - 1]
     }
 
+    /// Restite fraction of the bottom layer.
+    pub fn bottom_restite(&self) -> f64 {
+        self.restite[self.count() - 1]
+    }
+
     /// Share of the column's mass of the layer `index` (top first).
     pub fn share(&self, index: usize) -> f64 {
         self.share[index]
     }
 
-    /// Felsic fraction of the layer `index` (top first).
+    /// Felsic fraction of the layer `index` (top first): felsic-derived material, fertile and
+    /// restite. Melting does not change the felsic mass of a layer's residue, it only turns
+    /// fertile material into restite.
     pub fn felsic_of(&self, index: usize) -> f64 {
         self.felsic[index]
     }
 
-    /// Felsic melt the layer `index` (top first, #267) has given up, per unit of its present
-    /// mass. It is carried as a mass (mixed, merged and removed with the layer's material);
+    /// Restite fraction of the layer `index` (top first, #267): the part of its felsic material
+    /// that is granulitic residue of felsic melting (garnet, pyroxene, plagioclase, quartz;
+    /// intermediate in silica, mafic in Fe–Mg; it has lost its micas, water and most of its K
+    /// and U to the melt), or the dry granulite of the start continents' lower crust and of arc
+    /// cumulates. It counts as felsic for the classification, the budgets and the radiogenic
+    /// heat (the melt took its heat producers up within the same column), does not founder
+    /// (it stays below mantle density) and melts only past its degree of melting
+    /// ([`Layers::depletion_of`]). See `notes/issue-267/plan-restite.md`.
+    pub fn restite_of(&self, index: usize) -> f64 {
+        self.restite[index]
+    }
+
+    #[cfg(test)]
+    /// Fertile felsic fraction of the layer `index`: felsic material that is not restite
+    /// (upper-crust-like rock with micas: greywacke, pelite, granitoid, metasediment, melt).
+    pub fn fertile_of(&self, index: usize) -> f64 {
+        (self.felsic[index] - self.restite[index]).max(0.0)
+    }
+
+    /// Melt the restite of the layer `index` (top first, #267) has given up, per unit of the
+    /// layer's present mass: carried as a mass (mixed, merged and removed with the restite);
     /// new crust has none.
     pub fn extracted_of(&self, index: usize) -> f64 {
         self.extracted[index]
     }
 
-    /// Depletion of the bottom layer (see [`Layers::depletion_of`]).
-    pub fn bottom_depletion(&self, residual: f64) -> f64 {
-        self.depletion_of(self.count() - 1, residual)
+    /// Degree of melting of the restite of the layer `index` (#267): the share of its source
+    /// that has left as melt, `e / (r + e)`, on the scale of the melt fraction
+    /// ([`super::eclogite::felsic_melt_fraction_at`]); 0 without restite. Fertile material
+    /// mixed in does not change it; refractory granulite has [`REFRACTORY_DEGREE`].
+    pub fn depletion_of(&self, index: usize) -> f64 {
+        ratio(
+            self.extracted[index],
+            self.restite[index] + self.extracted[index],
+        )
     }
 
-    /// Fertile source rock of the layer `index` (#267), per unit of its present mass: the layer
-    /// is read as fertile felsic rock (the felsic end member) mixed with refractory granulite of
-    /// the felsic fraction `residual`, so the fertile part is `(f − residual) / (1 − residual)`
-    /// (0 at or below the floor). Moving felsic melt out of the layer lowers it by exactly the
-    /// mass moved.
-    pub fn fertile_source_of(&self, index: usize, residual: f64) -> f64 {
-        if residual >= 1.0 {
-            return 0.0;
-        }
-        ((self.felsic[index] - residual) / (1.0 - residual)).max(0.0)
-    }
-
-    /// Depletion of the layer `index` (#267): the degree of melting it has given up, the share
-    /// of its fertile source rock (see [`Layers::fertile_source_of`], above the refractory
-    /// floor `residual`) that has left as melt, `e / (e + P)` with `e` the extracted melt and
-    /// `P` the fertile source it still has; 0 for a fertile layer, 1 for one drained to the
-    /// floor by melting. On the scale of the melt fraction
-    /// ([`super::eclogite::felsic_melt_fraction_at`]). Granulite at the floor mixed in changes
-    /// neither, so it leaves the depletion as it is; material below the floor (basalt,
-    /// cumulates) lowers the fertile source (it is clamped at 0 per layer), which only raises
-    /// the depletion and suppresses melting; fertile felsic material dilutes it.
-    pub fn depletion_of(&self, index: usize, residual: f64) -> f64 {
-        let extracted = self.extracted[index];
-        let fertile = self.fertile_source_of(index, residual);
-        if extracted + fertile > 0.0 {
-            extracted / (extracted + fertile)
-        } else {
-            0.0
-        }
+    /// Degree of melting of the bottom layer's restite (see [`Layers::depletion_of`]).
+    pub fn bottom_depletion(&self) -> f64 {
+        self.depletion_of(self.count() - 1)
     }
 
     fn profile<const N: usize>(&self, mass: f64) -> Profile<N> {
         let mut profile = Profile::new();
         for i in 0..self.count() {
-            let m = self.share[i] * mass;
-            profile.push_bottom(m, m * self.felsic[i], m * self.extracted[i]);
+            profile.push_bottom(self.part(i, mass));
         }
         profile
+    }
+
+    /// Mass, felsic mass, restite and extracted melt of the layer `index` of a column of
+    /// `mass`.
+    fn part(&self, index: usize, mass: f64) -> Part {
+        let m = self.share[index] * mass;
+        Part {
+            mass: m,
+            felsic: m * self.felsic[index],
+            restite: m * self.restite[index],
+            extracted: m * self.extracted[index],
+        }
     }
 
     /// Adds `added_mass` (areal mass) of crust with the layers `added` to this column of
@@ -234,23 +322,21 @@ impl Layers {
         match placement {
             Placement::Top => {
                 for i in (0..added.count()).rev() {
-                    let (m, f, d) = added.part(i, added_mass);
-                    profile.push_top(m, f, d);
+                    profile.push_top(added.part(i, added_mass));
                 }
             }
             Placement::Bottom => {
                 for i in 0..added.count() {
-                    let (m, f, d) = added.part(i, added_mass);
-                    profile.push_bottom(m, f, d);
+                    profile.push_bottom(added.part(i, added_mass));
                 }
             }
             Placement::Wrapped => {
                 for index in 0..added.count() {
-                    let (m, f, d) = added.part(index, added_mass);
+                    let part = added.part(index, added_mass);
                     if index == 0 {
-                        profile.push_top(m, f, d);
+                        profile.push_top(part);
                     } else {
-                        profile.push_bottom(m, f, d);
+                        profile.push_bottom(part);
                     }
                 }
             }
@@ -259,12 +345,6 @@ impl Layers {
             }
         }
         *self = profile.to_layers(k);
-    }
-
-    /// Mass, felsic mass and extracted melt of the layer `index` of a column of `mass`.
-    fn part(&self, index: usize, mass: f64) -> (f64, f64, f64) {
-        let m = self.share[index] * mass;
-        (m, m * self.felsic[index], m * self.extracted[index])
     }
 
     /// Removes the top `fraction` (0 to 1) of the column's mass and returns the felsic mass
@@ -279,6 +359,8 @@ impl Layers {
         self.remove(fraction, false)
     }
 
+    /// Removes a fraction of the column's mass from the top or the bottom: each layer's
+    /// felsic mass, restite and extracted melt go in proportion to the mass taken from it.
     fn remove(&mut self, fraction: f64, from_top: bool) -> f64 {
         let fraction = fraction.clamp(0.0, 1.0);
         if fraction <= 0.0 {
@@ -288,9 +370,7 @@ impl Layers {
             let felsic = self.felsic();
             // Nothing left: keep the composition of what went last.
             let last = if from_top { self.count() - 1 } else { 0 };
-            let extracted = self.extracted[last];
-            *self = Self::uniform(self.felsic[last]);
-            self.extracted[0] = extracted;
+            *self = Self::from_profile(&[self.part(last, 1.0)]);
             return felsic;
         }
         let mut profile = self.profile::<{ MAX_LAYERS }>(1.0);
@@ -302,18 +382,11 @@ impl Layers {
             if left <= 0.0 {
                 break;
             }
-            let take = left.min(profile.mass[i]);
-            let felsic = if profile.mass[i] > 0.0 {
-                profile.felsic[i] * take / profile.mass[i]
-            } else {
-                0.0
-            };
-            if profile.mass[i] > 0.0 {
-                profile.extracted[i] -= profile.extracted[i] * take / profile.mass[i];
-            }
-            profile.mass[i] -= take;
-            profile.felsic[i] -= felsic;
-            removed += felsic;
+            let part = &mut profile.parts[i];
+            let take = left.min(part.mass);
+            let taken = part.scaled(ratio(take, part.mass));
+            part.subtract(&taken);
+            removed += taken.felsic;
             left -= take;
         }
         *self = profile.to_layers(MAX_LAYERS);
@@ -322,90 +395,91 @@ impl Layers {
 
     /// Removes `amount` (a fraction of the column's mass) of mafic material from the layer
     /// `index`, at most its mafic part; returns the fraction removed. The column's mass falls by
-    /// it, its felsic mass stays.
-    ///
-    /// Losing eclogite creates no fertile rock, but on the composition scale the layer's fertile
-    /// source (see [`Layers::fertile_source_of`], above the floor `residual`) rises by up to
-    /// `residual / (1 − residual)` per unit of mafic mass removed: the felsic part of the
-    /// refractory granulite whose mafic part foundered would read as fertile. That rise is
-    /// recorded as extracted melt (it is refractory, #267 evaluation), so for melt fractions up
-    /// to 1/2 foundering never adds melt a layer can give up (it lowers it by at most
-    /// `(1 − 2F)` times the rise). Exact bookkeeping would need a separate refractory felsic
-    /// quantity.
-    pub fn remove_mafic(&mut self, index: usize, amount: f64, residual: f64) -> f64 {
+    /// it; its felsic mass, restite and the restite's extracted melt stay (exact: the fertile
+    /// material and the restite's melt potential do not change, so foundering cannot make a
+    /// layer fertile again).
+    pub fn remove_mafic(&mut self, index: usize, amount: f64) -> f64 {
         let mut profile = self.profile::<{ MAX_LAYERS }>(1.0);
-        let mafic = (profile.mass[index] - profile.felsic[index]).max(0.0);
+        let part = &mut profile.parts[index];
+        let mafic = (part.mass - part.felsic).max(0.0);
         let amount = amount.clamp(0.0, mafic);
-        let source = |mass: f64, felsic: f64| {
-            if residual >= 1.0 {
-                0.0
-            } else {
-                ((felsic - residual * mass) / (1.0 - residual)).max(0.0)
-            }
-        };
-        let before = source(profile.mass[index], profile.felsic[index]);
-        // The extracted melt stays with the felsic material, all of which stays.
-        profile.mass[index] -= amount;
-        let after = source(profile.mass[index], profile.felsic[index]);
-        profile.extracted[index] += (after - before).max(0.0);
-        if profile.total() > 0.0 {
-            *self = profile.to_layers(MAX_LAYERS);
-        } else {
-            *self = Self::uniform(self.felsic[index]);
-        }
-        amount
-    }
-
-    /// Moves `amount` (a fraction of the column's mass) of felsic material from the layer
-    /// `index` into the top layer (melt rising through the crust), at most the layer's felsic
-    /// part, and records it as the residue's extracted melt; returns the amount moved. The melt
-    /// arrives fertile. Mass and felsic mass of the column are unchanged.
-    pub fn move_felsic_up(&mut self, index: usize, amount: f64) -> f64 {
-        if index == 0 || index >= self.count() {
-            return 0.0;
-        }
-        let mut profile = self.profile::<{ MAX_LAYERS }>(1.0);
-        let amount = amount.clamp(0.0, profile.felsic[index]);
-        if amount <= 0.0 {
-            return 0.0;
-        }
-        profile.mass[index] -= amount;
-        profile.felsic[index] -= amount;
-        profile.extracted[index] += amount;
-        profile.mass[0] += amount;
-        profile.felsic[0] += amount;
+        part.mass -= amount;
         *self = profile.to_layers(MAX_LAYERS);
         amount
     }
 
+    /// Partial melting of the layer `index` (#267, below the top layer) for one step at the
+    /// melt fraction `fraction` with the segregation share `rise` (`1 − e^{−dt/t_seg}`):
+    /// - the share `rise` of its fertile material is processed: of `q` processed, `F q` melts
+    ///   and `(1 − F) q` stays as restite of degree `F`;
+    /// - its restite gives up `max(0, F (r + e) − e) · rise` more (melting again only when
+    ///   hotter than it last melted). Restites of different degrees in one layer share one
+    ///   degree; that never gives more melt than tracking them apart would.
+    ///
+    /// The melt rises into the top layer as fertile felsic material. The column's mass,
+    /// felsic mass and mafic mass are unchanged; the restite's source `r + e` grows by `q`.
+    pub fn melt(&mut self, index: usize, fraction: f64, rise: f64) -> Melt {
+        if index == 0 || index >= self.count() || fraction <= 0.0 || rise <= 0.0 {
+            return Melt::default();
+        }
+        let fraction = fraction.min(1.0);
+        let rise = rise.min(1.0);
+        let mut profile = self.profile::<{ MAX_LAYERS }>(1.0);
+        let part = profile.parts[index];
+        let processed = (part.felsic - part.restite).max(0.0) * rise;
+        let from_fertile = fraction * processed;
+        let from_restite = ((fraction * (part.restite + part.extracted) - part.extracted).max(0.0)
+            * rise)
+            .min(part.restite.max(0.0));
+        let total = from_fertile + from_restite;
+        if total <= 0.0 {
+            return Melt::default();
+        }
+        let layer = &mut profile.parts[index];
+        layer.mass -= total;
+        layer.felsic -= total;
+        layer.restite = (layer.restite + processed - total).max(0.0);
+        layer.extracted += total;
+        profile.parts[0].mass += total;
+        profile.parts[0].felsic += total;
+        *self = profile.to_layers(MAX_LAYERS);
+        Melt {
+            total,
+            from_restite,
+        }
+    }
+
     /// Removes `amount` (a fraction of the column's mass) of felsic material from the top
-    /// layers down, each at most its felsic part: the metasediment on top of a basement (see
-    /// [`super::Crust::basement`]).
+    /// layers down, each from its fertile part first, then from its restite (with the
+    /// restite's extracted melt in proportion): the metasediment on top of a basement (see
+    /// [`super::Crust::basement`]), the marble's CO₂.
     pub fn remove_felsic_from_top(&mut self, amount: f64) {
         let mut profile = self.profile::<{ MAX_LAYERS }>(1.0);
         let mut left = amount.max(0.0);
-        for index in 0..profile.len {
-            let taken = left.min(profile.felsic[index]);
-            if profile.mass[index] > 0.0 {
-                profile.extracted[index] *= (1.0 - taken / profile.mass[index]).max(0.0);
-            }
-            profile.mass[index] -= taken;
-            profile.felsic[index] -= taken;
+        for part in &mut profile.parts[..profile.len] {
+            let fertile = (part.felsic - part.restite).max(0.0);
+            let from_fertile = left.min(fertile);
+            let from_restite = (left - from_fertile).min(part.restite).max(0.0);
+            part.extracted *= 1.0 - ratio(from_restite, part.restite).min(1.0);
+            part.restite -= from_restite;
+            let taken = from_fertile + from_restite;
+            part.mass -= taken;
+            part.felsic -= taken;
             left -= taken;
         }
         *self = profile.to_layers(MAX_LAYERS);
     }
 
-    /// Adds `amount` (a fraction of the column's mass before) of felsic material to the top
-    /// layer: melt that rose from below the crust's base (the felsic part of foundering
+    /// Adds `amount` (a fraction of the column's mass before) of fertile felsic material to the
+    /// top layer: melt that rose from below the crust's base (the felsic part of foundering
     /// eclogite). The column's mass grows by it.
     pub fn add_felsic_on_top(&mut self, amount: f64) {
         if amount <= 0.0 {
             return;
         }
         let mut profile = self.profile::<{ MAX_LAYERS }>(1.0);
-        profile.mass[0] += amount;
-        profile.felsic[0] += amount;
+        profile.parts[0].mass += amount;
+        profile.parts[0].felsic += amount;
         *self = profile.to_layers(MAX_LAYERS);
     }
 
@@ -418,62 +492,123 @@ impl Layers {
     }
 }
 
-/// A stack of layers as masses (kg/m² or fractions of a column) and felsic masses, top first,
-/// with room for `N` layers: the working form of [`Layers`].
+/// One layer as masses (kg/m² or fractions of a column): its mass, felsic mass, restite and
+/// the restite's extracted melt.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Part {
+    mass: f64,
+    felsic: f64,
+    restite: f64,
+    extracted: f64,
+}
+
+impl Part {
+    /// `mass` of fertile crust of the felsic fraction `felsic`.
+    fn fertile(mass: f64, felsic: f64) -> Self {
+        let mass = mass.max(0.0);
+        Self {
+            mass,
+            felsic: mass * felsic.clamp(0.0, 1.0),
+            ..Self::default()
+        }
+    }
+
+    /// `mass` of crust of the felsic fraction `felsic` whose felsic part is refractory
+    /// granulite at [`REFRACTORY_DEGREE`].
+    fn refractory(mass: f64, felsic: f64) -> Self {
+        let part = Self::fertile(mass, felsic);
+        Self {
+            restite: part.felsic,
+            extracted: part.felsic * REFRACTORY_DEGREE / (1.0 - REFRACTORY_DEGREE),
+            ..part
+        }
+    }
+
+    fn add(&mut self, other: &Part) {
+        self.mass += other.mass;
+        self.felsic += other.felsic;
+        self.restite += other.restite;
+        self.extracted += other.extracted;
+    }
+
+    fn subtract(&mut self, other: &Part) {
+        self.mass -= other.mass;
+        self.felsic -= other.felsic;
+        self.restite -= other.restite;
+        self.extracted -= other.extracted;
+    }
+
+    fn scaled(&self, factor: f64) -> Part {
+        Part {
+            mass: self.mass * factor,
+            felsic: self.felsic * factor,
+            restite: self.restite * factor,
+            extracted: self.extracted * factor,
+        }
+    }
+
+    /// Felsic and restite fractions.
+    fn fractions(&self) -> (f64, f64) {
+        (
+            ratio(self.felsic, self.mass),
+            ratio(self.restite, self.mass),
+        )
+    }
+}
+
+/// A stack of layers as [`Part`]s, top first, with room for `N` layers: the working form of
+/// [`Layers`].
 #[derive(Clone, Copy, Debug)]
 struct Profile<const N: usize> {
     len: usize,
-    mass: [f64; N],
-    felsic: [f64; N],
-    /// Extracted melt (see [`Layers::extracted_of`]).
-    extracted: [f64; N],
+    parts: [Part; N],
 }
 
 impl<const N: usize> Profile<N> {
     fn new() -> Self {
         Self {
             len: 0,
-            mass: [0.0; N],
-            felsic: [0.0; N],
-            extracted: [0.0; N],
+            parts: [Part::default(); N],
         }
     }
 
     fn total(&self) -> f64 {
-        self.mass[..self.len].iter().sum()
+        self.parts[..self.len].iter().map(|part| part.mass).sum()
     }
 
-    fn push_bottom(&mut self, mass: f64, felsic: f64, extracted: f64) {
+    fn sum(&self) -> Part {
+        let mut sum = Part::default();
+        for part in &self.parts[..self.len] {
+            sum.add(part);
+        }
+        sum
+    }
+
+    fn push_bottom(&mut self, part: Part) {
         if self.len == N {
             self.merge_to(N - 1);
         }
-        self.mass[self.len] = mass;
-        self.felsic[self.len] = felsic;
-        self.extracted[self.len] = extracted;
+        self.parts[self.len] = part;
         self.len += 1;
     }
 
-    fn push_top(&mut self, mass: f64, felsic: f64, extracted: f64) {
+    fn push_top(&mut self, part: Part) {
         if self.len == N {
             self.merge_to(N - 1);
         }
-        self.mass.copy_within(0..self.len, 1);
-        self.felsic.copy_within(0..self.len, 1);
-        self.extracted.copy_within(0..self.len, 1);
-        self.mass[0] = mass;
-        self.felsic[0] = felsic;
-        self.extracted[0] = extracted;
+        self.parts.copy_within(0..self.len, 1);
+        self.parts[0] = part;
         self.len += 1;
     }
 
-    /// Ward's cost of merging layers `i` and `i + 1`.
+    /// Ward's cost of merging layers `i` and `i + 1`, in the felsic and restite fractions.
     fn cost(&self, i: usize) -> f64 {
-        let (a, b) = (self.mass[i], self.mass[i + 1]);
-        if a <= 0.0 || b <= 0.0 {
+        let (a, b) = (self.parts[i], self.parts[i + 1]);
+        if a.mass <= 0.0 || b.mass <= 0.0 {
             return 0.0;
         }
-        let difference = self.felsic[i] / a - self.felsic[i + 1] / b;
-        a * b / (a + b) * difference * difference
+        let ((fa, ra), (fb, rb)) = (a.fractions(), b.fractions());
+        a.mass * b.mass / (a.mass + b.mass) * ((fa - fb).powi(2) + (ra - rb).powi(2))
     }
 
     fn merge_to(&mut self, k: usize) {
@@ -488,12 +623,9 @@ impl<const N: usize> Profile<N> {
                     best = i;
                 }
             }
-            self.mass[best] += self.mass[best + 1];
-            self.felsic[best] += self.felsic[best + 1];
-            self.extracted[best] += self.extracted[best + 1];
-            self.mass.copy_within(best + 2..self.len, best + 1);
-            self.felsic.copy_within(best + 2..self.len, best + 1);
-            self.extracted.copy_within(best + 2..self.len, best + 1);
+            let next = self.parts[best + 1];
+            self.parts[best].add(&next);
+            self.parts.copy_within(best + 2..self.len, best + 1);
             self.len -= 1;
         }
     }
@@ -507,8 +639,8 @@ impl<const N: usize> Profile<N> {
         }
         if a <= 0.0 {
             let mut out = Self::new();
-            for i in 0..other.len {
-                out.push_bottom(other.mass[i], other.felsic[i], other.extracted[i]);
+            for part in &other.parts[..other.len] {
+                out.push_bottom(*part);
             }
             return out;
         }
@@ -516,8 +648,8 @@ impl<const N: usize> Profile<N> {
         // Walk both stacks at once in relative depth: `i`, `j` the current layers, `da`, `db`
         // the relative depths of their bottoms, `top` the depth reached.
         let (mut i, mut j) = (0, 0);
-        let mut da = self.mass[0] / a;
-        let mut db = other.mass[0] / b;
+        let mut da = self.parts[0].mass / a;
+        let mut db = other.parts[0].mass / b;
         let mut top = 0.0;
         loop {
             let last_a = i + 1 >= self.len;
@@ -529,59 +661,45 @@ impl<const N: usize> Profile<N> {
                 (false, false) => da.min(db),
             };
             let interval = (bottom - top).max(0.0);
-            let fa = if self.mass[i] > 0.0 {
-                self.felsic[i] / self.mass[i]
-            } else {
-                0.0
-            };
-            let fb = if other.mass[j] > 0.0 {
-                other.felsic[j] / other.mass[j]
-            } else {
-                0.0
-            };
-            let (pa, pb) = (
-                ratio(self.extracted[i], self.mass[i]),
-                ratio(other.extracted[j], other.mass[j]),
-            );
-            out.push_bottom(
-                (a + b) * interval,
-                a * interval * fa + b * interval * fb,
-                a * interval * pa + b * interval * pb,
-            );
+            // The share of each layer in this interval, by mass.
+            let (pa, pb) = (self.parts[i], other.parts[j]);
+            let mut part = pa.scaled(ratio(a * interval, pa.mass));
+            part.add(&pb.scaled(ratio(b * interval, pb.mass)));
+            part.mass = (a + b) * interval;
+            out.push_bottom(part);
             if last_a && last_b {
                 break;
             }
             top = bottom;
             if !last_a && da <= bottom {
                 i += 1;
-                da += self.mass[i] / a;
+                da += self.parts[i].mass / a;
             }
             if !last_b && db <= bottom {
                 j += 1;
-                db += other.mass[j] / b;
+                db += other.parts[j].mass / b;
             }
         }
-        // The intervals sum to the masses only up to rounding; put the exact totals back by
-        // scaling (mass) and correcting the felsic mass on the largest layer.
-        let felsic_target: f64 = self.felsic[..self.len].iter().sum::<f64>()
-            + other.felsic[..other.len].iter().sum::<f64>();
+        // The intervals sum to the totals only up to rounding; put the exact totals back by
+        // scaling (mass) and correcting the felsic mass, restite and extracted melt on the
+        // largest layer.
+        let mut target = self.sum();
+        target.add(&other.sum());
         let total = out.total();
         if total > 0.0 {
             let scale = (a + b) / total;
-            for index in 0..out.len {
-                out.mass[index] *= scale;
+            for part in &mut out.parts[..out.len] {
+                part.mass *= scale;
             }
         }
-        let felsic: f64 = out.felsic[..out.len].iter().sum();
+        let now = out.sum();
         let largest = (0..out.len)
-            .max_by(|&x, &y| out.mass[x].total_cmp(&out.mass[y]))
+            .max_by(|&x, &y| out.parts[x].mass.total_cmp(&out.parts[y].mass))
             .unwrap_or(0);
-        out.felsic[largest] =
-            (out.felsic[largest] + felsic_target - felsic).clamp(0.0, out.mass[largest]);
-        let extracted_target: f64 = self.extracted[..self.len].iter().sum::<f64>()
-            + other.extracted[..other.len].iter().sum::<f64>();
-        let extracted: f64 = out.extracted[..out.len].iter().sum();
-        out.extracted[largest] = (out.extracted[largest] + extracted_target - extracted).max(0.0);
+        let part = &mut out.parts[largest];
+        part.felsic = (part.felsic + target.felsic - now.felsic).clamp(0.0, part.mass);
+        part.restite = (part.restite + target.restite - now.restite).clamp(0.0, part.felsic);
+        part.extracted = (part.extracted + target.extracted - now.extracted).max(0.0);
         out
     }
 
@@ -590,28 +708,28 @@ impl<const N: usize> Profile<N> {
         // Empty layers merge away first (they cost nothing).
         self.merge_to(k.clamp(1, MAX_LAYERS));
         let total = self.total();
-        let mut layers = Layers {
-            len: 0,
-            share: [0.0; MAX_LAYERS],
-            felsic: [0.0; MAX_LAYERS],
-            extracted: [0.0; MAX_LAYERS],
-        };
         if total <= 0.0 || self.len == 0 {
-            let felsic = if self.len > 0 && self.mass[0] > 0.0 {
-                self.felsic[0] / self.mass[0]
-            } else {
-                0.0
-            };
-            return Layers::uniform(felsic);
+            // Nothing left: one layer of the composition of the first (as fractions).
+            let mut layers = Layers::uniform(0.0);
+            if let Some(part) = self.parts[..self.len].first() {
+                let felsic = ratio(part.felsic, part.mass).clamp(0.0, 1.0);
+                layers.felsic[0] = felsic;
+                layers.restite[0] = ratio(part.restite, part.mass).clamp(0.0, felsic);
+                layers.extracted[0] = ratio(part.extracted, part.mass).max(0.0);
+            }
+            return layers;
         }
-        for index in 0..self.len {
-            if self.mass[index] <= 0.0 {
+        let mut layers = Layers::EMPTY;
+        for part in &self.parts[..self.len] {
+            if part.mass <= 0.0 {
                 continue;
             }
             let n = usize::from(layers.len);
-            layers.share[n] = self.mass[index] / total;
-            layers.felsic[n] = (self.felsic[index] / self.mass[index]).clamp(0.0, 1.0);
-            layers.extracted[n] = (self.extracted[index] / self.mass[index]).max(0.0);
+            let felsic = (part.felsic / part.mass).clamp(0.0, 1.0);
+            layers.share[n] = part.mass / total;
+            layers.felsic[n] = felsic;
+            layers.restite[n] = (part.restite / part.mass).clamp(0.0, felsic);
+            layers.extracted[n] = (part.extracted / part.mass).max(0.0);
             layers.len += 1;
         }
         layers
@@ -648,8 +766,8 @@ impl LayerMix {
         let added = layers.profile::<{ MAX_LAYERS }>(mass);
         self.profile = if self.profile.len == 0 {
             let mut profile = Profile::new();
-            for i in 0..added.len {
-                profile.push_bottom(added.mass[i], added.felsic[i], added.extracted[i]);
+            for part in &added.parts[..added.len] {
+                profile.push_bottom(*part);
             }
             profile
         } else {
@@ -706,38 +824,70 @@ mod tests {
         assert!((sum - 1.0).abs() < 1e-12, "{layers:?}");
         for (index, (share, felsic)) in layers.iter().enumerate() {
             assert!(share > 0.0 && (0.0..=1.0).contains(&felsic), "{layers:?}");
+            let restite = layers.restite_of(index);
+            assert!((0.0..=felsic).contains(&restite), "{layers:?}");
             assert!(layers.extracted_of(index) >= 0.0, "{layers:?}");
-            assert!((0.0..=1.0).contains(&layers.depletion_of(index, LOWER_FELSIC)));
+            assert!((0.0..=1.0).contains(&layers.depletion_of(index)));
         }
     }
 
-    fn extracted_mass(mass: f64, layers: &Layers) -> f64 {
-        mass * layers
-            .iter()
-            .enumerate()
-            .map(|(i, (share, _))| share * layers.extracted_of(i))
-            .sum::<f64>()
+    /// Column totals of mass-weighted per-layer quantities: felsic, restite, extracted.
+    fn totals(mass: f64, layers: &Layers) -> [f64; 3] {
+        let mut sums = [0.0; 3];
+        for i in 0..layers.count() {
+            let m = mass * layers.share(i);
+            sums[0] += m * layers.felsic_of(i);
+            sums[1] += m * layers.restite_of(i);
+            sums[2] += m * layers.extracted_of(i);
+        }
+        sums
     }
 
-    /// A random stack with random depletions (the residue of melting in its lower layers).
+    fn assert_totals(mass: f64, layers: &Layers, expected: [f64; 3]) {
+        let got = totals(mass, layers);
+        for (a, b) in got.iter().zip(expected) {
+            assert!((a - b).abs() < 1e-9 * mass.max(1.0), "{got:?} {expected:?}");
+        }
+    }
+
+    /// A random stack: fertile layers, refractory granulite (restite = felsic), and the
+    /// restite of random melting in its lower layers.
     fn depleted(rng: &mut rand::rngs::ChaCha8Rng) -> Layers {
         use rand::RngExt;
-        let mut layers = Layers::from_parts(&[
-            (rng.random_range(0.0..1.0), rng.random_range(0.0..1.0)),
-            (rng.random_range(0.0..1.0), rng.random_range(0.0..1.0)),
-            (rng.random_range(0.0..1.0), rng.random_range(0.0..1.0)),
+        let mut layers = Layers::from_parts_with_restite(&[
+            (
+                rng.random_range(0.0..1.0),
+                rng.random_range(0.0..1.0),
+                0.0,
+                0.0,
+            ),
+            (
+                rng.random_range(0.0..1.0),
+                rng.random_range(0.0..1.0),
+                0.0,
+                0.0,
+            ),
+            (
+                rng.random_range(0.0..1.0),
+                LOWER_FELSIC,
+                LOWER_FELSIC,
+                LOWER_FELSIC,
+            ),
         ]);
         for index in 1..layers.count() {
-            let amount = rng.random_range(0.0..0.1);
-            layers.move_felsic_up(index, amount);
+            let fraction = rng.random_range(0.0..0.6);
+            let rise = rng.random_range(0.0..1.0);
+            layers.melt(index, fraction, rise);
         }
         layers
     }
 
-    /// Extracted melt is carried as a mass (#267): mixing, placements and merges conserve it,
-    /// removal takes it in proportion, and the depletion stays within 0 to 1.
+    /// Restite and extracted melt are carried as masses (#267): mixing, placements and merges
+    /// conserve them (with the felsic mass), removal from the top and the bottom takes them in
+    /// proportion, foundering keeps them, melting conserves the felsic mass and the restite's
+    /// source, and the invariants (restite at most felsic, degree 0 to 1) hold.
     #[test]
-    fn extracted_melt_is_conserved() {
+    fn restite_and_extracted_melt_are_conserved() {
         use rand::rngs::ChaCha8Rng;
         use rand::{RngExt, SeedableRng};
         let mut rng = ChaCha8Rng::seed_from_u64(2671);
@@ -745,9 +895,9 @@ mod tests {
             let mut layers = depleted(&mut rng);
             layers.merge_to(k);
             let mut mass = 1.0;
-            let mut d = extracted_mass(mass, &layers);
+            let mut sums = totals(mass, &layers);
             let mut mix = LayerMix::default();
-            let (mut mix_mass, mut mix_d) = (0.0, 0.0);
+            let (mut mix_mass, mut mix_sums) = (0.0, [0.0; 3]);
             for _ in 0..300 {
                 let other = depleted(&mut rng);
                 let added = rng.random_range(0.0..1.0);
@@ -759,61 +909,142 @@ mod tests {
                 ][rng.random_range(0..4)];
                 layers.add(mass, added, &other, placement, k);
                 mass += added;
-                d += extracted_mass(added, &other);
+                for (sum, value) in sums.iter_mut().zip(totals(added, &other)) {
+                    *sum += value;
+                }
                 assert_valid(&layers);
-                assert!((extracted_mass(mass, &layers) - d).abs() < 1e-9 * mass);
-                // Erosion takes the top layers' depletion with them.
+                assert_totals(mass, &layers, sums);
+                // Erosion or thinning from below takes the layers' parts with them.
                 let removed = rng.random_range(0.0..0.5);
+                let from_top = rng.random_range(0..2) == 0;
                 let before = layers;
-                layers.remove_top(removed);
+                if from_top {
+                    layers.remove_top(removed);
+                } else {
+                    layers.remove_bottom(removed);
+                }
                 let mut left = removed;
-                for (i, (share, _)) in before.iter().enumerate() {
-                    let take = left.min(share);
-                    d -= mass * take * before.extracted_of(i);
+                let order: Vec<usize> = if from_top {
+                    (0..before.count()).collect()
+                } else {
+                    (0..before.count()).rev().collect()
+                };
+                for i in order {
+                    let take = left.min(before.share(i));
+                    sums[0] -= mass * take * before.felsic_of(i);
+                    sums[1] -= mass * take * before.restite_of(i);
+                    sums[2] -= mass * take * before.extracted_of(i);
                     left -= take;
                 }
                 mass *= 1.0 - removed;
-                assert!((extracted_mass(mass, &layers) - d).abs() < 1e-9);
+                assert_valid(&layers);
+                assert_totals(mass, &layers, sums);
+                // Foundering: mafic mass only.
+                let index = rng.random_range(0..layers.count());
+                let taken = layers.remove_mafic(index, rng.random_range(0.0..0.2));
+                mass *= 1.0 - taken;
+                assert_valid(&layers);
+                assert_totals(mass, &layers, sums);
+                // Melting: felsic mass conserved, the restite's source grows by the fertile
+                // material processed.
+                let index = rng.random_range(0..layers.count());
+                let fertile = |l: &Layers| {
+                    (0..l.count())
+                        .map(|i| mass * l.share(i) * l.fertile_of(i))
+                        .sum::<f64>()
+                };
+                let (p0, t0) = (fertile(&layers), totals(mass, &layers));
+                let melt = layers.melt(
+                    index,
+                    rng.random_range(0.0..0.6),
+                    rng.random_range(0.0..1.0),
+                );
+                let (p1, t1) = (fertile(&layers), totals(mass, &layers));
+                assert_valid(&layers);
+                assert!((t1[0] - t0[0]).abs() < 1e-9 * mass);
+                // (The melt arrives fertile in the top layer.)
+                let processed = p0 - p1 + mass * melt.total;
+                assert!(((t1[1] + t1[2]) - (t0[1] + t0[2]) - processed).abs() < 1e-9 * mass);
+                sums = t1;
                 mix.add(added, &other);
                 mix_mass += added;
-                mix_d += extracted_mass(added, &other);
+                for (sum, value) in mix_sums.iter_mut().zip(totals(added, &other)) {
+                    *sum += value;
+                }
             }
             let mixed = mix.layers(k);
             assert_valid(&mixed);
-            assert!((extracted_mass(mix_mass, &mixed) - mix_d).abs() < 1e-9 * mix_mass);
+            assert_totals(mix_mass, &mixed, mix_sums);
         }
-        // Melt arrives fertile; the residue records it.
+    }
+
+    /// Melt arrives fertile in the top layer and leaves restite of its degree (#267); basalt
+    /// mixed in changes neither the fertile material nor the restite's degree; fresh granite
+    /// adds fertile material; new crust is fertile, the start lower crust refractory.
+    #[test]
+    fn melting_leaves_restite() {
         let mut layers = Layers::from_parts(&[(0.5, 0.9), (0.5, 0.6)]);
-        layers.move_felsic_up(1, 0.1);
+        // All of the lower layer's fertile material processed at 30%.
+        let melt = layers.melt(1, 0.3, 1.0);
+        assert!((melt.total - 0.3 * 0.3).abs() < 1e-12 && melt.from_restite == 0.0);
+        assert_eq!(layers.restite_of(0), 0.0);
         assert_eq!(layers.extracted_of(0), 0.0);
-        assert!((layers.extracted_of(1) - 0.1 / 0.4).abs() < 1e-12);
-        // Per unit of the residue's mass 0.25 extracted and (0.5 − 0.2) / 0.8 fertile source
-        // left; the fertile source before melting (0.5 of the layer's 0.5) is conserved.
-        assert!((layers.depletion_of(1, LOWER_FELSIC) - 0.25 / 0.625).abs() < 1e-12);
-        let source =
-            |l: &Layers| l.share(1) * (l.fertile_source_of(1, LOWER_FELSIC) + l.extracted_of(1));
-        assert!((source(&layers) - 0.5 * 0.5).abs() < 1e-12);
-        // Basalt mixed in leaves the depletion as it is (nothing fertile added) …
+        // The residue: 0.41 of the column, 0.21 restite and 0.2 mafic.
+        assert!((layers.share(1) - 0.41).abs() < 1e-12);
+        assert!((layers.restite_of(1) - 0.21 / 0.41).abs() < 1e-12);
+        assert!(layers.fertile_of(1) < 1e-12);
+        assert!((layers.depletion_of(1) - 0.3).abs() < 1e-12);
+        // At the same melt fraction nothing more; at 50% the difference of the source.
+        assert_eq!(layers.melt(1, 0.3, 1.0).total, 0.0);
+        let more = layers.melt(1, 0.5, 1.0);
+        assert!((more.total - 0.2 * 0.3).abs() < 1e-12 && more.total == more.from_restite);
+        assert!((layers.depletion_of(1) - 0.5).abs() < 1e-12);
+        let merged = |l: &Layers| {
+            let mut l = *l;
+            l.merge_to(1);
+            l
+        };
+        // Basalt mixed in leaves the degree and the fertile material as they are.
         let mut diluted = layers;
-        diluted.add(
-            1.0,
-            0.2,
-            &Layers::uniform(LOWER_FELSIC),
-            Placement::Bottom,
-            1,
-        );
-        let mut merged = layers;
-        merged.merge_to(1);
-        assert!(
-            (diluted.depletion_of(0, LOWER_FELSIC) - merged.depletion_of(0, LOWER_FELSIC)).abs()
-                < 1e-12
-        );
-        // … granite dilutes it.
+        diluted.add(1.0, 0.2, &Layers::uniform(0.0), Placement::Bottom, 1);
+        let one = merged(&layers);
+        assert!((diluted.depletion_of(0) - one.depletion_of(0)).abs() < 1e-12);
+        assert!((1.2 * diluted.fertile_of(0) - one.fertile_of(0)).abs() < 1e-12);
+        // Granite adds fertile material, not restite.
         let mut fresh = layers;
         fresh.add(1.0, 0.2, &Layers::uniform(0.9), Placement::Bottom, 1);
-        assert!(fresh.depletion_of(0, LOWER_FELSIC) < merged.depletion_of(0, LOWER_FELSIC) - 0.01);
-        // New crust is fertile.
-        assert_eq!(Layers::differentiated(0.5).extracted_of(1), 0.0);
+        assert!((1.2 * fresh.fertile_of(0) - one.fertile_of(0) - 0.18).abs() < 1e-12);
+        assert!((1.2 * fresh.restite_of(0) - one.restite_of(0)).abs() < 1e-12);
+        // New crust is fertile; the start lower crust and arc cumulates are refractory.
+        assert_eq!(Layers::differentiated(0.5).restite_of(0), 0.0);
+        assert_eq!(
+            Layers::differentiated(0.5).depletion_of(1),
+            REFRACTORY_DEGREE
+        );
+        let continent = Layers::continental();
+        assert_eq!(continent.restite_of(0), 0.0);
+        assert!((continent.restite_of(1) - LOWER_FELSIC).abs() < 1e-15);
+        assert!(
+            (continent.restite() - (1.0 - CONTINENTAL_UPPER_SHARE) * LOWER_FELSIC).abs() < 1e-15
+        );
+    }
+
+    /// Metasediment removed from the top takes fertile material first, then restite with its
+    /// extracted melt in proportion.
+    #[test]
+    fn metasediment_is_taken_from_the_fertile_part() {
+        let mut layers = Layers::from_parts_with_restite(&[(1.0, 0.8, 0.5, 0.25)]);
+        layers.remove_felsic_from_top(0.2);
+        // 0.3 fertile → 0.1, the restite untouched.
+        assert!((0.8 * layers.restite_of(0) - 0.5).abs() < 1e-12);
+        assert!((0.8 * layers.fertile_of(0) - 0.1).abs() < 1e-12);
+        assert!((0.8 * layers.extracted_of(0) - 0.25).abs() < 1e-12);
+        // 0.3 of the original column, 0.375 of the present one.
+        layers.remove_felsic_from_top(0.375);
+        // 0.1 fertile and 0.2 of the restite (0.4 of it, with 0.4 of its melt).
+        assert!((0.5 * layers.restite_of(0) - 0.3).abs() < 1e-12);
+        assert!(0.5 * layers.fertile_of(0) < 1e-12);
+        assert!((0.5 * layers.extracted_of(0) - 0.15).abs() < 1e-12);
     }
 
     #[test]
@@ -892,14 +1123,18 @@ mod tests {
 
     #[test]
     fn melt_moves_felsic_mass_up_and_foundering_takes_mafic_mass() {
-        let mut layers = Layers::continental();
-        let moved = layers.move_felsic_up(1, 1.0);
-        assert!((moved - 0.39 * LOWER_FELSIC).abs() < 1e-12);
-        assert!((layers.felsic() - CONTINENTAL_FELSIC).abs() < 1e-12);
-        assert_eq!(layers.bottom_felsic(), 0.0);
-        let removed = layers.remove_mafic(1, 0.1, LOWER_FELSIC);
+        let mut layers = Layers::from_parts(&[(0.61, 0.9), (0.39, 0.5)]);
+        let felsic = layers.felsic();
+        let moved = layers.melt(1, 0.5, 1.0).total;
+        assert!((moved - 0.39 * 0.5 * 0.5).abs() < 1e-12);
+        assert!((layers.felsic() - felsic).abs() < 1e-12);
+        let removed = layers.remove_mafic(1, 0.1);
         assert!((removed - 0.1).abs() < 1e-12);
-        assert!((layers.felsic() * 0.9 - CONTINENTAL_FELSIC).abs() < 1e-12);
+        assert!((layers.felsic() * 0.9 - felsic).abs() < 1e-12);
+        // At most the layer's mafic part.
+        let mafic = layers.share(1) * (1.0 - layers.bottom_felsic());
+        assert!((layers.remove_mafic(1, 1.0) - mafic).abs() < 1e-12);
+        assert!((layers.bottom_felsic() - 1.0).abs() < 1e-12);
     }
 
     /// Random stacks, mixed and changed in random orders, conserve mass and felsic mass.

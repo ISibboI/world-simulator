@@ -711,14 +711,9 @@ impl Crust {
     /// at most the layer's mafic mass. The felsic mass, the metasediment and the marble stay;
     /// the altered crust's carbon leaves with the mass as a concentration; the column's density
     /// follows from the remaining mass and thickness. A column left without mafic mass has no
-    /// sea floor any more. `residual` is the refractory felsic floor of the layers' depletion
-    /// (see [`Layers::remove_mafic`]). Returns the mass removed (kg/m²).
-    pub(super) fn remove_mafic(
-        &mut self,
-        thickness: &[f64; MAX_LAYERS],
-        density: f64,
-        residual: f64,
-    ) -> f64 {
+    /// sea floor any more. The restite stays with the felsic mass (see
+    /// [`Layers::remove_mafic`]). Returns the mass removed (kg/m²).
+    pub(super) fn remove_mafic(&mut self, thickness: &[f64; MAX_LAYERS], density: f64) -> f64 {
         let mut mass = self.thickness * self.density;
         if mass <= 0.0 {
             return 0.0;
@@ -740,7 +735,7 @@ impl Crust {
             if taken <= 0.0 {
                 continue;
             }
-            let fraction = self.layers.remove_mafic(index, taken / mass, residual);
+            let fraction = self.layers.remove_mafic(index, taken / mass);
             let taken = fraction * mass;
             removed_mass += taken;
             removed_thickness += taken / density.max(self.density);

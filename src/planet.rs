@@ -1106,6 +1106,7 @@ impl Planet {
                 add(share.to_bits());
                 add(felsic.to_bits());
                 add(crust.layers.extracted_of(index).to_bits());
+                add(crust.layers.restite_of(index).to_bits());
             }
             let moho = crust.moho_temperature;
             add(if moho.is_nan() { f64::NAN } else { moho }.to_bits());

@@ -126,9 +126,12 @@ pub struct CellInfo {
     /// [`crate::tectonics::Crust::layers`]; the same for crust of one layer).
     pub top_felsic: f32,
     pub bottom_felsic: f32,
-    /// Depletion of the bottom layer by melting (#267, see
+    /// Degree of melting of the bottom layer's restite (#267, see
     /// [`crate::tectonics::Layers::depletion_of`]).
     pub bottom_depletion: f32,
+    /// Restite fraction of the bottom layer (#267, see
+    /// [`crate::tectonics::Layers::restite_of`]).
+    pub bottom_restite: f32,
     /// Temperature at the base of the crust in °C (#267, see
     /// [`crate::tectonics::Crust::moho_temperature`]), NaN where it is not known yet.
     pub moho_temperature: f32,
@@ -703,10 +706,8 @@ pub fn cell_infos(planet: &Planet) -> Vec<CellInfo> {
                 sea_floor_age: crust.sea_floor_age(time).map_or(f32::NAN, |age| age as f32),
                 top_felsic: crust.layers.top_felsic() as f32,
                 bottom_felsic: crust.layers.bottom_felsic() as f32,
-                bottom_depletion: crust
-                    .layers
-                    .bottom_depletion(simulation.params().eclogite.residual_felsic)
-                    as f32,
+                bottom_depletion: crust.layers.bottom_depletion() as f32,
+                bottom_restite: crust.layers.bottom_restite() as f32,
                 moho_temperature: crust.moho_temperature as f32,
             }
         })
@@ -861,9 +862,12 @@ pub fn format_rows(
                     info.top_felsic, info.bottom_felsic
                 )
             };
-            // The bottom layer's depletion by melting where it has any.
-            if info.bottom_depletion > 0.005 {
-                layers += &format!(" ({:.2} depleted)", info.bottom_depletion);
+            // The bottom layer's restite and its degree of melting where it has any.
+            if info.bottom_restite > 0.005 {
+                layers += &format!(
+                    " ({:.2} restite, {:.2} melted)",
+                    info.bottom_restite, info.bottom_depletion
+                );
             }
             if info.moho_temperature.is_finite() {
                 format!("{layers}, base {:.0} °C", info.moho_temperature)
@@ -1405,6 +1409,7 @@ mod tests {
             top_felsic: f32::NAN,
             bottom_felsic: f32::NAN,
             bottom_depletion: f32::NAN,
+            bottom_restite: f32::NAN,
             moho_temperature: f32::NAN,
         }
     }
@@ -1532,6 +1537,7 @@ mod tests {
             top_felsic: f32::NAN,
             bottom_felsic: f32::NAN,
             bottom_depletion: f32::NAN,
+            bottom_restite: f32::NAN,
             moho_temperature: f32::NAN,
             orogenic: 0.0,
             since_orogeny: f32::NAN,
@@ -1672,6 +1678,7 @@ mod tests {
             top_felsic: f32::NAN,
             bottom_felsic: f32::NAN,
             bottom_depletion: f32::NAN,
+            bottom_restite: f32::NAN,
             moho_temperature: f32::NAN,
             ..ocean()
         };
@@ -1787,7 +1794,7 @@ mod tests {
     #[test]
     fn cell_info_is_whole_words() {
         // The web version sends it as u32 words.
-        assert_eq!(std::mem::size_of::<CellInfo>(), 188);
+        assert_eq!(std::mem::size_of::<CellInfo>(), 192);
         assert_eq!(std::mem::align_of::<CellInfo>(), 4);
     }
 

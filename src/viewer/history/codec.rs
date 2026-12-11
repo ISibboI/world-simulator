@@ -52,7 +52,7 @@ impl Code {
 }
 
 /// The channels in the order of the planes: the attributes of [`CellInfo`] in its order.
-const CHANNELS: [Code; 47] = [
+const CHANNELS: [Code; 48] = [
     // Elevation: 1 m, ±32 km.
     Code::Signed(1.0),
     // Crust thickness: 10 m, up to 655 km.
@@ -149,6 +149,8 @@ const CHANNELS: [Code; 47] = [
     Code::Signed(0.5),
     // Depletion of the bottom crust layer (#267).
     Code::Share,
+    // Restite fraction of the bottom crust layer (#267).
+    Code::Share,
 ];
 
 /// The channels of the integer attributes: plate, flags, drainage and climate class.
@@ -231,6 +233,7 @@ fn attributes(cell: &CellInfo) -> [f32; CHANNELS.len()] {
         cell.bottom_felsic,
         cell.moho_temperature,
         cell.bottom_depletion,
+        cell.bottom_restite,
     ]
 }
 
@@ -457,6 +460,7 @@ impl Planes {
                     bottom_felsic: value(44),
                     moho_temperature: value(45),
                     bottom_depletion: value(46),
+                    bottom_restite: value(47),
                 }
             })
             .collect()
@@ -481,7 +485,7 @@ pub struct State {
 }
 
 /// Version of the format, the first byte of every frame.
-const VERSION: u8 = 21;
+const VERSION: u8 = 22;
 /// Bytes per plate: its rotation (angular velocity), id and orientation.
 pub const PLATE_BYTES: usize = 32;
 /// Bytes before the compressed part: version, kind, time, cells, plates and the global state
@@ -725,6 +729,7 @@ mod tests {
             top_felsic: (index % 11) as f32 / 10.0,
             bottom_felsic: (index % 5) as f32 / 4.0,
             bottom_depletion: (index % 7) as f32 / 6.0,
+            bottom_restite: (index % 9) as f32 / 8.0,
             moho_temperature: if index.is_multiple_of(4) {
                 f32::NAN
             } else {
@@ -758,6 +763,7 @@ mod tests {
                 decoded.bottom_depletion,
                 0.5 / 254.0,
             ),
+            (original.bottom_restite, decoded.bottom_restite, 0.5 / 254.0),
             (original.moho_temperature, decoded.moho_temperature, 0.25),
             (original.sediment, decoded.sediment, 0.5),
             (original.orogenic, decoded.orogenic, 0.5 / 254.0),
@@ -899,7 +905,7 @@ mod tests {
         for (original, decoded) in original.iter().zip(&decoded) {
             assert_close(original, decoded);
         }
-        assert_eq!(BYTES_PER_CELL, 70);
+        assert_eq!(BYTES_PER_CELL, 71);
     }
 
     #[test]

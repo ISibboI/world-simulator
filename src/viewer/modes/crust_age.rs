@@ -431,6 +431,7 @@ mod tests {
             top_felsic: f32::NAN,
             bottom_felsic: f32::NAN,
             bottom_depletion: f32::NAN,
+            bottom_restite: f32::NAN,
             moho_temperature: f32::NAN,
         }
     }
@@ -527,6 +528,7 @@ mod tests {
                 top_felsic: f32::NAN,
                 bottom_felsic: f32::NAN,
                 bottom_depletion: f32::NAN,
+                bottom_restite: f32::NAN,
                 moho_temperature: f32::NAN,
                 ..cell(20.0, Kind::Oceanic, 0)
             },

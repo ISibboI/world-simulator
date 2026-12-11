@@ -900,8 +900,7 @@ fn log_composition(
     // bottom layers and the top layer's share, the mean Moho temperature, and the melt and
     // foundering since the last snapshot.
     let (mut top, mut bottom, mut share, mut moho, mut mass) = (0.0, 0.0, 0.0, 0.0, 0.0);
-    let (mut bottom_mass, mut depletion) = (0.0, 0.0);
-    let residual = simulation.params().eclogite.residual_felsic;
+    let (mut bottom_mass, mut depletion, mut restite, mut source) = (0.0, 0.0, 0.0, 0.0);
     let mut thick_moho = (0.0, 0.0);
     for cell in 0..simulation.mesh().len() as u32 {
         let crust = simulation.surface_crust(cell);
@@ -920,7 +919,11 @@ fn log_composition(
         };
         bottom += m * lower * layers.bottom_felsic();
         bottom_mass += m * lower;
-        depletion += m * lower * layers.bottom_depletion(residual);
+        let index = layers.count() - 1;
+        restite += m * lower * layers.restite_of(index);
+        // The degree of the bottom layers' restite as a whole: melt given up over the source.
+        depletion += m * lower * layers.extracted_of(index);
+        source += m * lower * (layers.restite_of(index) + layers.extracted_of(index));
         mass += m;
         if crust.moho_temperature.is_finite() {
             moho += m * crust.moho_temperature;
@@ -951,17 +954,19 @@ fn log_composition(
     };
     info!(
         "    layers: continental top layer felsic {:.3} ({:.2} of the mass), bottom layer felsic \
-         {:.3}, depletion {:.3} | Moho {:.0} °C, > 50 km {} | felsic melt up {:.2} Gt/yr \
-         ({:.2} at the largest melt fraction), mafic melt {:.2} Gt/yr | foundered by column thickness < 40/40–45/45–50/50–55/55–65/> 65 km: {} \
+         {:.3}, restite {:.3}, depletion {:.3} | Moho {:.0} °C, > 50 km {} | felsic melt up {:.2} Gt/yr \
+         ({:.2} at the largest melt fraction, {:.2} from restite), mafic melt {:.2} Gt/yr | foundered by column thickness < 40/40–45/45–50/50–55/55–65/> 65 km: {} \
          Gt/yr",
         top / f64::max(share, 1e-9),
         share / f64::max(mass, 1e-9),
         bottom / f64::max(bottom_mass, 1e-9),
-        depletion / f64::max(bottom_mass, 1e-9),
+        restite / f64::max(bottom_mass, 1e-9),
+        depletion / f64::max(source, 1e-30),
         moho / f64::max(mass, 1e-9),
         thick_moho,
         rate(ledger.felsic_melt, previous.felsic_melt),
         rate(ledger.felsic_melt_full, previous.felsic_melt_full),
+        rate(ledger.felsic_melt_restite, previous.felsic_melt_restite),
         rate(ledger.mafic_melt, previous.mafic_melt),
         bins.join("/"),
     );
@@ -2496,7 +2501,7 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
         "cell,lat,elev,sed,bulk,thick,dens,felsic,meta,cls,plate,age,dup,coast,precip,discharge,\
              lon,t_annual,t_jan,t_jul,evap,p_jan,p_jul,orogeny,dyn,orogenic,rifted,strength_age,strength,ocean,strain,dil,u_east,u_north,lake,lake_evap,lake_air,sample,drain,ice,\
              regolith,bare,production,bed_erosion,carbonate,carb_dep,floor_age,top_felsic,bottom_felsic,\
-             upper_share,layers,moho_t,sed_mafic,bottom_share,bottom_depl"
+             upper_share,layers,moho_t,sed_mafic,bottom_share,bottom_depl,bottom_restite,layer_parts"
     )?;
     for cell in 0..cell_count {
         let crust = simulation.surface_crust(cell);
@@ -2524,7 +2529,7 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
             "{cell},{:.3},{e:.1},{:.1},{:.1},{:.1},{:.1},{:.3},{:.1},{class},{},{:.1},{},{},{:.4},{:.4e},\
              {:.3},{:.2},{:.2},{:.2},{:.4},{:.4},{:.4},{},{:.1},{:.3},{:.3},{:.1},{:.3},{},{:.3e},{:.3e},\
              {:.3},{:.3},{:.1},{:.4},{:.4},{},{:.1},{:.3},{:.3},{:.3},{:.3e},{:.3e},{:.4},{:.3},{},\
-             {:.4},{:.4},{:.4},{},{:.1},{:.4},{:.4},{:.4}",
+             {:.4},{:.4},{:.4},{},{:.1},{:.4},{:.4},{:.4},{:.4},{}",
             math::asin(mesh.vertex(cell).z).to_degrees(),
             crust.sediment,
             isostasy::sediment_bulk_thickness(crust.sediment),
@@ -2597,13 +2602,30 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
             crust.moho_temperature,
             crust.cohort.mafic,
             crust.layers.share(crust.layers.count() - 1),
-            crust
-                .layers
-                .bottom_depletion(simulation.params().eclogite.residual_felsic),
+            crust.layers.bottom_depletion(),
+            crust.layers.bottom_restite(),
+            layer_parts(&crust.layers),
         )?;
     }
     file.flush()?;
     Ok(())
+}
+
+/// The layers of a column for the cell dump (#267): per layer, top first,
+/// `share:felsic:restite:extracted`, separated by `;`.
+fn layer_parts(layers: &tectonics::Layers) -> String {
+    (0..layers.count())
+        .map(|i| {
+            format!(
+                "{:.4}:{:.4}:{:.4}:{:.4}",
+                layers.share(i),
+                layers.felsic_of(i),
+                layers.restite_of(i),
+                layers.extracted_of(i)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 /// Logs the regolith of the last step (#197): thickness and bare fraction on eroding and
