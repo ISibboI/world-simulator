@@ -130,6 +130,11 @@ const PLUME_TAIL_RADIUS: f64 = 0.0785;
 /// [`Crust::reheated`]).
 const PLUME_HEAD_STAGE: f64 = 20.0;
 
+/// Age (Myr) of a plume at which its head has arrived below the lithosphere
+/// ([`Plume::head_growth`] reaches 1; its large igneous province erupts then,
+/// `VolcanismParams::lip_age`).
+const HEAD_ARRIVAL_AGE: f64 = 10.0;
+
 /// Weakest lithosphere (the axis of a spreading ridge) relative to old lithosphere.
 pub const MIN_STRENGTH: f64 = 0.05;
 
@@ -163,11 +168,14 @@ pub(super) const UNBREAKABLE: f64 = 1e12;
 /// This is the one place where the strength history of the lithosphere is combined; code that
 /// needs the strength of a sample (the breakup, splits, collision bands) should call it; the
 /// deforming plates keep the recipe on which their viscosities are calibrated
-/// (`Simulation::sheet_strength`). Further weakening (e.g. by melt) is one more factor in
-/// [`combine_strength`].
+/// (`Simulation::sheet_strength`).
+///
+/// This is the strength of the lithosphere's carried state, without the melt of a plume head
+/// below it now ([`melt_strength`], #216), which depends on the position:
+/// [`Simulation::lithosphere_strength`] and the breakup include it.
 pub(super) fn lithosphere_strength(crust: &Crust, time: f64) -> f64 {
     let terms = StrengthTerms::of(crust, time);
-    combine_strength(terms.thermal, terms.continental, crust.rifted)
+    combine_strength(terms.thermal, terms.continental, crust.rifted, terms.melt)
 }
 
 /// The terms of [`lithosphere_strength`] that depend on more than [`Crust::rifted`], for the
@@ -180,9 +188,13 @@ pub struct StrengthTerms {
     /// The continental term ([`continental_strength`]), 0 to 1 (1 for lithosphere not of
     /// continental origin).
     pub continental: f64,
+    /// The melt term ([`melt_strength`]): the weakening by the pervasive melt of a plume head
+    /// below the lithosphere now, 0 to 1 (1 without).
+    pub melt: f64,
 }
 
 impl StrengthTerms {
+    /// The terms without melt (see [`Simulation::lithosphere_strength_terms`] for those with).
     fn of(crust: &Crust, time: f64) -> Self {
         let continental = if crust.is_continental_origin() {
             continental_strength(crust.orogenic, crust.craton, crust.thickness)
@@ -192,6 +204,7 @@ impl StrengthTerms {
         Self {
             thermal: thermal_strength(crust.strength_age(time)),
             continental,
+            melt: 1.0,
         }
     }
 }
@@ -242,9 +255,7 @@ fn elastic_thickness(lithosphere: f64, crust: f64) -> f64 {
 /// (as the deforming plates use). Thin crust gets no extra term: over a cooled
 /// mantle lid it is, if anything, stronger (capped at 1).
 pub fn continental_strength(orogenic: f64, craton: f64, thickness: f64) -> f64 {
-    let steady = PLATE_THICKNESS
-        + (CRATONIC_LITHOSPHERE_THICKNESS - PLATE_THICKNESS) * craton.clamp(0.0, 1.0);
-    let lithosphere = steady - (steady - HOT_LITHOSPHERE_THICKNESS) * orogenic.clamp(0.0, 1.0);
+    let lithosphere = continental_lithosphere_thickness(orogenic, craton);
     let thickness = thickness.max(1.0);
     let reference = PLATE_THICKNESS * MANTLE_COMPETENT_TEMPERATURE / LITHOSPHERE_BASE_TEMPERATURE;
     let elastic = (elastic_thickness(lithosphere, thickness) / reference).min(1.0);
@@ -253,6 +264,112 @@ pub fn continental_strength(orogenic: f64, craton: f64, thickness: f64) -> f64 {
     } else {
         elastic
     }
+}
+
+/// Thickness (m) of continental lithosphere with the thermotectonic deficit `orogenic` and the
+/// cratonic keel `craton` (see [`continental_strength`]).
+fn continental_lithosphere_thickness(orogenic: f64, craton: f64) -> f64 {
+    let steady = PLATE_THICKNESS
+        + (CRATONIC_LITHOSPHERE_THICKNESS - PLATE_THICKNESS) * craton.clamp(0.0, 1.0);
+    steady - (steady - HOT_LITHOSPHERE_THICKNESS) * orogenic.clamp(0.0, 1.0)
+}
+
+/// Thickness (m) of the lithosphere under `crust` at `time` that a plume finds when it
+/// arrives, on the scale of the strength terms: the plate thickness ([`PLATE_THICKNESS`]), or
+/// that of continental lithosphere from its thermotectonic state and keel
+/// ([`continental_lithosphere_thickness`]), times the thermal term of its age since formation
+/// or stretching ([`Crust::age`], [`thermal_strength`]) — not of the plume's own reheating,
+/// which the head applies above itself before the breakup sees it.
+fn unheated_lithosphere_thickness(crust: &Crust, time: f64) -> f64 {
+    let steady = if crust.is_continental_origin() {
+        continental_lithosphere_thickness(crust.orogenic, crust.craton)
+    } else {
+        PLATE_THICKNESS
+    };
+    steady * thermal_strength(crust.age(time))
+}
+
+/// How much of the lithosphere above the plume heads `plumes` is pervaded by melt at `r` now
+/// (mantle frame), 0 to 1 (#216): 1 at the centre of a head at the peak of its magmatism.
+///
+/// Melt reaches the melt connectivity transition (~7 %) through a whole lithospheric column only
+/// where large volumes cross it: below a plume head, whose large igneous province delivers
+/// 10⁶–10⁷ km³, mostly as intrusions (underplate, sills), within a few Myr (Courtillot & Renne
+/// 2003; Bryan & Ernst 2008). Tails move their melt through focused conduits: the lithosphere
+/// below Hawaii keeps the elastic thickness of an unheated plate (Watts & ten Brink 1989; Watts
+/// 2001), so tails pervade nothing (they still feed dykes, see [`magma_weakening`]).
+///
+/// The supply is a pulse centred on the head's arrival ([`HEAD_ARRIVAL_AGE`], when its large
+/// igneous province erupts), `exp(−|age − 10 Myr| / τ)` with `τ = head_melt_time`
+/// ([`TectonicParams::head_melt_time`]), and tapers like the head's flattened shape over
+/// [`PLUME_HEAD_RADIUS`]. It is evaluated where the head is now and not carried with the
+/// plate: melt bodies of 5–10 km freeze by conduction within `h²/(π²κ)` ≈ 0.3–1 Myr (latent heat
+/// included), about one step, while the plate moves less than half a cell; lithosphere that
+/// leaves the head, or a head whose magmatism ends, loses its melt within the step. The
+/// lasting effect of the head, its heat, is carried ([`plume_heating_age`]). The largest supply
+/// of all plumes counts.
+pub(super) fn melt_supply(plumes: &[Plume], r: DVec3, head_melt_time: f64) -> f64 {
+    let mut supply = 0.0f64;
+    for plume in plumes {
+        if plume.age >= PLUME_HEAD_STAGE
+            || plume.peak_flux <= 0.0
+            || r.dot(plume.position) <= math::cos(PLUME_HEAD_RADIUS)
+        {
+            continue;
+        }
+        let from_arrival = (plume.age - HEAD_ARRIVAL_AGE).abs();
+        let pulse = if head_melt_time > 0.0 {
+            math::exp(-from_arrival / head_melt_time)
+        } else {
+            0.0
+        };
+        let x = math::angle_between(r, plume.position) / PLUME_HEAD_RADIUS;
+        supply = supply.max((1.0 - x * x).max(0.0) * pulse);
+    }
+    supply
+}
+
+/// The melt term of the lithosphere strength (#216): the factor (`pervaded` to 1) on the
+/// depth-integrated strength of the lithosphere under `crust` at `time`, in sliding and closing
+/// as in opening, where the plume heads pervade it with melt by `supply`
+/// ([`melt_supply`]); `pervaded` is the strength of fully pervaded lithosphere
+/// ([`TectonicParams::pervasive_melt_strength`]): `1 − supply · g · (1 − pervaded)`.
+///
+/// Partially molten rock loses most of its strength once its melt is interconnected
+/// (Rosenberg & Handy 2005; Mei et al. 2002; Hirth & Kohlstedt 2003), and segregates melt into
+/// bands that localise shear (Holtzman et al. 2003); melt at near-lithostatic pressure in the
+/// fractures of the brittle lid lowers the effective normal stress on faults of every
+/// orientation — the magmatic weakening that plume-induced subduction initiation needs (Ueda,
+/// Gerya & Sobolev 2008; Gerya et al. 2015). Opening gains more: there dykes take up the
+/// extension ([`magma_weakening`]).
+///
+/// `g` is the share of the head's melting the lithosphere allows: decompression melting stops
+/// where the lithosphere is thicker than the melting depth `melting_depth` (m,
+/// `VolcanismParams::melting_depth`), so that plume melt is channelled to thinner lithosphere
+/// around cratonic keels (Thompson & Gibson 1991; Sleep 1997). `g = (Z − L)/(Z − L_plate)`,
+/// from 1 for lithosphere no thicker than old sea floor ([`PLATE_THICKNESS`]: ocean, fertile
+/// continents, belts) to 0 for a keel of the melting depth
+/// ([`unheated_lithosphere_thickness`]). The volcanism (`volcanism::lid_factor`) still uses a
+/// fixed continental lid of its own, without keels.
+pub fn melt_strength(
+    crust: &Crust,
+    time: f64,
+    supply: f64,
+    pervaded: f64,
+    melting_depth: f64,
+) -> f64 {
+    if supply <= 0.0 || pervaded >= 1.0 {
+        return 1.0;
+    }
+    let lithosphere = unheated_lithosphere_thickness(crust, time);
+    let gate = if melting_depth > PLATE_THICKNESS {
+        ((melting_depth - lithosphere) / (melting_depth - PLATE_THICKNESS)).clamp(0.0, 1.0)
+    } else if lithosphere < melting_depth {
+        1.0
+    } else {
+        0.0
+    };
+    1.0 - supply.min(1.0) * gate * (1.0 - pervaded.max(0.0))
 }
 
 /// The extension-fabric term of [`lithosphere_strength`] for an extension fabric `rifted`
@@ -264,8 +381,8 @@ pub fn fabric_strength(rifted: f64) -> f64 {
 
 /// [`lithosphere_strength`] from its terms (see [`StrengthTerms`]) and the extension fabric
 /// ([`Crust::rifted`]): their product, at least [`MIN_STRENGTH`].
-pub fn combine_strength(thermal: f64, continental: f64, rifted: f64) -> f64 {
-    (thermal * continental * fabric_strength(rifted)).max(MIN_STRENGTH)
+pub fn combine_strength(thermal: f64, continental: f64, rifted: f64, melt: f64) -> f64 {
+    (thermal * continental * fabric_strength(rifted) * melt).max(MIN_STRENGTH)
 }
 
 /// The thermal age (Myr) to which `plume` reheats the lithosphere at `r` now, or `None` outside
@@ -385,15 +502,39 @@ impl Simulation {
         }
     }
 
-    /// Relative strength of the lithosphere at a world cell (see [`lithosphere_strength`]).
+    /// The melt term ([`melt_strength`]) of the lithosphere under `crust` at the world
+    /// position `r` now.
+    pub(super) fn melt_strength_at(&self, crust: &Crust, r: DVec3) -> f64 {
+        let params = &self.params;
+        if params.pervasive_melt_strength >= 1.0 {
+            return 1.0;
+        }
+        let supply = melt_supply(self.mantle.plumes(), r, params.head_melt_time);
+        melt_strength(
+            crust,
+            self.time,
+            supply,
+            params.pervasive_melt_strength,
+            params.volcanism.melting_depth,
+        )
+    }
+
+    /// Relative strength of the lithosphere at a world cell (see [`lithosphere_strength`]),
+    /// with the melt of the plume heads below it now ([`melt_strength`]).
     pub fn lithosphere_strength(&self, cell: u32) -> f64 {
-        lithosphere_strength(&self.surface_crust(cell), self.time)
+        let terms = self.lithosphere_strength_terms(cell);
+        let crust = self.surface_crust(cell);
+        combine_strength(terms.thermal, terms.continental, crust.rifted, terms.melt)
     }
 
     /// The terms of the strength of the lithosphere at a world cell that the view cannot
-    /// rebuild from what it shows (see [`StrengthTerms`]).
+    /// rebuild from what it shows (see [`StrengthTerms`]), the melt term included.
     pub fn lithosphere_strength_terms(&self, cell: u32) -> StrengthTerms {
-        StrengthTerms::of(&self.surface_crust(cell), self.time)
+        let crust = self.surface_crust(cell);
+        StrengthTerms {
+            melt: self.melt_strength_at(&crust, self.mesh.vertex(cell)),
+            ..StrengthTerms::of(&crust, self.time)
+        }
     }
 }
 
@@ -621,7 +762,7 @@ impl Simulation {
         }
         let strength: Vec<f64> = cells
             .iter()
-            .map(|&cell| lithosphere_strength(&self.surface_crust(cell), self.time))
+            .map(|&cell| self.lithosphere_strength(cell))
             .collect();
         let (source, sink) = (cells.len(), cells.len() + 1);
         let mut network = Network::new(cells.len() + 2);
@@ -1044,6 +1185,89 @@ mod tests {
     }
 
     #[test]
+    fn plume_head_melt_pervades_thin_lithosphere_in_a_pulse_around_its_arrival() {
+        let plume = |age: f64| Plume {
+            position: DVec3::Z,
+            age,
+            lifetime: 200.0,
+            peak_flux: 5e-3,
+        };
+        let at = |angle: f64| DVec3::new(math::sin(angle), 0.0, math::cos(angle));
+        let tau = TectonicParams::default().head_melt_time;
+        let supply = |age: f64, r: DVec3| melt_supply(&[plume(age)], r, tau);
+        // Full at the centre when the head arrives, tapering to nothing at its edge.
+        assert!((supply(HEAD_ARRIVAL_AGE, DVec3::Z) - 1.0).abs() < 1e-12);
+        let middle = supply(HEAD_ARRIVAL_AGE, at(0.5 * PLUME_HEAD_RADIUS));
+        assert!((middle - 0.75).abs() < 1e-9, "{middle}");
+        assert_eq!(supply(HEAD_ARRIVAL_AGE, at(1.01 * PLUME_HEAD_RADIUS)), 0.0);
+        // A pulse: e-folding with τ before and after the arrival, nothing from tails.
+        let later = supply(HEAD_ARRIVAL_AGE + tau, DVec3::Z);
+        assert!((later - math::exp(-1.0f64)).abs() < 1e-9, "{later}");
+        assert!((supply(HEAD_ARRIVAL_AGE - tau, DVec3::Z) - later).abs() < 1e-9);
+        assert!(supply(19.0, DVec3::Z) < 0.05);
+        assert_eq!(supply(50.0, DVec3::Z), 0.0);
+        // The strength factor: 0.3 for old ocean, fertile continent and belts at full supply,
+        // none for a full keel thicker than the melting depth, none without supply.
+        let params = TectonicParams::default();
+        let factor = |crust: &Crust, supply: f64| {
+            melt_strength(
+                crust,
+                0.0,
+                supply,
+                params.pervasive_melt_strength,
+                params.volcanism.melting_depth,
+            )
+        };
+        let old_ocean = new_oceanic_crust(-250.0);
+        assert!((factor(&old_ocean, 1.0) - 0.3).abs() < 1e-12);
+        assert!((factor(&old_ocean, 0.5) - 0.65).abs() < 1e-12);
+        assert_eq!(factor(&old_ocean, 0.0), 1.0);
+        let craton = Crust {
+            carbon: CrustCarbon::NONE,
+            thickness: 35e3,
+            density: crate::isostasy::CONTINENTAL_DENSITY,
+            birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
+            sediment: 0.0,
+            felsic: 1.0,
+            metasediment: 0.0,
+            orogeny: NO_OROGENY,
+            orogenic: 0.0,
+            craton: 1.0,
+            rifted: 0.0,
+            reheated: NO_REHEATING,
+            cohort: Cohort::NONE,
+            excess_melt: 0.0,
+        };
+        assert_eq!(factor(&craton, 1.0), 1.0);
+        // The plume's own reheating does not open the keel to its melt.
+        let mut heated = craton;
+        heated.reheat(0.0, PLUME_HEAD_THERMAL_AGE);
+        assert_eq!(factor(&heated, 1.0), 1.0);
+        let fertile = Crust {
+            craton: 0.0,
+            ..craton
+        };
+        assert!((factor(&fertile, 1.0) - 0.3).abs() < 1e-12);
+        // A half keel (180 km) is at the melting depth.
+        let half = Crust {
+            craton: 0.5,
+            ..craton
+        };
+        assert!(factor(&half, 1.0) > 0.999);
+        let belt = Crust {
+            orogenic: 1.0,
+            ..craton
+        };
+        assert!((factor(&belt, 1.0) - 0.3).abs() < 1e-12);
+        // Switched off.
+        assert_eq!(
+            melt_strength(&old_ocean, 0.0, 1.0, 1.0, params.volcanism.melting_depth),
+            1.0
+        );
+    }
+
+    #[test]
     fn extension_fabric_weakens_heals_and_mixes_like_orogenic_weakening() {
         let craton = Crust {
             carbon: CrustCarbon::NONE,
@@ -1148,6 +1372,8 @@ mod tests {
         // A plume above old ocean: before the reheating ran, the lithosphere above it is not
         // weakened (there is no field in the mantle frame any more); afterwards it is.
         let mut simulation = banded_ocean(75f64.to_radians());
+        // Without the head's melt (#216; see `plume_head_melt_*`), which is in the mantle frame.
+        simulation.params.pervasive_melt_strength = 1.0;
         let position = DVec3::new(0.0, 1.0, 0.0);
         simulation.mantle.insert_plume(Plume {
             position,

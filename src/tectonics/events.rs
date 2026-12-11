@@ -992,7 +992,8 @@ impl Simulation {
     /// (`c_full`, ≥ 0.95) or by its weakest term (`c_thermal`; `c_thick`, thick crust; `c_orog`,
     /// a mobile belt with a thermotectonic deficit ≥ 0.1; `c_fert`, fertile lithosphere without
     /// a recent event or keel; `c_fabric`);
-    /// `plume` counts cells whose thermal age a plume reset (overlapping the others).
+    /// `plume` counts cells whose thermal age a plume reset and `melt` cells that a plume head's
+    /// melt weakens now by more than 5 % (#216; both overlapping the others).
     fn log_split_boundary(&self, a: u32, b: u32, cause: SplitCause) {
         const NAMES: [&str; 10] = [
             "oc<50",
@@ -1006,8 +1007,8 @@ impl Simulation {
             "c_fabric",
             "c_fert",
         ];
-        let mut boundary = [0usize; 11];
-        let mut plates = [0usize; 11];
+        let mut boundary = [0usize; 12];
+        let mut plates = [0usize; 12];
         let mut strength = [0.0f64; 11];
         for cell in 0..self.mesh.len() as u32 {
             let plate = self.owners[cell as usize].plate;
@@ -1021,8 +1022,13 @@ impl Simulation {
                 .iter()
                 .any(|&neighbor| self.owners[neighbor as usize].plate == other);
             let crust = self.surface_crust(cell);
-            let s = weak_zones::lithosphere_strength(&crust, self.time);
             let terms = self.lithosphere_strength_terms(cell);
+            let s = weak_zones::combine_strength(
+                terms.thermal,
+                terms.continental,
+                crust.rifted,
+                terms.melt,
+            );
             let age = crust.strength_age(self.time);
             let category = if !crust.is_continental_origin() {
                 if !crust.is_oceanic() {
@@ -1055,11 +1061,14 @@ impl Simulation {
                     .map_or(5, |(_, k)| k)
             };
             let reheated = usize::from(crust.reheated > crust.birth);
+            let melted = usize::from(terms.melt < 0.95);
             plates[category] += 1;
             plates[10] += reheated;
+            plates[11] += melted;
             if on_boundary {
                 boundary[category] += 1;
                 boundary[10] += reheated;
+                boundary[11] += melted;
                 strength[category] += s;
             }
         }
@@ -1074,10 +1083,13 @@ impl Simulation {
             b,
             ?cause,
             time = self.time,
-            "Split boundary (boundary cells/plate cells/boundary strength sum): {} plume={}/{}",
+            "Split boundary (boundary cells/plate cells/boundary strength sum): {} plume={}/{} \
+             melt={}/{}",
             counts.join(" "),
             boundary[10],
             plates[10],
+            boundary[11],
+            plates[11],
         );
     }
 

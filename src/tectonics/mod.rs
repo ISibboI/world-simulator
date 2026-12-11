@@ -272,6 +272,19 @@ pub struct TectonicParams {
     /// lithosphere (Buck 2004, 2006; Bialas, Buck & Qin 2010). 1 disables it (for ablations;
     /// see `weak_zones::magma_weakening`, #51).
     pub magma_weakening: f64,
+    /// Depth-integrated strength in sliding and closing of lithosphere pervaded by plume melt
+    /// at the melt connectivity transition (~7 % melt), relative to its strength without: the
+    /// strength of partially molten rock falls by ~60–80 % once its melt is interconnected
+    /// (Rosenberg & Handy 2005; olivine `exp(−αφ)`, α ≈ 25–45, gives less: Mei et al. 2002,
+    /// Hirth & Kohlstedt 2003); those data are for hot, near-solidus rock, and the brittle core
+    /// weakens by the melt pressure in its fractures (Gerya et al. 2015), so the value is
+    /// uncertain within ~0.05–0.5. Only plume heads pervade the lithosphere with melt (#216; see
+    /// `weak_zones::melt_supply`). 1 disables it (for ablations).
+    pub pervasive_melt_strength: f64,
+    /// Time constant (Myr) of the pulse of pervasive melt of a plume head around its arrival
+    /// (age 10 Myr, when its large igneous province erupts): the main pulses of large igneous
+    /// provinces last 1–5 Myr (Courtillot & Renne 2003; Bryan & Ernst 2008).
+    pub head_melt_time: f64,
     /// Factor on the extension fabric that stretching marks (1 = physical, 0: no fabric; for
     /// ablations; see [`Crust::rifted`], #54).
     pub rift_fabric: f64,
@@ -398,6 +411,8 @@ impl Default for TectonicParams {
             ridge_push: 3e12,
             swell_load: 1.0,
             magma_weakening: 0.1,
+            pervasive_melt_strength: 0.3,
+            head_melt_time: 3.0,
             rift_fabric: 1.0,
             ridge_age: 20.0,
             basal_drag: 1e15,
@@ -488,6 +503,8 @@ impl TectonicParams {
             "ridge_push" => &mut self.ridge_push,
             "swell_load" => &mut self.swell_load,
             "magma_weakening" => &mut self.magma_weakening,
+            "pervasive_melt_strength" => &mut self.pervasive_melt_strength,
+            "head_melt_time" => &mut self.head_melt_time,
             "rift_fabric" => &mut self.rift_fabric,
             "arc_crust_per_subduction" => &mut self.arc_crust_per_subduction,
             "subduction_erosion" => &mut self.subduction_erosion,
