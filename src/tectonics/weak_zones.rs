@@ -906,6 +906,7 @@ mod tests {
                         density: crate::isostasy::CONTINENTAL_DENSITY,
                         birth: -1000.0,
                         floor_birth: NO_SEA_FLOOR,
+                        excess_melt: 0.0,
                         sediment: 0.0,
                         felsic: 1.0,
                         metasediment: 0.0,
@@ -1013,6 +1014,7 @@ mod tests {
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -1027,6 +1029,7 @@ mod tests {
             thickness: 20e3,
             birth: -4.0,
             floor_birth: -4.0,
+            excess_melt: 0.0,
             ..craton
         };
         assert_eq!(lithosphere_strength(&old_ocean, 0.0), 1.0);
@@ -1073,6 +1076,7 @@ mod tests {
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -1233,6 +1237,7 @@ mod tests {
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
+            excess_melt: 0.0,
         };
         assert_eq!(factor(&craton, 1.0), 1.0);
         // The plume's own reheating does not open the keel to its melt.
@@ -1270,6 +1275,7 @@ mod tests {
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -1324,6 +1330,7 @@ mod tests {
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,

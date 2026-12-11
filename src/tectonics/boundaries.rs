@@ -116,7 +116,11 @@ fn erode_overriding_samples(
         amount -= from_sediment;
         let (carbon, marble_before) = (crust.altered_carbon(), crust.marble_carbon());
         crust.thin_from_below(
-            (crust.thickness - amount).max(crust.thickness.min(OCEANIC_THICKNESS)),
+            (crust.thickness - amount).max(
+                crust
+                    .thickness
+                    .min(OCEANIC_THICKNESS + crust.excess_melt_thickness()),
+            ),
         );
         // The carbon of the eroded crystalline crust goes down with the slab (#234), and so
         // does its marble (#233).
@@ -185,7 +189,7 @@ impl Simulation {
             f64,
             f64,
             (f64, f64, f64),
-            (CrustCarbon, f64),
+            (CrustCarbon, (f64, f64)),
         )> = Vec::new();
         // Per crust sample: incoming carbon times the incoming mass (#234).
         let mut carbon_in = vec![CrustCarbon::NONE; self.plates.len() * cell_count];
@@ -270,7 +274,7 @@ impl Simulation {
                         amount,
                         source.density,
                         (source.felsic, source.metasediment, floor),
-                        (source.carbon, source.floor_birth),
+                        (source.carbon, (source.floor_birth, source.excess_melt)),
                     ));
                 }
             }
@@ -281,14 +285,8 @@ impl Simulation {
                 self.plates[index / cell_count].crust[index % cell_count]
                     .map_or(0.0, |c| c.thickness)
             };
-            for &(
-                from,
-                to,
-                amount,
-                density,
-                (felsic, metasediment, floor),
-                (carbon, floor_birth),
-            ) in &transfers
+            for &(from, to, amount, density, (felsic, metasediment, floor), (carbon, sea_floor)) in
+                &transfers
             {
                 let available = (thickness(from) - floor).max(0.0);
                 let room = (params.max_crust_thickness - thickness(to)).max(0.0);
@@ -306,7 +304,7 @@ impl Simulation {
                 flow.3 += scaled * density * felsic;
                 flow.4 += scaled * density * metasediment;
                 carbon_in[to] += carbon * (scaled * density);
-                floor_in[to].add_parts(scaled, density, felsic, floor_birth);
+                floor_in[to].add_parts(scaled, density, felsic, sea_floor);
             }
             for &(from, to, ..) in &transfers {
                 outflow[from] = 0.0;
@@ -329,12 +327,14 @@ impl Simulation {
                 // Outgoing crust leaves density and felsic fraction unchanged.
                 crust.thickness -= outgoing;
                 if incoming > 0.0 {
-                    // Incoming oceanic crust mixes its formation age by mafic mass (#248).
-                    if !incoming_floor.is_empty() {
-                        let mut floor = incoming_floor;
-                        floor.add(crust, crust.thickness);
-                        crust.floor_birth = floor.birth();
-                    }
+                    // Incoming oceanic crust mixes its formation age by mafic mass (#248), and
+                    // so does the hot mantle's extra melt (#208), set after the addition.
+                    let mixed = (!incoming_floor.is_empty() || incoming_floor.excess() != 0.0)
+                        .then(|| {
+                            let mut floor = incoming_floor;
+                            floor.add(crust, crust.thickness);
+                            floor
+                        });
                     crust.add_crust_with_carbon(
                         incoming,
                         incoming_mass / incoming,
@@ -345,6 +345,9 @@ impl Simulation {
                         incoming_carbon * (1.0 / incoming_mass.max(1e-9)),
                         params.max_crust_thickness,
                     );
+                    if let Some(floor) = mixed {
+                        floor.apply(crust);
+                    }
                 }
                 change += crust.mass() - before;
             }
@@ -372,9 +375,12 @@ impl Simulation {
             trench_sediment,
             cover_budget,
             shared_rates,
+            thermal,
             ..
         } = self;
         let time = *time;
+        // New sea floor melts from the mantle of the step (#208 phase 3).
+        let mantle_excess = thermal.excess();
         let cell_count = mesh.len();
         let rotations: Vec<DQuat> = plates.iter().map(|p| p.rotation).collect();
         let inverse_rotations: Vec<DQuat> = rotations.iter().map(|r| r.inverse()).collect();
@@ -531,6 +537,7 @@ impl Simulation {
                     metasediment: loser_crust.metasediment,
                     carbon: loser_crust.carbon,
                     floor_birth: loser_crust.floor_birth,
+                    excess_melt: loser_crust.excess_melt,
                     kind: AdditionKind::Shortening,
                     sediment: loser_crust.sediment,
                     cohort: loser_crust.cohort,
@@ -616,6 +623,7 @@ impl Simulation {
                             * (loser_crust.thickness * loser_crust.density / mass.max(1e-9))
                     },
                     floor_birth: loser_crust.floor_birth,
+                    excess_melt: loser_crust.excess_melt,
                     kind: AdditionKind::Collision,
                     sediment: 0.0,
                     cohort: Cohort::NONE,
@@ -634,6 +642,7 @@ impl Simulation {
                 // The carbon its crystalline crust holds goes down with the slab (#234); its
                 // marble (#233) too, except what the accretionary wedge takes (below).
                 trench_sediment.altered_subducted += loser_crust.altered_carbon();
+                trench_sediment.excess_melt_subducted += loser_crust.excess_melt_mass();
                 let mut marble_subducted = loser_crust.marble_carbon();
                 // Overlaps at diffuse zones that the last velocity solve did not see converging
                 // (new segments, resampling noise) subduct as elsewhere; counted.
@@ -667,6 +676,7 @@ impl Simulation {
                     metasediment: 0.0,
                     carbon: CrustCarbon::NONE,
                     floor_birth: NO_SEA_FLOOR,
+                    excess_melt: 0.0,
                     kind: AdditionKind::Arc,
                     sediment: 0.0,
                     cohort: Cohort::NONE,
@@ -762,6 +772,7 @@ impl Simulation {
                         metasediment: 0.0,
                         carbon: accreted_carbon,
                         floor_birth: NO_SEA_FLOOR,
+                        excess_melt: 0.0,
                         kind: AdditionKind::Accretion,
                         sediment: 0.0,
                         cohort: Cohort::NONE,
@@ -831,8 +842,9 @@ impl Simulation {
         if queue.is_empty() {
             // All crust was destroyed, which can only happen in degenerate configurations.
             // Restart with the first plate covering the first cell.
-            plates[0].crust[0] = Some(new_oceanic_crust(time));
-            ledger.record(Term::NewSeaFloor, new_oceanic_crust(time).mass());
+            let crust = new_normal_ridge_crust(time, mantle_excess);
+            plates[0].crust[0] = Some(crust);
+            ledger.record(Term::NewSeaFloor, crust.mass());
             new_owners[0] = Some(Ownership { plate: 0, local: 0 });
             plates[0].tracked = None;
             queue.push_back(0);
@@ -905,14 +917,19 @@ impl Simulation {
                 } else if spreading {
                     gap_statistics.new_crust_cells += 1;
                     if plate.crust[local as usize].is_none() {
-                        let mass = new_oceanic_crust(time).mass();
-                        ledger.record(Term::NewSeaFloor, mass);
-                        // Full spreading rate in cm/yr.
+                        // Full spreading rate in cm/yr, which sets the crust's thickness (#141).
                         let rate = opening.unwrap_or(0.0) * params.planet_radius * 100.0 / 1e6;
+                        let crust = new_ridge_crust(
+                            time,
+                            ridge_crust_thickness(rate, mantle_excess),
+                            mantle_excess,
+                        );
+                        ledger.record(Term::NewSeaFloor, crust.mass());
+                        gap_statistics.record_new_sea_floor(&crust);
                         let bin = (rate.max(0.0) as usize).min(SPREADING_RATE_BINS - 1);
-                        gap_statistics.new_crust_by_rate[bin] += mass;
+                        gap_statistics.new_crust_by_rate[bin] += 1.0;
+                        plate.crust[local as usize] = Some(crust);
                     }
-                    plate.crust[local as usize].get_or_insert_with(|| new_oceanic_crust(time));
                     plate.consumed[local as usize] = false;
                     new_owners[neighbor as usize] = Some(Ownership {
                         plate: plate_index,
@@ -946,8 +963,13 @@ impl Simulation {
                         // plate is open sea floor.
                         gap_statistics.new_crust_cells += 1;
                         let replaced = plate.crust[local as usize].map_or(0.0, |c| c.mass());
-                        ledger.record(Term::NewSeaFloor, new_oceanic_crust(time).mass() - replaced);
-                        plate.crust[local as usize] = Some(new_oceanic_crust(time));
+                        // No opening measured here: crust of normal thickness. Its whole area
+                        // is new sea floor (for the seafloor weathering), also where it
+                        // replaces consumed crust (the ledger books the net mass).
+                        let crust = new_normal_ridge_crust(time, mantle_excess);
+                        ledger.record(Term::NewSeaFloor, crust.mass() - replaced);
+                        gap_statistics.record_new_sea_floor(&crust);
+                        plate.crust[local as usize] = Some(crust);
                         plate.consumed[local as usize] = false;
                         new_owners[neighbor as usize] = Some(Ownership {
                             plate: plate_index,
@@ -1239,7 +1261,7 @@ impl Simulation {
                     let share = remaining * weight / total_weight;
                     let fitting = share.min((max_thickness - crust.thickness).max(0.0));
                     let before = crust.mass();
-                    crust.floor_birth = addition.mixed_floor_birth(crust, fitting);
+                    let floor = addition.mixed_floor_birth(crust, fitting);
                     crust.add_crust_with_carbon(
                         fitting,
                         addition.density,
@@ -1247,6 +1269,7 @@ impl Simulation {
                         addition.carbon,
                         max_thickness,
                     );
+                    (crust.floor_birth, crust.excess_melt) = floor;
                     // Sediment moved along goes onto the same cells, without a thickness cap
                     // (collisions carry none: their sediment is stacked as metasediment).
                     if pass == 0 {
@@ -1281,7 +1304,7 @@ impl Simulation {
                     .expect("owners always point to existing crust");
                 let fitting = remaining.min((max_thickness - crust.thickness).max(0.0));
                 let before = crust.mass();
-                crust.floor_birth = addition.mixed_floor_birth(crust, fitting);
+                let floor = addition.mixed_floor_birth(crust, fitting);
                 crust.add_crust_with_carbon(
                     fitting,
                     addition.density,
@@ -1289,6 +1312,7 @@ impl Simulation {
                     addition.carbon,
                     max_thickness,
                 );
+                (crust.floor_birth, crust.excess_melt) = floor;
                 change += crust.mass() - before;
                 remaining -= fitting;
             }
@@ -1388,7 +1412,14 @@ pub struct TrenchSediment {
     /// collisions, terrane accretion and diffuse shortening (it stays in the crust).
     pub altered_subducted: f64,
     pub altered_eroded: f64,
+    /// Areal mass (kg/m², summed over cells) of the hot mantle's extra melt in the subducted
+    /// crystalline crust (see [`Crust::excess_melt`], #208 phase 3): the arcs' wedge carbon is
+    /// per subducted area, so it counts the subducted crust without it.
+    pub excess_melt_subducted: f64,
     pub altered_stacked: f64,
+    /// Carbon of the altered crust that foundered with eclogite into the mantle (#228); it
+    /// joins the subducted carbon.
+    pub altered_foundered: f64,
     /// Marble (#233, mol/m² summed over cells, see [`CrustCarbon::marble`]): formed from the
     /// carbonate stacked in collisions and scraped off into accretionary wedges; held by the
     /// lower plate's crust stacked in collisions, of which `marble_decarbonated` decarbonated;
@@ -1440,10 +1471,27 @@ pub struct GapStatistics {
     pub hole_cells: usize,
     /// Cells whose surface crust was consumed while visible (should stay zero).
     pub freed_cells: usize,
-    /// Mass of the new oceanic crust made where plates spread apart (per unit area, as the
-    /// ledger), by the full spreading rate: bin `i` holds rates of `i` to `i + 1` cm/yr, the
-    /// last all faster ones. For the serpentinization of slow ridges (#202).
+    /// Area (cells) of the new oceanic crust made where plates spread apart, by the full
+    /// spreading rate: bin `i` holds rates of `i` to `i + 1` cm/yr, the last all faster ones.
+    /// For the serpentinization of slow ridges (#202), per m² of new sea floor (#141).
     pub new_crust_by_rate: [f64; SPREADING_RATE_BINS],
+    /// Area (cells) of all new sea floor made, and the sum of its thickness (m · cells) and its
+    /// area thinner than 5 km and than 2 km (cells): the new crust's thickness follows the
+    /// spreading rate (#141).
+    pub new_sea_floor_area: f64,
+    pub new_sea_floor_thickness: f64,
+    pub new_sea_floor_below_5km: f64,
+    pub new_sea_floor_below_2km: f64,
+}
+
+impl GapStatistics {
+    /// Counts one cell of new sea floor `crust`.
+    fn record_new_sea_floor(&mut self, crust: &Crust) {
+        self.new_sea_floor_area += 1.0;
+        self.new_sea_floor_thickness += crust.thickness;
+        self.new_sea_floor_below_5km += f64::from(u8::from(crust.thickness < 5000.0));
+        self.new_sea_floor_below_2km += f64::from(u8::from(crust.thickness < 2000.0));
+    }
 }
 
 /// Number of the bins of [`GapStatistics::new_crust_by_rate`], 1 cm/yr wide.
@@ -1694,6 +1742,7 @@ fn stretch_rift_marking(
         density: mass / thickness.max(1e-9),
         birth,
         floor_birth: floor.birth(),
+        excess_melt: floor.excess(),
         sediment,
         felsic: felsic / mass.max(1e-9),
         metasediment: metasediment / mass.max(1e-9),
@@ -1810,6 +1859,7 @@ fn heal_gap(
         density: mass / thickness.max(1e-9),
         birth,
         floor_birth: floor.birth(),
+        excess_melt: floor.excess(),
         sediment,
         felsic: felsic / mass.max(1e-9),
         metasediment: metasediment / mass.max(1e-9),
@@ -1849,8 +1899,10 @@ pub(super) struct CrustAddition {
     felsic: f64,
     metasediment: f64,
     /// Formation time of its oceanic crust (see [`Crust::floor_birth`], #248): that of the
-    /// lower plate's crust where it is stacked, [`NO_SEA_FLOOR`] for new and accreted crust.
+    /// lower plate's crust where it is stacked, [`NO_SEA_FLOOR`] for new and accreted crust;
+    /// and the extra melt of its mafic crust (see [`Crust::excess_melt`]).
     floor_birth: f64,
+    excess_melt: f64,
     /// Carbon of the crystalline crust (#234, mol/kg; see [`Crust::carbon`]).
     carbon: CrustCarbon,
     kind: AdditionKind,
@@ -1863,16 +1915,24 @@ pub(super) struct CrustAddition {
 impl CrustAddition {
     /// The formation time of the oceanic crust of `crust` after `thickness` m of this addition
     /// are added to it: stacked ridge crust mixes by mafic mass like merging crust (see
-    /// [`FloorMix`]); arc and accreted crust has none and leaves it unchanged.
-    fn mixed_floor_birth(&self, crust: &Crust, thickness: f64) -> f64 {
+    /// [`FloorMix`]); arc and accreted crust has none and leaves it unchanged. And the extra
+    /// melt of the mixture's mafic crust (see [`Crust::excess_melt`]), mixed by mafic mass with
+    /// every addition (arcs dilute it).
+    fn mixed_floor_birth(&self, crust: &Crust, thickness: f64) -> (f64, f64) {
         let mut floor = FloorMix::default();
         floor.add(crust, crust.thickness);
-        floor.add_parts(thickness, self.density, self.felsic, self.floor_birth);
-        if floor.is_empty() {
+        floor.add_parts(
+            thickness,
+            self.density,
+            self.felsic,
+            (self.floor_birth, self.excess_melt),
+        );
+        let birth = if floor.is_empty() {
             crust.floor_birth
         } else {
             floor.birth()
-        }
+        };
+        (birth, floor.excess())
     }
 }
 
@@ -1968,6 +2028,7 @@ mod tests {
                             density: crate::isostasy::ARC_DENSITY,
                             birth: -50.0,
                             floor_birth: -50.0,
+                            excess_melt: 0.0,
                             sediment: 0.0,
                             felsic: 1.0,
                             metasediment: 0.0,
@@ -1986,6 +2047,7 @@ mod tests {
                             density: crate::isostasy::CONTINENTAL_DENSITY,
                             birth: -1000.0,
                             floor_birth: NO_SEA_FLOOR,
+                            excess_melt: 0.0,
                             sediment: 0.0,
                             felsic: 1.0,
                             metasediment: 0.0,
@@ -2043,6 +2105,7 @@ mod tests {
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -2181,6 +2244,7 @@ mod tests {
                 density: crate::isostasy::CONTINENTAL_DENSITY,
                 birth: -1000.0,
                 floor_birth: NO_SEA_FLOOR,
+                excess_melt: 0.0,
                 sediment: 8000.0,
                 felsic: 1.0,
                 metasediment: 0.0,
@@ -2222,6 +2286,7 @@ mod tests {
             density: crate::isostasy::ARC_DENSITY,
             birth: -50.0,
             floor_birth: -50.0,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 0.4,
             metasediment: 0.0,
@@ -2246,6 +2311,7 @@ mod tests {
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -2293,6 +2359,7 @@ mod tests {
             metasediment: 0.0,
             carbon: CrustCarbon::NONE,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             kind: AdditionKind::Arc,
             sediment: 0.0,
             cohort: Cohort::NONE,
@@ -2330,6 +2397,7 @@ mod tests {
                 density: crate::isostasy::CONTINENTAL_DENSITY,
                 birth: -1000.0,
                 floor_birth: NO_SEA_FLOOR,
+                excess_melt: 0.0,
                 sediment: 0.0,
                 felsic: 1.0,
                 metasediment: 0.0,
@@ -2491,6 +2559,7 @@ mod tests {
             sediment: 0.0,
             cohort: Cohort::NONE,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             kind: AdditionKind::Collision,
         }]);
         let crust = simulation.plates[0].crust[cell as usize].unwrap();
@@ -2527,6 +2596,7 @@ mod tests {
             sediment: 0.0,
             cohort: Cohort::NONE,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             kind: AdditionKind::Collision,
         }
     }
@@ -2617,6 +2687,7 @@ mod tests {
         let mass = simulation.total_mass();
         let addition = CrustAddition {
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             kind: AdditionKind::Accretion,
             ..collision_addition(cell, 1000.0)
         };
@@ -2844,6 +2915,7 @@ mod tests {
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
@@ -3304,6 +3376,7 @@ mod tests {
                 density: crate::isostasy::CONTINENTAL_DENSITY,
                 birth: -1000.0,
                 floor_birth: NO_SEA_FLOOR,
+                excess_melt: 0.0,
                 sediment: 0.0,
                 felsic: 1.0,
                 metasediment: 0.0,
@@ -3629,6 +3702,7 @@ mod tests {
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 8000.0,
             felsic: 1.0,
             metasediment: 0.0,
