@@ -142,7 +142,7 @@ pub struct LithosphereParams {
     /// part of the slab resistance does.
     pub bending_convergence: bool,
     /// B: the bending follows the absolute thickness of the plate at the trench, cubed:
-    /// `max(min(h_th, 100 km), z_wd)` against today's (see [`bending_thickness`]). Off: the
+    /// `max(min(h_th, 100 km), z_wd)` against today's (see [`Coupling::bending_resistance`]). Off: the
     /// stiff lid relative to today's lid of the same age ([`Lid::bending_factor`]).
     pub bending_absolute: bool,
     /// With [`LithosphereParams::bending_absolute`]: the plate at the trench is only as thick as
