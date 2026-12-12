@@ -232,13 +232,17 @@ const SUPERCONTINENT_BOWL: f64 = 0.3;
 /// around the cap (see [`SUPERCONTINENT_BOWL`]) keeps the shape compact, and the
 /// continent is grown from the highest cell by a priority flood over the field, so it is one
 /// connected cluster.
+///
+/// Also returns, per cell, the craton term of the field (0 to 1: 1 at the centre of a craton
+/// seed, `1/e` at its radius), from which the start's thermotectonic ages follow (see
+/// `Simulation::new`).
 pub(super) fn continents(
     mesh: &SphereMesh,
     count: usize,
     continent_count: usize,
     configuration: InitialConfiguration,
     rng: &mut impl Rng,
-) -> Vec<bool> {
+) -> (Vec<bool>, Vec<f64>) {
     let cell_count = mesh.len();
     let count = count.min(cell_count);
     let continent_count = continent_count.max(1);
@@ -265,6 +269,7 @@ pub(super) fn continents(
     // A supercontinent is held together by a bowl around the pole of about its own radius.
     let supercontinent_radius =
         math::acos((1.0 - 2.0 * count as f64 / cell_count as f64).clamp(-1.0, 1.0)).max(0.1);
+    let mut nucleus = vec![0.0; cell_count];
     let field: Vec<f64> = (0..cell_count as u32)
         .map(|cell| {
             let p = warp.apply(mesh.vertex(cell));
@@ -275,6 +280,7 @@ pub(super) fn continents(
                     math::exp(-x * x)
                 })
                 .fold(0.0, f64::max);
+            nucleus[cell as usize] = craton;
             let bowl = match configuration {
                 InitialConfiguration::Dispersed => 0.0,
                 InitialConfiguration::Supercontinent => {
@@ -304,7 +310,7 @@ pub(super) fn continents(
                     .total_cmp(&field[b as usize])
                     .then(b.cmp(&a))
             }) else {
-                return is_continental;
+                return (is_continental, nucleus);
             };
             let mut queued = vec![false; cell_count];
             let mut heap = BinaryHeap::new();
@@ -325,7 +331,7 @@ pub(super) fn continents(
             }
         }
     }
-    is_continental
+    (is_continental, nucleus)
 }
 
 /// The shape of the steady plate-size distribution of the model (#213): the plate of rank `r`
@@ -531,7 +537,7 @@ mod tests {
 
     fn generate(mesh: &SphereMesh, seed: u64, configuration: InitialConfiguration) -> Vec<bool> {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        continents(mesh, continental_cells(mesh), 7, configuration, &mut rng)
+        continents(mesh, continental_cells(mesh), 7, configuration, &mut rng).0
     }
 
     /// The connected components of the cells with `member` set, largest first.

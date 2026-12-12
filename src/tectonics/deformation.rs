@@ -35,9 +35,9 @@ pub(super) const REFERENCE_THICKNESS: f64 = 35e3;
 pub(super) const PLATEAU_THICKNESS: f64 = 70e3;
 
 /// Lowest strength used for distributed deformation (≤ 8× softness contrast).
-/// [`lithosphere_strength`] goes down to 0.25 in fresh orogenic belts and 0.05 at ridge axes
-/// and fresh rifts: a proxy built for choosing where plates break, not an integrated viscous
-/// strength of continental lithosphere. With a lower floor, the s⁻³ weights make the band
+/// [`lithosphere_strength`] goes down to ~0.3 in fresh mobile belts (less with thick crust) and
+/// 0.05 at ridge axes and fresh rifts, against ~0.63 for fertile continental lithosphere and 1
+/// for cratons. With a lower floor, the s⁻³ weights make the band
 /// localise in the belt its own collision has just marked (37× at 0.3 with fresh belts at
 /// 0.25), and the belt gets narrower than with no band at all (test
 /// `a_collision_band_spreads_the_belt_and_conserves_mass`).
@@ -151,12 +151,14 @@ mod tests {
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             layers: Layers::uniform(1.0),
             moho_temperature: f64::NAN,
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -186,12 +188,16 @@ mod tests {
 
     #[test]
     fn weak_lithosphere_takes_up_more_shortening() {
-        let old = continental(35e3);
+        // A craton.
+        let old = Crust {
+            craton: 1.0,
+            ..continental(35e3)
+        };
         let mut belt = old;
-        belt.mix_orogeny(-500.0, 1.0, 0.0);
+        belt.mix_orogeny(-500.0, 1.0, 0.0, 1.0);
         let strong = band_weight(&old, 0.0, 0, 4);
         let weak = band_weight(&belt, 0.0, 0, 4);
-        // A fresh belt (strength 0.25) is bounded at 0.5 → softness 2³.
+        // A fresh belt (strength ~0.31) is bounded at 0.5 → softness 2³.
         assert!((weak / strong - 8.0).abs() < 1e-9, "{weak} / {strong}");
         // Fresh, thin lithosphere is bounded at the band's floor.
         let mut fresh = continental(20e3);

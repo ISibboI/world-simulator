@@ -56,12 +56,12 @@ fn add_crystalline(receiver: &mut Crust, thickness: f64, crust: &Crust, layers: 
     let mut floor = FloorMix::default();
     floor.add(receiver, receiver.thickness);
     floor.add(crust, thickness);
-    receiver.floor_birth = floor.birth();
     let own = receiver.thickness * receiver.density;
     let given = thickness * crust.density;
     let mass = own + given;
     let orogenic = (own * receiver.orogenic + given * crust.orogenic) / mass.max(1e-9);
     let rifted = (own * receiver.rifted + given * crust.rifted) / mass.max(1e-9);
+    let craton = (own * receiver.craton + given * crust.craton) / mass.max(1e-9);
     // The crust of the absorbed plate mixes in by relative depth (#267), its Moho temperature
     // by mass.
     receiver.add_crust_with(
@@ -77,7 +77,9 @@ fn add_crystalline(receiver: &mut Crust, thickness: f64, crust: &Crust, layers: 
         f64::INFINITY,
         layers,
     );
-    receiver.mix_orogeny(crust.orogeny, orogenic, rifted);
+    // After the addition, which dilutes the receiver's extra melt (#208 phase 3).
+    floor.apply(receiver);
+    receiver.mix_orogeny(crust.orogeny, orogenic, rifted, craton);
 }
 
 /// Adds `crust` to the sample of `plate` at `target` and its neighbours with crust in equal
@@ -520,12 +522,14 @@ mod tests {
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             layers: Layers::uniform(1.0),
             moho_temperature: f64::NAN,
             metasediment: 0.0,
             orogeny: 400.0,
             orogenic: 1.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -543,6 +547,7 @@ mod tests {
             plate.crust[vertex as usize] = Some(Crust {
                 orogeny: NO_OROGENY,
                 orogenic: 0.0,
+                craton: 0.0,
                 rifted: 0.0,
                 reheated: NO_REHEATING,
                 ..suture

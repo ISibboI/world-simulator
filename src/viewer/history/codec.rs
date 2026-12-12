@@ -2,8 +2,8 @@
 //! encoding of a frame as a keyframe or as the difference to the previous one, compressed with
 //! lz4 ([`encode`], [`decode`]).
 //!
-//! Each attribute of [`CellInfo`] becomes a channel of 1 or 2 bytes per cell (70 bytes per cell
-//! instead of 188, see [`CHANNELS`]). A 2-byte channel is stored as two planes, the low bytes of
+//! Each attribute of [`CellInfo`] becomes a channel of 1 or 2 bytes per cell (72 bytes per cell
+//! instead of 196, see [`CHANNELS`]). A 2-byte channel is stored as two planes, the low bytes of
 //! all cells and then the high bytes, so that the high bytes, which rarely change, form long runs.
 //! A delta frame is the byte-wise difference (wrapping) of its planes to those of the previous
 //! frame: zero where nothing changed. lz4 then compresses the runs.
@@ -51,8 +51,9 @@ impl Code {
     }
 }
 
-/// The channels in the order of the planes: the attributes of [`CellInfo`] in its order.
-const CHANNELS: [Code; 48] = [
+/// The channels in the order of the planes: the attributes of [`CellInfo`] in its order, except
+/// the melt term of the strength (#216), which follows the sea-floor age.
+const CHANNELS: [Code; 49] = [
     // Elevation: 1 m, ±32 km.
     Code::Signed(1.0),
     // Crust thickness: 10 m, up to 655 km.
@@ -65,7 +66,7 @@ const CHANNELS: [Code; 48] = [
     Code::Share,
     // Time since the last orogeny: 0.25 Myr.
     Code::Unsigned(0.25),
-    // Thermal and thinning terms of the lithosphere strength (shares; the combined strength
+    // Thermal and continental terms of the lithosphere strength (shares; the combined strength
     // is good to ~0.005, against a range of 0.05 to 1).
     Code::Share,
     Code::Share,
@@ -142,6 +143,8 @@ const CHANNELS: [Code; 48] = [
     Code::Integer16,
     // Sea-floor age: 0.25 Myr, as the lithosphere age.
     Code::Unsigned(0.25),
+    // Melt term of the lithosphere strength (#216; a share, as the other terms).
+    Code::Share,
     // Felsic fraction of the top and bottom crust layers (#267).
     Code::Share,
     Code::Share,
@@ -193,7 +196,7 @@ fn attributes(cell: &CellInfo) -> [f32; CHANNELS.len()] {
         cell.orogenic,
         cell.since_orogeny,
         cell.strength_thermal,
-        cell.strength_thinning,
+        cell.strength_continental,
         cell.temperature,
         cell.temperature_january,
         cell.temperature_july,
@@ -229,6 +232,7 @@ fn attributes(cell: &CellInfo) -> [f32; CHANNELS.len()] {
         cell.eruptions,
         0.0,
         cell.sea_floor_age,
+        cell.strength_melt,
         cell.top_felsic,
         cell.bottom_felsic,
         cell.moho_temperature,
@@ -420,7 +424,7 @@ impl Planes {
                     orogenic: value(4),
                     since_orogeny: value(5),
                     strength_thermal: value(6),
-                    strength_thinning: value(7),
+                    strength_continental: value(7),
                     temperature: value(8),
                     temperature_january: value(9),
                     temperature_july: value(10),
@@ -456,11 +460,12 @@ impl Planes {
                     eruptions: value(40),
                     activity: u32::from(values[ACTIVITY]),
                     sea_floor_age: value(42),
-                    top_felsic: value(43),
-                    bottom_felsic: value(44),
-                    moho_temperature: value(45),
-                    bottom_depletion: value(46),
-                    bottom_restite: value(47),
+                    strength_melt: value(43),
+                    top_felsic: value(44),
+                    bottom_felsic: value(45),
+                    moho_temperature: value(46),
+                    bottom_depletion: value(47),
+                    bottom_restite: value(48),
                 }
             })
             .collect()
@@ -484,8 +489,10 @@ pub struct State {
     pub plates: Vec<PlateInfo>,
 }
 
-/// Version of the format, the first byte of every frame.
-const VERSION: u8 = 22;
+/// Version of the format, the first byte of every frame (21: channel 7 holds the continental
+/// strength term of #214 instead of the thinning term; 22: channel 43, the melt term of #216;
+/// 23: channels 44–48, the crust layers and the Moho temperature of #267).
+const VERSION: u8 = 23;
 /// Bytes per plate: its rotation (angular velocity), id and orientation.
 pub const PLATE_BYTES: usize = 32;
 /// Bytes before the compressed part: version, kind, time, cells, plates and the global state
@@ -639,7 +646,8 @@ mod tests {
                 x * 0.25
             },
             strength_thermal: (x * 0.013).fract(),
-            strength_thinning: 1.0 - (x * 0.007).fract(),
+            strength_continental: 1.0 - (x * 0.007).fract(),
+            strength_melt: 1.0 - (x * 0.003).fract() * 0.7,
             temperature: (x * 0.1).cos() * 30.0,
             temperature_january: f32::NAN,
             temperature_july: -12.34,
@@ -775,8 +783,8 @@ mod tests {
                 0.5 / 254.0,
             ),
             (
-                original.strength_thinning,
-                decoded.strength_thinning,
+                original.strength_continental,
+                decoded.strength_continental,
                 0.5 / 254.0,
             ),
             (original.temperature, decoded.temperature, 0.05),
@@ -905,7 +913,7 @@ mod tests {
         for (original, decoded) in original.iter().zip(&decoded) {
             assert_close(original, decoded);
         }
-        assert_eq!(BYTES_PER_CELL, 71);
+        assert_eq!(BYTES_PER_CELL, 72);
     }
 
     #[test]

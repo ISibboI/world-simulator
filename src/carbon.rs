@@ -146,9 +146,11 @@ pub struct CarbonParams {
     pub seafloor_alteration_depth_max: f64,
     pub seafloor_alteration_pressure_min: f64,
     pub seafloor_alteration_pressure_max: f64,
-    /// Latitude (degrees) poleward of which the ocean's surface sets the bottom water
-    /// temperature.
+    /// Latitude (degrees) poleward of which the annual-mean sea-surface temperature was the
+    /// bottom water before the deep ocean's box model (#257); now only a diagnostic in the log.
     pub deep_water_latitude: f64,
+    /// The deep ocean's box model, which sets the bottom water (#257).
+    pub deep_ocean: crate::deep_ocean::DeepOceanParams,
     /// Dissolved inorganic carbon of the ocean at today's CO₂ (mol/kg) and the solubility of
     /// CO₂ (mol/(kg bar)).
     pub ocean_dic: f64,
@@ -255,6 +257,7 @@ impl Default for CarbonParams {
             seafloor_alteration_pressure_min: 0.1,
             seafloor_alteration_pressure_max: 100.0,
             deep_water_latitude: 55.0,
+            deep_ocean: crate::deep_ocean::DeepOceanParams::default(),
             ocean_dic: 2.0e-3,
             co2_solubility: 0.04,
             climate_sensitivity: 0.8,
@@ -341,6 +344,8 @@ impl CarbonParams {
             "seafloor_alteration_pressure_min" => &mut self.seafloor_alteration_pressure_min,
             "seafloor_alteration_pressure_max" => &mut self.seafloor_alteration_pressure_max,
             "deep_water_latitude" => &mut self.deep_water_latitude,
+            "deep_ocean_diffusivity" => &mut self.deep_ocean.diffusivity,
+            "deep_ocean_overturning" => &mut self.deep_ocean.overturning,
             "ocean_dic" => &mut self.ocean_dic,
             "co2_solubility" => &mut self.co2_solubility,
             "climate_sensitivity" => &mut self.climate_sensitivity,
@@ -438,6 +443,14 @@ pub struct TectonicDrivers {
     pub new_sea_floor_area: f64,
     /// Subducted oceanic and transitional crust.
     pub subducted_crust: f64,
+    /// Corrections (kg) of the new and the subducted crust for the degassing per melt (#208
+    /// phase 3): the ridge degasses `ridge_carbon` per kg of `new_sea_floor + ridge_melt_extra`
+    /// (the hotter mantle's melt carries less CO₂ per kg: its melting column grows less than
+    /// its melt), the arcs' mantle wedge `wedge_carbon` per kg of `subducted_crust +
+    /// wedge_extra` (per subducted area, at the areal mass of reference crust). 0 at the
+    /// reference mantle temperature.
+    pub ridge_melt_extra: f64,
+    pub wedge_extra: f64,
     /// Subducted sediment.
     pub subducted_sediment: f64,
     /// Sediment metamorphosed by burial and stacked onto the upper plate in collisions.
@@ -661,6 +674,9 @@ pub struct StepInput<'a> {
     pub land: &'a [LandCell],
     /// Bottom water temperature in °C (before the predicted change).
     pub deep_water_temperature: f64,
+    /// Change of the bottom water per kelvin of the predicted surface warming (#257): 1 while
+    /// its source is above the freezing point, less once it is at it.
+    pub deep_water_sensitivity: f64,
     /// Mass of the ocean in kg.
     pub ocean_mass: f64,
     /// Area of the planet in m².
@@ -689,6 +705,10 @@ struct WeatheringCell {
 #[derive(Clone, Copy, Debug, Default)]
 struct Rates {
     ridge: f64,
+    /// New crust (kg/yr) at the CO₂ per kg of the reference mantle's melt, and subducted crust
+    /// at the areal mass of reference crust (see [`TectonicDrivers::ridge_melt_extra`]).
+    ridge_melt: f64,
+    wedge: f64,
     /// New sea floor (m²/yr).
     ridge_area: f64,
     subducted: f64,
@@ -702,6 +722,8 @@ impl Rates {
         let mix = |a: f64, b: f64| a + weight * (b - a);
         Rates {
             ridge: mix(self.ridge, other.ridge),
+            ridge_melt: mix(self.ridge_melt, other.ridge_melt),
+            wedge: mix(self.wedge, other.wedge),
             ridge_area: mix(self.ridge_area, other.ridge_area),
             subducted: mix(self.subducted, other.subducted),
             sediment: mix(self.sediment, other.sediment),
@@ -875,6 +897,14 @@ impl CarbonCycle {
         let lip_crust = rate(drivers.lip_crust, previous.lip_crust);
         let raw = Rates {
             ridge: rate(drivers.new_sea_floor, previous.new_sea_floor),
+            ridge_melt: rate(
+                drivers.new_sea_floor + drivers.ridge_melt_extra,
+                previous.new_sea_floor + previous.ridge_melt_extra,
+            ),
+            wedge: rate(
+                drivers.subducted_crust + drivers.wedge_extra,
+                previous.subducted_crust + previous.wedge_extra,
+            ),
             ridge_area: rate(drivers.new_sea_floor_area, previous.new_sea_floor_area),
             subducted: rate(drivers.subducted_crust, previous.subducted_crust),
             sediment: rate(drivers.subducted_sediment, previous.subducted_sediment),
@@ -946,15 +976,15 @@ impl CarbonCycle {
             let plumes = params.plume_carbon * drivers.plume_flux + params.lip_carbon * lip_crust;
             if carbonate {
                 Sources {
-                    ridges: params.ridge_carbon * rates.ridge,
-                    arcs: params.wedge_carbon * rates.subducted + carbonate_arcs,
+                    ridges: params.ridge_carbon * rates.ridge_melt,
+                    arcs: params.wedge_carbon * rates.wedge + carbonate_arcs,
                     plumes,
                     metamorphic: carbonate_metamorphic,
                 }
             } else {
                 Sources {
-                    ridges: params.ridge_carbon * rates.ridge,
-                    arcs: params.wedge_carbon * rates.subducted
+                    ridges: params.ridge_carbon * rates.ridge_melt,
+                    arcs: params.wedge_carbon * rates.wedge
                         + params.slab_sediment_carbon * rates.sediment,
                     plumes,
                     metamorphic: params.metamorphic_carbon * rates.metamorphic,
@@ -1002,7 +1032,7 @@ impl CarbonCycle {
                 params,
                 &cells,
                 rates.ridge_area,
-                input.deep_water_temperature,
+                (input.deep_water_temperature, input.deep_water_sensitivity),
                 phi,
                 x,
                 warming,
@@ -1051,7 +1081,7 @@ impl CarbonCycle {
             let budget = &mut self.budget;
             let years = input.years;
             budget.mantle_degassing +=
-                years * (sources.ridges + params.wedge_carbon * rates.subducted + sources.plumes);
+                years * (sources.ridges + params.wedge_carbon * rates.wedge + sources.plumes);
             if !carbonate {
                 // The fixed sediment terms count as degassed from the mantle (no carbonate is
                 // tracked).
@@ -1061,7 +1091,7 @@ impl CarbonCycle {
             }
             budget.land_burial += years * land_burial;
             budget.seafloor_burial += years * seafloor_burial;
-            budget.wedge_arcs += years * params.wedge_carbon * rates.subducted;
+            budget.wedge_arcs += years * params.wedge_carbon * rates.wedge;
             if !altered {
                 // #196's booked reservoir; with the samples (#234) the crust holds the carbon.
                 let subducted = years * rates.subducted * slab_carbon;
@@ -1071,8 +1101,13 @@ impl CarbonCycle {
         }
         // The law's uptake per m² of new sea floor at the step's CO₂ and bottom water, for the
         // sea floor of the start (#234).
-        let law_seafloor_uptake =
-            seafloor_uptake(params, phi, x_new, input.deep_water_temperature, predicted);
+        let law_seafloor_uptake = seafloor_uptake(
+            params,
+            phi,
+            x_new,
+            input.deep_water_temperature,
+            input.deep_water_sensitivity * predicted,
+        );
         if params.slab_age > 0.0 && ridge_crust > 0.0 {
             let uptake = sinks.seafloor / ridge_crust;
             let weight = 1.0 - math::exp(-input.years / (params.slab_age * 1e6));
@@ -1095,15 +1130,13 @@ impl CarbonCycle {
             deep_water_temperature: input.deep_water_temperature,
             weathering_intensity: intensity,
             new_sea_floor: rates.ridge_area,
-            arc_plume_mantle_degassing: params.wedge_carbon * rates.subducted
+            arc_plume_mantle_degassing: params.wedge_carbon * rates.wedge
                 + params.plume_carbon * drivers.plume_flux
                 + params.lip_carbon * lip_crust,
             land_burial,
             seafloor_burial,
-            arc_wedge: params.wedge_carbon * rates.subducted,
-            arc_carbonate: sources.arcs
-                - params.wedge_carbon * rates.subducted
-                - altered_crust_return,
+            arc_wedge: params.wedge_carbon * rates.wedge,
+            arc_carbonate: sources.arcs - params.wedge_carbon * rates.wedge - altered_crust_return,
             arc_altered: altered_crust_return,
             seafloor_uptake: law_seafloor_uptake,
             alteration_depth: params.alteration_depth(self.ratio * REFERENCE_PRESSURE),
@@ -1180,7 +1213,7 @@ fn sinks(
     params: &CarbonParams,
     cells: &[WeatheringCell],
     ridge_area: f64,
-    deep_water_temperature: f64,
+    (deep_water_temperature, deep_water_sensitivity): (f64, f64),
     phi: f64,
     x: f64,
     warming: f64,
@@ -1199,7 +1232,14 @@ fn sinks(
         supply += cell.area * cell.supply;
     }
     // New sea floor (m²/yr) times its uptake (mol/m²).
-    let seafloor = ridge_area * seafloor_uptake(params, phi, x, deep_water_temperature, warming);
+    let seafloor = ridge_area
+        * seafloor_uptake(
+            params,
+            phi,
+            x,
+            deep_water_temperature,
+            deep_water_sensitivity * warming,
+        );
     let intensity = if supply > 0.0 { land / supply } else { 0.0 };
     (Sinks { land, seafloor }, intensity)
 }
@@ -1357,6 +1397,7 @@ mod tests {
             drivers,
             land,
             deep_water_temperature: 2.0,
+            deep_water_sensitivity: 1.0,
             ocean_mass: OCEAN,
             planet_area: AREA,
             sunlight_change: 0.0,
@@ -1370,6 +1411,8 @@ mod tests {
             new_sea_floor: step * 65e18 * rate,
             new_sea_floor_area: step * 65e18 * rate / NEW_CRUST_AREAL_MASS,
             subducted_crust: step * 65e18 * rate,
+            ridge_melt_extra: 0.0,
+            wedge_extra: 0.0,
             subducted_sediment: step * 2e18,
             metamorphic_sediment: step * 1e18,
             lip_crust: 0.0,
@@ -1836,7 +1879,7 @@ mod tests {
                 &params,
                 &[],
                 ridge_crust / NEW_CRUST_AREAL_MASS,
-                deep,
+                (deep, 1.0),
                 1.0,
                 x,
                 0.0,
@@ -1851,7 +1894,7 @@ mod tests {
             &params,
             &[],
             65e12 / NEW_CRUST_AREAL_MASS,
-            2.0,
+            (2.0, 1.0),
             1.0,
             0.0,
             0.0,

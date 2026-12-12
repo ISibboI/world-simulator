@@ -1,0 +1,173 @@
+diff --git a/src/temperature.rs b/src/temperature.rs
+index ec1a6f2..3ac0dca 100644
+--- a/src/temperature.rs
++++ b/src/temperature.rs
+@@ -3189,6 +3189,168 @@ mod tests {
+ mod probe {
+     use super::*;
+ 
++    /// Fixed-geography probe for #65: reruns the temperature model on a cell dump with and
++    /// without the tropical band coupling. `PROBE_CELLS=cells.csv PROBE_FORCING=67.2
++    /// PROBE_TIME=1000 cargo test --release coupling_probe -- --ignored --nocapture`.
++    #[test]
++    #[ignore]
++    fn coupling_probe() {
++        let Ok(file) = std::env::var("PROBE_CELLS") else {
++            return;
++        };
++        let env = |k: &str| std::env::var(k).unwrap();
++        let text = std::fs::read_to_string(&file).expect("cell dump");
++        let mut lines = text.lines();
++        let header: Vec<&str> = lines.next().unwrap().split(',').collect();
++        let column = |name: &str| header.iter().position(|&h| h == name).unwrap();
++        let cols = ["elev", "precip", "lake", "lat", "coast", "ocean", "t_annual"].map(column);
++        let mut v: [Vec<f64>; 7] = Default::default();
++        for line in lines {
++            let f: Vec<&str> = line.split(',').collect();
++            for (k, &c) in cols.iter().enumerate() {
++                v[k].push(f[c].parse::<f64>().unwrap());
++            }
++        }
++        let [elevation, precipitation, lake, lat, coast, ocean, dumped] = v;
++        let dumped = &dumped[..];
++        let (elevation, lake, lat, coast, ocean) = (&elevation, &lake, &lat, &coast, &ocean);
++        let view: Vec<f64> = (0..elevation.len())
++            .map(|i| {
++                // As `planet::climate_elevations` (without the lakes' load correction).
++                if ocean[i] == 1.0 {
++                    elevation[i]
++                } else if lake[i] >= LAKE_DEPTH {
++                    (elevation[i] + lake[i]).max(0.0)
++                } else {
++                    elevation[i].max(0.0)
++                }
++            })
++            .collect();
++        let time: f64 = env("PROBE_TIME").parse().unwrap();
++        let mesh = SphereMesh::icosphere(6);
++        let k: f64 = std::env::var("PROBE_K").map_or(13.0, |v| v.parse().unwrap());
++        for coupling in [0.0, k] {
++            let mut params = crate::presets::Parameters::new(
++                6.371e6,
++                crate::presets::Start::new(None).unwrap(),
++            )
++            .temperature;
++            params.greenhouse_forcing = env("PROBE_FORCING").parse().unwrap();
++            params.tropical_coupling = coupling;
++            params.spin_up_years = 30;
++            let mut model = TemperatureModel::new(&mesh, params);
++            let source = |k: &str| std::env::var(k).map_or(1.0, |v| v.parse().unwrap());
++            model.set_aerosol_sources(crate::aerosol::Sources {
++                volcanic: source("PROBE_VOLCANIC"),
++                dust: source("PROBE_DUST"),
++                degassing: f64::NAN,
++            });
++            model.update(&view, Some(&precipitation), &[], Some(&lake), time);
++            model.update(&view, Some(&precipitation), &[], Some(&lake), time);
++            let f = model.fields();
++            let n = view.len();
++            let is_land =
++                |i: usize| ocean[i] == 0.0 && lake[i] == 0.0 && elevation[i] >= 0.0;
++            let mean = |cells: &mut dyn Iterator<Item = f64>| {
++                let (s, c) = cells.fold((0.0, 0.0), |(s, c), x| (s + x, c + 1.0));
++                s / c
++            };
++            // The #33 gap of the temperature field `t`, and the spread of its sea surface along
++            // the 5° bands.
++            let sea_of = |t: &[f64]| {
++                let mut sea = std::collections::BTreeMap::<i64, (f64, f64, f64)>::new();
++                for i in 0..n {
++                    if lat[i].abs() < 25.0 && ocean[i] == 1.0 {
++                        let s = sea.entry((lat[i] / 5.0).floor() as i64).or_default();
++                        s.0 += t[i];
++                        s.1 += 1.0;
++                        s.2 += t[i] * t[i];
++                    }
++                }
++                sea
++            };
++            let gap_of = |t: &[f64], want: &dyn Fn(usize) -> bool| {
++                let sea = sea_of(t);
++                mean(&mut (0..n).filter_map(|i| {
++                    let s = sea.get(&((lat[i] / 5.0).floor() as i64))?;
++                    (lat[i].abs() < 25.0
++                        && is_land(i)
++                        && elevation[i] < 300.0
++                        && s.1 > 5.0
++                        && want(i))
++                    .then(|| t[i] - s.0 / s.1)
++                }))
++            };
++            let spread_of = |t: &[f64]| {
++                let (mut sum, mut count) = (0.0, 0.0);
++                for s in sea_of(t).values().filter(|s| s.1 > 5.0) {
++                    let m = s.0 / s.1;
++                    sum += s.1 * (s.2 / s.1 - m * m).max(0.0).sqrt();
++                    count += s.1;
++                }
++                sum / count
++            };
++            let gap = |want: &dyn Fn(usize) -> bool| gap_of(&f.annual_mean, want);
++            let range = |i: usize| f.seasonal_range(i);
++            let coldest = |i: usize| f.monthly.iter().map(|m| m[i]).fold(f64::INFINITY, f64::min);
++            let warmest =
++                |i: usize| f.monthly.iter().map(|m| m[i]).fold(f64::NEG_INFINITY, f64::max);
++            let band = |lo: f64, hi: f64| {
++                (0..n)
++                    .filter(move |&i| {
++                        is_land(i) && (lo..hi).contains(&lat[i].abs()) && elevation[i] < 500.0
++                    })
++                    .collect::<Vec<_>>()
++            };
++            let tropics = band(10.0, 25.0);
++            let sub = band(25.0, 40.0);
++            let mid: Vec<usize> = band(40.0, 60.0).into_iter().filter(|&i| coast[i] == 0.0).collect();
++            let share = |cells: &[usize], test: &dyn Fn(usize) -> bool| {
++                cells.iter().filter(|&&i| test(i)).count() as f64 / cells.len().max(1) as f64
++            };
++            let all_land: Vec<usize> = (0..n).filter(|&i| is_land(i)).collect();
++            let diff = |want: &dyn Fn(usize) -> bool| {
++                mean(&mut (0..n).filter(|&i| lat[i].abs() < 25.0 && want(i)).map(|i| dumped[i] - f.annual_mean[i]))
++            };
++            eprintln!(
++                "PROBE dumped-model: tropical sea {:.2}, tropical lowland {:.2}, mid land {:.2} | \
++                 sea spread along 5° bands: dumped {:.2}, model {:.2} | |Jul-Jan| lowland \
++                 10-25° < 300 m {:.2}",
++                diff(&|i| ocean[i] == 1.0),
++                diff(&|i| is_land(i) && elevation[i] < 300.0),
++                mean(&mut mid.iter().map(|&i| dumped[i] - f.annual_mean[i])),
++                spread_of(dumped),
++                spread_of(&f.annual_mean),
++                mean(&mut (0..n)
++                    .filter(|&i| is_land(i)
++                        && elevation[i] < 300.0
++                        && (10.0..25.0).contains(&lat[i].abs()))
++                    .map(|i| (f.monthly[6][i] - f.monthly[0][i]).abs())),
++            );
++            eprintln!(
++                "PROBE k={coupling} dumped gap {:.2} | gap {:.2} coast {:.2} inland {:.2} | range trop {:.2} sub {:.2} \
++                 mid {:.2} | annual sub {:.2} mid {:.2} | land coldest>=18 {:.3} coldest<-3 {:.3} \
++                 warmest<10 {:.3} | global {:.2} | into land {:.3} residual {:.1e}",
++                gap_of(dumped, &|_| true),
++                gap(&|_| true),
++                gap(&|i| coast[i] != 0.0),
++                gap(&|i| coast[i] == 0.0),
++                mean(&mut tropics.iter().map(|&i| range(i))),
++                mean(&mut sub.iter().map(|&i| range(i))),
++                mean(&mut mid.iter().map(|&i| range(i))),
++                mean(&mut sub.iter().map(|&i| f.annual_mean[i])),
++                mean(&mut mid.iter().map(|&i| f.annual_mean[i])),
++                share(&all_land, &|i| coldest(i) >= 18.0),
++                share(&all_land, &|i| coldest(i) < -3.0),
++                share(&all_land, &|i| warmest(i) < 10.0),
++                mean(&mut f.annual_mean.iter().copied()),
++                f.tropical_land_heating,
++                f.tropical_coupling_residual,
++            );
++        }
++    }
++
++
+     /// Solar-constant sweep on planet snapshots: `SWEEP_CELLS=a.csv,b.csv cargo test --release
+     /// solar_sweep -- --ignored --nocapture`.
+     #[test]

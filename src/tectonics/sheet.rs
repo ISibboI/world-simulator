@@ -415,6 +415,7 @@ struct Mixture {
     mafic: f64,
     orogenic: f64,
     rifted: f64,
+    craton: f64,
     orogeny: f64,
     reheated: f64,
     /// Thermal uplift fractions of the contributors' lithosphere times their area (the share of
@@ -458,6 +459,7 @@ impl Mixture {
         self.mafic += sediment * crust.cohort.mafic;
         self.orogenic += mass * crust.orogenic;
         self.rifted += mass * crust.rifted;
+        self.craton += mass * crust.craton;
         self.orogeny = self.orogeny.max(crust.orogeny);
         self.reheated = self.reheated.max(crust.reheated);
         self.heat += share * thermal_fraction(crust.age(time));
@@ -488,12 +490,14 @@ impl Mixture {
             },
             birth,
             floor_birth: self.floor.birth(),
+            excess_melt: self.floor.excess(),
             sediment: self.sediment,
             layers: self.layers.layers(layers),
             moho_temperature: self.moho.temperature(),
             metasediment: (self.metasediment / mass).clamp(0.0, 1.0),
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: self.reheated,
             cohort: if self.sediment > 0.0 {
@@ -508,7 +512,12 @@ impl Mixture {
             },
         };
         crust.metasediment = crust.metasediment.min(crust.felsic());
-        crust.mix_orogeny(self.orogeny, self.orogenic / mass, self.rifted / mass);
+        crust.mix_orogeny(
+            self.orogeny,
+            self.orogenic / mass,
+            self.rifted / mass,
+            self.craton / mass,
+        );
         crust
     }
 }
@@ -562,22 +571,30 @@ enum Node {
     Rigid(usize),
 }
 
+/// Strength of freshly reworked continental lithosphere relative to undeformed lithosphere of
+/// the same thermal state in the sheet (see [`Simulation::sheet_strength`]): hot mobile belts
+/// and former back-arcs, 50–60 km thick against 150–300 km (Hyndman, Currie & Mazzotti 2005).
+const SHEET_OROGENIC_STRENGTH: f64 = 0.25;
+
 impl Simulation {
     /// The relative strength (0–1) of the lithosphere under `crust` for the sheet: the
     /// thermal state (thermal age since formation, stretching or plume reheating; see
-    /// [`Crust::strength_age`]) and the remaining orogenic weakening of the strength proxy
-    /// ([`super::weak_zones::lithosphere_strength`]), times the weaker creep of continental lithosphere and the
-    /// weakening by thickened crust, whose hot lower crust replaces the strong mantle lid
-    /// (`(h₀/h)²` above the reference thickness). Unlike the proxy for where plates break, thin
-    /// (stretched) continental crust is not weaker in itself: once its lithosphere has cooled
-    /// it carries less weak crust over the same mantle lid (passive margins are strong).
+    /// [`Crust::strength_age`]) and the thermotectonic deficit ([`Crust::orogenic`], linear,
+    /// [`SHEET_OROGENIC_STRENGTH`] when fresh) and rift fabric, times the weaker creep of
+    /// continental lithosphere and the weakening by thickened crust, whose hot lower crust
+    /// replaces the strong mantle lid (`(h₀/h)²` above the reference thickness). Unlike the
+    /// proxy for where plates break, thin (stretched) continental crust is not weaker in itself.
+    ///
+    /// The sheet keeps this recipe, on which its viscosities are calibrated, rather than the
+    /// elastic-thickness strength of [`super::weak_zones::lithosphere_strength`] (#214): with
+    /// that strength (cratonic keels at 1 instead of 0.5) thick crust on healed keels became
+    /// rigid (s⁶ ≥ the rigid viscosity) and a plateau with half of the continental crust above
+    /// 50 km persisted for 400 Myr in one of 8 seeds (`notes/issue-214/results.md`).
     pub(super) fn sheet_strength(&self, crust: &Crust) -> f64 {
-        let mut strength = super::weak_zones::combine_strength(
-            super::weak_zones::thermal_strength(crust.strength_age(self.time)),
-            1.0,
-            crust.orogenic,
-            crust.rifted,
-        );
+        let mut strength = (super::weak_zones::thermal_strength(crust.strength_age(self.time))
+            * (1.0 - (1.0 - SHEET_OROGENIC_STRENGTH) * crust.orogenic)
+            * super::weak_zones::fabric_strength(crust.rifted))
+        .max(super::weak_zones::MIN_STRENGTH);
         if crust.is_continental_origin() {
             strength *= self.params.sheet.continental_strength;
             let thickness = crust.thickness.max(1.0);
@@ -2010,6 +2027,7 @@ mod tests {
             layers: Layers::uniform(1.0),
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             ..new_oceanic_crust(0.0)
         };
         let mut mixture = Mixture::new();
@@ -2050,6 +2068,7 @@ mod tests {
             layers: Layers::uniform(1.0),
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             ..new_oceanic_crust(0.0)
         };
         let mut mixture = Mixture::new();
@@ -2193,6 +2212,10 @@ mod tests {
         // A rigid drift within the frame has no strain: crust moves, but no orogenic marking or
         // thermal reset from thickness changes of advected gradients.
         let mut simulation = with_velocity(|r| DVec3::Z.cross(r) * 0.01);
+        // No thermotectonic deficit from the start's belts, which advection would mix around.
+        for crust in simulation.plates[0].crust.iter_mut().flatten() {
+            crust.orogenic = 0.0;
+        }
         let marks = |s: &Simulation| {
             s.plates[0]
                 .crust
