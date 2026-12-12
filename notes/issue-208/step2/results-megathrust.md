@@ -208,6 +208,21 @@ Checked: seed 0 with the new defaults and no `--set` gives the same state hashes
 calibration above holds unchanged; the fixed-1350 °C run with the new defaults reproduces
 `sweep-mt-1350`'s state hashes (seed 0, 0–100 Myr).
 
+### Merge with main (a0b1851: #256, #260, #276, #266/#270)
+
+Where both sides touch the same physics: (1) lithosphere strength: main's continental term
+(elastic thickness, thermotectonic deficit, #256) and plume-head melt (#260) are kept; #275's lid
+factor still scales only the thermal term (oceanic; continents only with `lid_continents`), the
+sheet's own recipe likewise; the plume-melt gate's lithosphere thickness does not follow the
+lid. (2) Composition (#263/#267): the subduction criterion's and the slab column's "felsic"
+share is now `continental_share()` (felsic / 0.63), so start continents behave as before; the
+slab column still treats continental crust as non-eclogitising at its bulk density, while
+#267's founding of mafic lower crust acts separately. History codec unchanged (v23).
+Seed 0 (subdivision 6) at 100 Myr against the pre-merge default: T_p 1554.7 vs 1557.1 °C, sea
+floor 86.5 vs 90.6 Myr, speed 2.6 vs 2.9 cm/yr, continental area 31.9 vs 37.1%, land 12.4 vs
+4.8%: one seed, consistent with main's own changes to continents and land; the 8 × 1000 Myr
+numbers above are pre-merge.
+
 ## Decisions for Sebastian (answered: see Defaults above)
 
 1. **A with the megathrust limit as the default?** It keeps the continents' mass and the
