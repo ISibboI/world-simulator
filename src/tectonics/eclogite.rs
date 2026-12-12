@@ -23,7 +23,7 @@
 //!
 //! The mantle temperature is the simulated one (#208 phase 3), read in one place,
 //! [`Simulation::eclogite_mantle_temperature`], and the crust's radiogenic heat decays with the
-//! run time ([`super::thermal`]).
+//! run time, the felsic crust's by its composition and epoch ([`super::thermal`], #268).
 //!
 //! Simplifications: reaction and foundering are one stage, so eclogite that has not foundered
 //! yet still counts at crust density in the isostasy (on Earth eclogitisation first lowers the
@@ -600,11 +600,12 @@ impl Simulation {
         }
         let time = self.time;
         let mantle = self.eclogite_mantle_temperature();
-        // The crust's radiogenic heat decays with the run time (#208 phase 3).
-        let factor = self.crust_heat_factor();
+        // The crust's radiogenic heat decays with the run time (#208 phase 3), the felsic
+        // crust's by its composition and epoch (#268).
+        let factors = self.crust_heat_factors();
         let mut params = self.params.eclogite.clone();
-        params.felsic_heat_production *= factor;
-        params.mafic_heat_production *= factor;
+        params.felsic_heat_production *= factors.felsic;
+        params.mafic_heat_production *= factors.mafic;
         let params = &params;
         let mut total = Foundered::default();
         let mut continental = 0.0;

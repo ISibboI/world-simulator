@@ -1318,6 +1318,32 @@ fn snapshot(
             mean(ridge),
             mean(old),
         );
+        // The crust's heat production by composition and epoch (#268) and the surface heat
+        // flow of continental and other crust (over a 1 Myr window, as in the cell dumps).
+        let factors = simulation.crust_heat_factors();
+        let flows = simulation.surface_heat_flows(1.0);
+        let (mut continental, mut other) = ((0.0, 0usize), (0.0, 0usize));
+        for (cell, &q) in flows.iter().enumerate() {
+            let sum = if simulation
+                .surface_crust(cell as u32)
+                .is_continental_origin()
+            {
+                &mut continental
+            } else {
+                &mut other
+            };
+            sum.0 += q;
+            sum.1 += 1;
+        }
+        info!(
+            "    crust heat: felsic ×{:.3}, mafic ×{:.3} today's | withheld in the mantle {:.2} TW \
+             | surface heat flow continental {:.1} mW/m², other {:.1} mW/m²",
+            factors.felsic,
+            factors.mafic,
+            flow.withheld / 1e12,
+            mean(continental) * 1e3,
+            mean(other) * 1e3,
+        );
     }
     // Crust mass budget since the last snapshot, in Gt/yr.
     let cell_area =
