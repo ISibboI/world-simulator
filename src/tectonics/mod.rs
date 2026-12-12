@@ -2669,7 +2669,8 @@ mod tests {
         let mut simulation = simulation(6);
         simulation.initialize_altered_carbon(1.0e6, 10.0, DEPTH, CATIONS);
         let start = simulation.altered_carbon_inventory();
-        for _ in 0..6 {
+        // 10 steps: with the default drag (#275) this seed's first slab sinks in step 7.
+        for _ in 0..10 {
             simulation.step(1.0);
             simulation.alter_sea_floor(1e18, 10.0, DEPTH, CATIONS);
         }

@@ -108,8 +108,10 @@ const SLAB_DESCENT_RATE: f64 = 30e3;
 /// near the mantle's potential temperature, so its melt productivity grows ∝ `T_p − T_wet`.
 const WET_SOLIDUS: f64 = 1000.0;
 
-/// Switches of the coupling (prefix `lithosphere.` in `--set`): all on by default; each can be
-/// turned off for ablations.
+/// Switches of the coupling (prefix `lithosphere.` in `--set`): on by default except
+/// [`LithosphereParams::drag_viscosity`], [`LithosphereParams::lid_continents`] and the
+/// sensitivity switches (Sebastian's decision on #275, 2026-12-12); each can be toggled for
+/// ablations.
 #[derive(Clone, Debug)]
 pub struct LithosphereParams {
     /// The asthenosphere's viscosity scales the basal drag and the slab's sinking resistance.
@@ -133,8 +135,11 @@ pub struct LithosphereParams {
     /// the plates' speed is set by bending). A sensitivity parameter, not a calibration.
     pub bending_share: f64,
     /// Whether the basal drag follows the asthenosphere's viscosity (with
-    /// [`LithosphereParams::viscosity`]); off, only the slab's sinking does. For the
-    /// sensitivity of the result to the drag, which dominates it (see the results).
+    /// [`LithosphereParams::viscosity`]); off (the default), only the slab's sinking does and
+    /// the drag keeps today's value at every mantle temperature. A bracket, not one of
+    /// Korenaga's mechanisms as such: off stands in for a dry residue under the plates that
+    /// offsets the asthenosphere's softening, on is the classical limit. The physical
+    /// replacement, a basal drag from the dry residue and the asthenosphere, is #279.
     pub drag_viscosity: bool,
     /// A (#208 step 2, plan-abc): the bending resists the convergence at the trench,
     /// `(v_p − v_q)·n`, as a force pair on both plates (Conrad & Hager 1999; Korenaga 2003,
@@ -157,8 +162,9 @@ pub struct LithosphereParams {
     /// calibration (plan-abc §C). 1: step 2's calibration.
     pub mantle_scale: f64,
     /// Whether the lid's strength factor ([`Lid::strength_factor`]) also applies to continental
-    /// lithosphere (cratons included). Off: continental-origin lithosphere keeps today's
-    /// strength at every mantle temperature.
+    /// lithosphere (cratons included). Off (the default): continental-origin lithosphere keeps
+    /// today's strength at every mantle temperature, standing in for depleted keels that thin
+    /// less than the oceanic lid; craton roots that form during the run are #274.
     pub lid_continents: bool,
     /// With [`LithosphereParams::bending_convergence`]: the mantle's part of the slab
     /// resistance also acts on the convergence at the trench instead of the subducting plate's
@@ -169,12 +175,12 @@ pub struct LithosphereParams {
     /// the trench is limited by what the plate interface (the megathrust) can transmit,
     /// [`LithosphereParams::megathrust_strength`] per metre of trench; the rest of the bending
     /// resists the subducting plate's motion against the mantle, as without A
-    /// (`notes/issue-208/step2/plan-megathrust.md`). Off: the whole pair is transmitted (A as
-    /// first implemented).
+    /// (`notes/issue-208/step2/plan-megathrust.md`). On by default. Off: the whole pair is
+    /// transmitted (A as first implemented).
     pub megathrust: bool,
     /// Trench-normal force (N per metre of trench) the megathrust can transmit: its mean shear
     /// stress (~10–40 MPa; Lamb 2006; Gao & Wang 2014) over its down-dip width (~50–150 km;
-    /// Hyndman & Wang 1993; Heuret et al. 2011): 20 MPa × 100 km.
+    /// Hyndman & Wang 1993; Heuret et al. 2011): 20 MPa × 100 km, not tuned.
     pub megathrust_strength: f64,
 }
 
@@ -187,13 +193,13 @@ impl Default for LithosphereParams {
             arc_melt: true,
             bending_exponent: 3.0,
             bending_share: 0.4,
-            drag_viscosity: true,
+            drag_viscosity: false,
             bending_convergence: true,
             bending_absolute: true,
             bending_thermal_limit: false,
             bending_scale: CENTRAL_BENDING_SCALE,
             mantle_scale: CENTRAL_MANTLE_SCALE,
-            lid_continents: true,
+            lid_continents: false,
             slab_mantle_convergence: false,
             megathrust: true,
             megathrust_strength: MEGATHRUST_STRENGTH,
@@ -805,13 +811,16 @@ mod tests {
         )
     }
 
-    /// Step 2's bending law and calibration (A, B and C off).
+    /// Step 2's bending law, calibration and defaults (A, B and C off; the drag following the
+    /// viscosity and the lid's strength factor on continents too).
     fn step2() -> LithosphereParams {
         LithosphereParams {
             bending_convergence: false,
             bending_absolute: false,
             bending_scale: 1.0,
             mantle_scale: 1.0,
+            drag_viscosity: true,
+            lid_continents: true,
             ..LithosphereParams::default()
         }
     }
@@ -935,6 +944,10 @@ mod tests {
         // The defaults carry the central calibration.
         let central = with(&LithosphereParams::default(), REFERENCE_MANTLE_TEMPERATURE);
         assert_eq!(central.drag, CENTRAL_MANTLE_SCALE);
+        // The drag keeps today's value in a hot mantle by default (`drag_viscosity` off, #279).
+        let hot = with(&LithosphereParams::default(), 1550.0);
+        assert_eq!(hot.drag, CENTRAL_MANTLE_SCALE);
+        assert!(hot.viscosity < 0.5);
         assert!(
             (central.slab_resistance(40.0)
                 - (0.6 * CENTRAL_MANTLE_SCALE + 0.4 * CENTRAL_BENDING_SCALE))
@@ -945,15 +958,18 @@ mod tests {
 
     #[test]
     fn continents_can_keep_todays_strength() {
-        let params = LithosphereParams {
-            lid_continents: false,
-            ..LithosphereParams::default()
-        };
-        let hot = with(&params, 1550.0);
+        // The default: continental lithosphere keeps today's strength.
+        let hot = with(&LithosphereParams::default(), 1550.0);
         assert_eq!(hot.lid.strength_factor_for(true), 1.0);
         assert!(hot.lid.strength_factor_for(false) < 0.8);
-        let old = at(1550.0);
+        // With `lid_continents`, it weakens like the oceanic lid.
+        let params = LithosphereParams {
+            lid_continents: true,
+            ..LithosphereParams::default()
+        };
+        let old = with(&params, 1550.0);
         assert_eq!(old.lid.strength_factor_for(true), old.lid.strength_factor());
+        assert!(old.lid.strength_factor_for(true) < 0.8);
     }
 
     #[test]

@@ -192,7 +192,23 @@ a0b45aa, args as A–B–C (`sweep-mt-nodrag-1350` is a link to `sweep-mt-1350`:
 state: the re-run of the crashed seed has the same state hashes) and was discarded
 (`crashed-*`).
 
-## Decisions for Sebastian
+## Defaults (Sebastian, 2026-12-12)
+
+Decided on #275: (1) A stays on, limited by the megathrust (`megathrust` on); (2)
+`drag_viscosity` **off** by default, a bracket rather than one of Korenaga's mechanisms as
+such; its physical replacement, a basal drag from the dry residue and the asthenosphere, is
+#279; (3) `lid_continents` **off** by default (cratons keep today's strength; craton roots
+forming during the run are #274); (4) `megathrust_strength` stays 2 × 10¹² N/m; (5) the
+hydrology bug is #280, not fixed here. The code defaults are set accordingly; every switch
+still works through `--set`. The default is therefore the `mt-nodrag-nolidc` column above.
+Checked: seed 0 with the new defaults and no `--set` gives the same state hashes (0, 50,
+100 Myr) and the same log, apart from timings, as the `mt-nodrag-nolidc` run (a0b45aa with
+`--set lithosphere.drag_viscosity=0 --set lithosphere.lid_continents=0`). At a fixed
+1350 °C neither switch acts (the viscosity and the lid factor are exactly 1), so the
+calibration above holds unchanged; the fixed-1350 °C run with the new defaults reproduces
+`sweep-mt-1350`'s state hashes (seed 0, 0–100 Myr).
+
+## Decisions for Sebastian (answered: see Defaults above)
 
 1. **A with the megathrust limit as the default?** It keeps the continents' mass and the
    plates' coherence (no spin, no runaway deformation) and gives the clearest Korenaga lean
