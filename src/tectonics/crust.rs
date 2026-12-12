@@ -8,6 +8,7 @@ use crate::isostasy::{
 use crate::math;
 
 use super::eclogite::REFERENCE_MANTLE_TEMPERATURE;
+use super::layers::{HeatMix, Layers, MAX_LAYERS, Placement};
 use super::lithosphere::SubductionCriterion;
 
 /// Oceanic crust is thinner than this (m); thicker crust is transitional or continental.
@@ -116,6 +117,21 @@ pub const CONTINENTAL_BUOYANCY: f64 = 3000.0;
 /// ~17 km (Cloos 1993). At trenches it is accreted to the overriding plate instead.
 pub const SUBDUCTION_RESISTANCE_BUOYANCY: f64 = 2000.0;
 
+/// Felsic mass fraction (see [`Crust::felsic`]) of bulk continental crust (#263). With felsic
+/// material of upper-crust composition (66.6 wt% SiO₂) and mafic material of basalt (~50.5),
+/// Rudnick & Gao's (2003) bulk crust (60.6) is 63% felsic: an upper crust that is all felsic,
+/// a middle crust ~80% and a mafic granulite lower crust ~20% felsic. It is the composition of
+/// the start continents and what arc crust becomes once its cumulate root has foundered
+/// (Jagoutz & Schmidt 2013; see [`TectonicParams::oceanic_arc_felsic`](super::TectonicParams::oceanic_arc_felsic)).
+pub const CONTINENTAL_FELSIC: f64 = 0.63;
+
+/// Density (kg/m³) of the mafic end member of the composition: gabbro and mafic granulite of
+/// the lower crust, plateau basalt (the plume crust's density), and the root that founders
+/// as eclogite (#228). Bulk continental crust of [`CONTINENTAL_FELSIC`] at
+/// [`CONTINENTAL_DENSITY`] then implies ~2720 kg/m³ for its felsic part (granite,
+/// granodiorite, upper crust 2650–2750).
+pub const MAFIC_DENSITY: f64 = 2950.0;
+
 /// Crust deeper than this (m) densifies in thick orogens (granulite, partial eclogitisation).
 const DENSE_LOWER_CRUST_DEPTH: f64 = 50_000.0;
 
@@ -174,13 +190,20 @@ pub struct Crust {
     /// [`SEDIMENT_ROCK_DENSITY`]); its actual thickness depends on compaction (see
     /// [`isostasy::sediment_bulk_thickness`]).
     pub sediment: f64,
-    /// Mass fraction of the crystalline crust that is felsic material (continental, mature arc
-    /// and metasedimentary crust) rather than mafic (oceanic crust, partly young intra-oceanic
-    /// arcs); a tracer for mass budgets.
-    pub felsic: f64,
+    /// The composition of the crystalline crust as a stack of layers, top first (#267): each
+    /// layer's share of the column's mass and its felsic mass fraction (felsic material of
+    /// continental, mature arc and metasedimentary crust rather than mafic oceanic crust, arc
+    /// cumulates and lower crust). The bulk felsic fraction is [`Crust::felsic`].
+    pub layers: Layers,
+    /// Temperature (°C) at the base of the crystalline crust (#267): it follows the steady
+    /// Moho temperature of the column with the conductive lag of the crust (see
+    /// `eclogite::relax_moho_temperature`), so freshly thickened crust warms over tens of Myr
+    /// instead of at once. NaN until it is first set (new crust, the start), which then takes
+    /// the steady value. Mixed by mass where samples mix.
+    pub moho_temperature: f64,
     /// Mass fraction of the crystalline crust that formed by burial metamorphism of sediment
-    /// during the simulation (see `Simulation::metamorphose_sediment`); a tracer like
-    /// [`Crust::felsic`], mixed by mass. Metasediment is felsic, so it never exceeds
+    /// during the simulation (see `Simulation::metamorphose_sediment`); a tracer mixed by
+    /// mass. Only the felsic part of the sediment counts (#267), so it never exceeds
     /// [`Crust::felsic`].
     pub metasediment: f64,
     /// Simulated time in Myr of the last orogeny that deformed this crust (continental
@@ -189,8 +212,12 @@ pub struct Crust {
     /// and passed on in mixtures only as continental lithosphere (see [`Crust::mix_orogeny`]);
     /// the lithosphere keeps it when it is thinned later.
     pub orogeny: f64,
-    /// Remaining orogenic weakening of the sample's lithosphere (0 to 1): 1 where a collision,
-    /// suture or accretion marks the sample ([`Crust::orogeny`]); the crust-mass-weighted mean
+    /// Remaining thermotectonic deficit of the sample's continental lithosphere (0 to 1), the
+    /// normalised shortfall of its thickness against cratonic lithosphere (#214, see
+    /// `weak_zones::continental_strength`): 1 where a collision, suture or accretion marks the
+    /// sample ([`Crust::orogeny`]) and in proportion to the shortening of deforming plates;
+    /// at the start it follows the thermotectonic age of the initial continents (old craton
+    /// nuclei, young belts; `weak_zones::initial_thermotectonic_deficit`); the crust-mass-weighted mean
     /// of the contributors where samples are merged or split (merging plates, stretching
     /// rifts, healing gaps), so that a mixing does not turn a little orogenic lithosphere into
     /// a whole sample of it; and decaying as the deformed lithosphere cools and re-thickens
@@ -207,6 +234,15 @@ pub struct Crust {
     /// lithosphere) and heals like it. Rifts that opened (rifted margins) and arms that did
     /// not (failed rifts, aulacogens) keep it as an inherited weak zone (see `weak_zones`).
     pub rifted: f64,
+    /// Mass fraction of the sample's continental lithosphere that rests on a depleted cratonic
+    /// keel (0 to 1, #214): the chemically depleted, buoyant, dry mantle root of Archean
+    /// lithosphere (Jordan 1978; Lee, Luffi & Chin 2011), which lets the lithosphere re-thicken
+    /// to cratonic thickness after a thermotectonic event; fertile lithosphere is held at the
+    /// plate thickness by small-scale convection, like the sea floor (see
+    /// `weak_zones::continental_strength`). Set at the start for the craton nuclei; mixed by mass
+    /// like [`Crust::orogenic`] (only on continental lithosphere), never formed or destroyed
+    /// otherwise.
+    pub craton: f64,
     /// Simulated time in Myr to which a plume last reset the thermal age of the lithosphere,
     /// or [`NO_REHEATING`]: a plume heats and thins the lithosphere above it as if it had
     /// formed at this time (thermal rejuvenation), and it cools again from there. Carried with
@@ -224,7 +260,7 @@ pub struct Crust {
 
 /// Carbon held in the crystalline crust of a sample (#234), in mol C per kg of crystalline
 /// crust (`thickness · density`): the carbonate that seafloor weathering put into the altered
-/// oceanic crust (veins, breccias, amygdales). A tracer like [`Crust::felsic`]: mixed by mass
+/// oceanic crust (veins, breccias, amygdales). A tracer of the whole column: mixed by mass
 /// where crystalline crust is added or mixed, kept as a concentration where crust is removed
 /// (the carbon leaves with the mass), none in new crust. Marble (#233) follows the same rules.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -322,6 +358,10 @@ pub struct Cohort {
     pub lifo: f64,
     /// Mass fraction of the sediment that is carbonate (0 to 1).
     pub carbonate: f64,
+    /// Mass fraction of the sediment that is mafic material (#267): eroded basalt, arc
+    /// cumulates and lower crust. The rest (clastic sediment of felsic rock and carbonate)
+    /// counts as felsic where sediment becomes crust. Mixed and removed like the carbonate.
+    pub mafic: f64,
 }
 
 impl Cohort {
@@ -330,6 +370,7 @@ impl Cohort {
         mixed: 0.0,
         lifo: 0.0,
         carbonate: 0.0,
+        mafic: 0.0,
     };
 
     /// New carbonate sediment: all carbonate, outside the cohort.
@@ -337,6 +378,7 @@ impl Cohort {
         mixed: 0.0,
         lifo: 0.0,
         carbonate: 1.0,
+        mafic: 0.0,
     };
 
     /// Sediment that all belongs to the cohort.
@@ -344,6 +386,7 @@ impl Cohort {
         mixed: 1.0,
         lifo: 1.0,
         carbonate: 0.0,
+        mafic: 0.0,
     };
 
     /// Both fractions times `sediment`: the cohort's rock-equivalent thickness in a column of
@@ -387,7 +430,7 @@ impl FloorMix {
         self.add_parts(
             thickness,
             crust.density,
-            crust.felsic,
+            crust.felsic(),
             (crust.floor_birth, crust.excess_melt),
         );
     }
@@ -563,10 +606,7 @@ impl Crust {
     /// Areal mass (kg/m²) of the extra melt of a hotter mantle in the crystalline crust (see
     /// [`Crust::excess_melt`]).
     pub fn excess_melt_mass(&self) -> f64 {
-        self.excess_melt
-            * self.thickness.max(0.0)
-            * self.density
-            * (1.0 - self.felsic.clamp(0.0, 1.0))
+        self.excess_melt * self.thickness.max(0.0) * self.density * (1.0 - self.felsic())
     }
 
     /// Thickness (m) of the extra melt of a hotter mantle in the crystalline crust (see
@@ -597,10 +637,21 @@ impl Crust {
                 ..*self
             };
         }
+        // The extra melt leaves every layer by its share of the mafic mass (#267), bottom first
+        // so that a layer emptied by it does not shift the ones still to come.
+        let mafic = mass * (1.0 - self.felsic());
+        let mut layers = self.layers;
+        let mut current = mass;
+        for index in (0..self.layers.count()).rev() {
+            let layer_mafic =
+                mass * self.layers.share(index) * (1.0 - self.layers.felsic_of(index));
+            let taken = excess * layer_mafic / mafic.max(1e-300);
+            current -= current * layers.remove_mafic(index, taken / current);
+        }
         Crust {
             thickness,
             density: rest / thickness,
-            felsic: (self.felsic_mass() / rest).clamp(0.0, 1.0),
+            layers,
             metasediment: (self.metasediment_mass() / rest).clamp(0.0, 1.0),
             excess_melt: 0.0,
             ..*self
@@ -632,7 +683,7 @@ impl Crust {
         let buoyancy = criterion.buoyancy(&basement);
         let threshold = criterion.threshold_for(&basement);
         buoyancy >= threshold
-            || (basement.felsic > 0.5
+            || (basement.continental_share() > 0.5
                 && !basement.is_oceanic_column()
                 && buoyancy
                     + self.sediment
@@ -648,8 +699,30 @@ impl Crust {
         self.relative_buoyancy() >= SUBDUCTION_RESISTANCE_BUOYANCY
     }
 
-    /// Whether the crust is of continental origin: mostly felsic (see [`Crust::felsic`]) and its
-    /// crystalline crust too buoyant to subduct. Unlike [`Crust::is_continental`] this includes
+    /// Share of bulk continental crust in the composition of the crystalline crust:
+    /// [`Crust::felsic`] over [`CONTINENTAL_FELSIC`], at most 1 (#263). Crust that is more than
+    /// half continental crust by mass has more than 0.5; arc crust before its root founders
+    /// has a third. Since the felsic material lies in the upper crust, it is also the felsic
+    /// share of the exposed rock (see [`Crust::exposed_mafic`]).
+    pub fn continental_share(&self) -> f64 {
+        (self.felsic() / CONTINENTAL_FELSIC).clamp(0.0, 1.0)
+    }
+
+    /// Bulk felsic mass fraction of the crystalline crust: the mass-weighted mean of its
+    /// layers ([`Crust::layers`]), the one number all classifications and budgets read (#267).
+    pub fn felsic(&self) -> f64 {
+        self.layers.felsic()
+    }
+
+    /// Mafic share of the rock exposed at the surface (weathering, regolith, colours): the
+    /// felsic material lies in the upper crust, so continental crust exposes felsic rock
+    /// although its lower crust is mafic, and oceanic crust exposes basalt (#263).
+    pub fn exposed_mafic(&self) -> f64 {
+        1.0 - self.continental_share()
+    }
+
+    /// Whether the crust is of continental origin: mostly continental crust by composition
+    /// (see [`Crust::continental_share`]) and its crystalline crust too buoyant to subduct. Unlike [`Crust::is_continental`] this includes
     /// stretched continental margins, and it excludes thin intra-oceanic arcs. Judged on the
     /// basement (see [`Crust::is_continental`]).
     pub fn is_continental_origin(&self) -> bool {
@@ -660,7 +733,7 @@ impl Crust {
     /// included: for processes that depend on the rock that is there rather than on the
     /// lithosphere (crustal flow, rifting).
     pub fn is_continental_origin_column(&self) -> bool {
-        self.felsic > 0.5 && self.crust_resists_subduction()
+        self.continental_share() > 0.5 && self.crust_resists_subduction()
     }
 
     /// Takes over the orogeny mark `orogeny` of crust mixed into this sample (see
@@ -673,18 +746,27 @@ impl Crust {
     /// `orogenic` is the mass fraction of the mixture that stands on orogenic lithosphere (see
     /// [`Crust::orogenic`]).
     ///
-    /// `rifted` is the mass-weighted extension fabric of the mixture ([`Crust::rifted`]),
-    /// passed on in the same way.
-    pub(super) fn mix_orogeny(&mut self, orogeny: f64, orogenic: f64, rifted: f64) {
+    /// `rifted` is the mass-weighted extension fabric of the mixture ([`Crust::rifted`]) and
+    /// `craton` its mass-weighted cratonic keel ([`Crust::craton`]), passed on in the same way.
+    pub(super) fn mix_orogeny(&mut self, orogeny: f64, orogenic: f64, rifted: f64, craton: f64) {
         if self.is_continental_origin() {
             self.orogeny = self.orogeny.max(orogeny);
             self.orogenic = orogenic.clamp(0.0, 1.0);
             self.rifted = rifted.clamp(0.0, 1.0);
+            self.craton = craton.clamp(0.0, 1.0);
         } else {
             self.orogeny = NO_OROGENY;
             self.orogenic = 0.0;
             self.rifted = 0.0;
+            self.craton = 0.0;
         }
+    }
+
+    /// Marks the sample's lithosphere as freshly reworked (thermotectonic deficit 1, see
+    /// [`Crust::orogenic`]) without recording an orogeny of its crust ([`Crust::orogeny`]): the
+    /// lower plate's leading edge in a collision.
+    pub(super) fn mark_reworked(&mut self) {
+        self.orogenic = 1.0;
     }
 
     /// Marks the sample as deformed in an orogeny at `time` (Myr).
@@ -712,74 +794,103 @@ impl Crust {
         self.dry_elevation(time)
     }
 
-    /// Adds crust of the given thickness, density, felsic and metasediment mass fractions,
-    /// mixing densities and tracers by mass. Crust beyond `max_thickness` is removed from below
-    /// (with the mean composition).
+    /// Adds crust of the given thickness, density and uniform felsic and metasediment mass
+    /// fractions on top of the column, mixing densities and tracers by mass. Crust that would
+    /// take the column beyond `max_thickness` is removed from below; a column already thicker
+    /// keeps its crust (#263).
+    #[cfg(test)]
     pub(super) fn add_crust(
         &mut self,
         thickness: f64,
         density: f64,
-        tracers: (f64, f64),
+        (felsic, metasediment): (f64, f64),
         max_thickness: f64,
     ) {
-        self.add_crust_with_carbon(
-            thickness,
-            density,
-            tracers,
-            CrustCarbon::NONE,
+        self.add_crust_with(
+            &AddedCrust {
+                thickness,
+                density,
+                layers: Layers::uniform(felsic),
+                metasediment,
+                carbon: CrustCarbon::NONE,
+                moho_temperature: f64::NAN,
+                placement: Placement::Top,
+            },
             max_thickness,
+            MAX_LAYERS,
         );
     }
 
-    /// [`Crust::add_crust`] of crust that carries the carbon `carbon` (#234, mol/kg).
-    pub(super) fn add_crust_with_carbon(
-        &mut self,
-        thickness: f64,
-        density: f64,
-        (felsic, metasediment): (f64, f64),
-        carbon: CrustCarbon,
-        max_thickness: f64,
-    ) {
-        let total = self.thickness + thickness;
-        let (mass, added) = (self.thickness * self.density, thickness * density);
+    /// Adds the crust `added` where its [`AddedCrust::placement`] puts it, mixing the density
+    /// and the column's tracers by mass and keeping at most `k` layers (#267). Crust that would
+    /// take the column beyond `max_thickness` is removed from below (with the bottom layer's
+    /// composition); a column already thicker keeps its crust (#263).
+    pub(super) fn add_crust_with(&mut self, added: &AddedCrust, max_thickness: f64, k: usize) {
+        let before = self.thickness;
+        let total = self.thickness + added.thickness.max(0.0);
+        let (mass, added_mass) = (
+            self.thickness * self.density,
+            added.thickness.max(0.0) * added.density,
+        );
         if self.excess_melt != 0.0 {
-            // Crust added on top brings no extra melt of its own (where it does, the caller
-            // mixes it with `FloorMix` and sets it after the addition).
-            let mafic = mass * (1.0 - self.felsic.clamp(0.0, 1.0));
-            let added_mafic = added * (1.0 - felsic.clamp(0.0, 1.0));
+            // Crust added brings no extra melt of its own (where it does, the caller mixes it
+            // with `FloorMix` and sets it after the addition).
+            let mafic = mass * (1.0 - self.felsic());
+            let added_mafic = added_mass * (1.0 - added.layers.felsic());
             if mafic + added_mafic > 0.0 {
                 self.excess_melt *= mafic / (mafic + added_mafic);
             }
         }
-        if mass + added > 0.0 {
-            self.felsic = (mass * self.felsic + added * felsic) / (mass + added);
-            self.metasediment = (mass * self.metasediment + added * metasediment) / (mass + added);
-            self.carbon = CrustCarbon::mix(mass, self.carbon, added, carbon);
+        if added_mass > 0.0 {
+            self.metasediment =
+                (mass * self.metasediment + added_mass * added.metasediment) / (mass + added_mass);
+            self.carbon = CrustCarbon::mix(mass, self.carbon, added_mass, added.carbon);
+            if added.moho_temperature.is_finite() {
+                let mut heat = HeatMix::default();
+                heat.add(mass, self.moho_temperature);
+                heat.add(added_mass, added.moho_temperature);
+                self.moho_temperature = heat.temperature();
+            }
+            self.layers
+                .add(mass, added_mass, &added.layers, added.placement, k);
         }
         if total > 0.0 {
-            self.density = (mass + added) / total;
+            self.density = (mass + added_mass) / total;
         }
         self.thickness = total;
-        self.thin_from_below(total.min(max_thickness));
+        self.thin_from_below(total.min(max_thickness.max(before)));
     }
 
     /// Thins the crystalline crust to `thickness` (not thicker than now) from the top, as
-    /// erosion does: metasediment, which lies on its basement, goes first.
-    pub(super) fn thin_from_top(&mut self, thickness: f64) {
+    /// erosion does: metasediment, which lies on its basement, goes first, and the composition
+    /// is that of the top layers (#267). Returns the felsic mass removed (kg/m²).
+    pub(super) fn thin_from_top(&mut self, thickness: f64) -> f64 {
         let thickness = thickness.clamp(0.0, self.thickness);
+        let mass = self.thickness * self.density;
         let removed = (self.thickness - thickness) * self.density;
+        if removed <= 0.0 {
+            return 0.0;
+        }
         let meta = (self.metasediment_mass() - removed).max(0.0);
+        let felsic = mass * self.layers.remove_top(removed / mass);
         self.thickness = thickness;
         self.set_metasediment_mass(meta);
+        felsic
     }
 
     /// Thins the crystalline crust to `thickness` (not thicker than now) from below (thickness
-    /// caps, subduction erosion of the underside): the basement goes first.
-    /// Marble (#233), which lies in the upper crust, stays in the column (up to pure carbonate).
-    pub(super) fn thin_from_below(&mut self, thickness: f64) {
+    /// caps, subduction erosion of the underside): the basement goes first, with the
+    /// composition of the bottom layers (#267). Marble (#233), which lies in the upper crust,
+    /// stays in the column (up to pure carbonate). Returns the felsic mass removed (kg/m²).
+    pub(super) fn thin_from_below(&mut self, thickness: f64) -> f64 {
         let thickness = thickness.clamp(0.0, self.thickness);
+        if thickness >= self.thickness {
+            return 0.0;
+        }
         let meta = self.metasediment_mass();
         let marble = self.marble_carbon();
+        let mass = self.thickness * self.density;
+        let felsic = mass * self.layers.remove_bottom(1.0 - thickness / self.thickness);
         self.thickness = thickness;
         self.set_metasediment_mass(meta);
         if marble > 0.0 {
@@ -790,48 +901,84 @@ impl Crust {
                 0.0
             };
         }
+        felsic
     }
 
-    /// Removes `thickness` m (at most the mafic thickness, `thickness · (1 − felsic)`) of mafic
-    /// crust of the density `density` from the base of the column (#228, eclogite foundering),
-    /// but never more mass than the column's mafic mass; the column's density follows from the
-    /// remaining mass. The felsic mass, the metasediment and the marble stay; the altered
-    /// crust's carbon leaves with the mass as a concentration. A column left without mafic
-    /// mass has no sea floor any more.
-    pub(super) fn remove_mafic_from_below(&mut self, thickness: f64, density: f64) {
-        let mafic = self.thickness * (1.0 - self.felsic.clamp(0.0, 1.0));
-        let thickness = thickness.clamp(0.0, mafic);
-        if thickness <= 0.0 {
-            return;
+    /// Removes mafic crust from the layers (#228 eclogite foundering, on the layers since #267):
+    /// `thickness[i]` m of the layer `i`, at the density `density` (at least the column's), each
+    /// at most the layer's mafic mass. The felsic mass, the metasediment and the marble stay;
+    /// the altered crust's carbon leaves with the mass as a concentration; the column's density
+    /// follows from the remaining mass and thickness. A column left without mafic mass has no
+    /// sea floor any more. The restite stays with the felsic mass (see
+    /// [`Layers::remove_mafic`]). Returns the mass removed (kg/m²).
+    pub(super) fn remove_mafic(&mut self, thickness: &[f64; MAX_LAYERS], density: f64) -> f64 {
+        let mut mass = self.thickness * self.density;
+        if mass <= 0.0 {
+            return 0.0;
         }
-        let felsic = self.felsic_mass();
         let meta = self.metasediment_mass();
         let marble = self.marble_carbon();
-        let mass = self.thickness * self.density;
-        let removed = (thickness * density.max(0.0)).min(mass - felsic).max(0.0);
-        let remaining = mass - removed;
-        self.thickness -= thickness;
-        if self.thickness > 0.0 && remaining > 0.0 {
-            self.density = remaining / self.thickness;
-            self.felsic = (felsic / remaining).clamp(0.0, 1.0);
-            self.carbon.marble =
-                (marble / remaining).min(1.0 / crate::carbonate::CARBONATE_MOLAR_MASS);
+        let mut removed_mass = 0.0;
+        let mut removed_thickness = 0.0;
+        // Per layer, top first: the layer indices stay valid as long as no layer empties; one
+        // that does merges away, so walk from the bottom.
+        for index in (0..self.layers.count()).rev() {
+            let wanted = thickness[index].max(0.0);
+            if wanted <= 0.0 {
+                continue;
+            }
+            let share = self.layers.share(index);
+            let mafic = share * (1.0 - self.layers.felsic_of(index)) * mass;
+            let taken = (wanted * density.max(self.density)).min(mafic);
+            if taken <= 0.0 {
+                continue;
+            }
+            let fraction = self.layers.remove_mafic(index, taken / mass);
+            let taken = fraction * mass;
+            removed_mass += taken;
+            removed_thickness += taken / density.max(self.density);
+            mass -= taken;
+        }
+        if removed_mass <= 0.0 {
+            return 0.0;
+        }
+        self.thickness = (self.thickness - removed_thickness).max(0.0);
+        if self.thickness > 0.0 && mass > 0.0 {
+            self.density = mass / self.thickness;
+            self.carbon.marble = (marble / mass).min(1.0 / crate::carbonate::CARBONATE_MOLAR_MASS);
         } else {
             self.thickness = 0.0;
-            self.felsic = 0.0;
+            self.layers = Layers::uniform(0.0);
             self.carbon.marble = 0.0;
         }
-        if self.felsic >= 1.0 - 1e-12 {
+        if self.felsic() >= 1.0 - 1e-12 {
             self.floor_birth = NO_SEA_FLOOR;
             self.excess_melt = 0.0;
         }
+        self.set_metasediment_mass(meta);
+        removed_mass
+    }
+
+    /// Adds `mass` (kg/m²) of felsic melt to the top layer at the density `density` (#267:
+    /// the melt of foundering eclogite rising into the crust). Tracers are diluted by mass.
+    pub(super) fn add_felsic_melt(&mut self, mass: f64, density: f64) {
+        let before = self.thickness * self.density;
+        if mass <= 0.0 || before <= 0.0 {
+            return;
+        }
+        let meta = self.metasediment_mass();
+        let carbon = self.carbon;
+        self.layers.add_felsic_on_top(mass / before);
+        self.thickness += mass / density;
+        self.density = (before + mass) / self.thickness;
+        self.carbon = CrustCarbon::mix(before, carbon, mass, CrustCarbon::NONE);
         self.set_metasediment_mass(meta);
     }
 
     fn set_metasediment_mass(&mut self, meta: f64) {
         let mass = self.thickness * self.density;
         self.metasediment = if mass > 0.0 {
-            (meta / mass).min(self.felsic).clamp(0.0, 1.0)
+            (meta / mass).min(self.felsic()).clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -847,6 +994,8 @@ impl Crust {
                 lifo: (self.sediment * self.cohort.lifo + sediment * cohort.lifo) / total,
                 carbonate: ((self.sediment * self.cohort.carbonate + sediment * cohort.carbonate)
                     / total)
+                    .clamp(0.0, 1.0),
+                mafic: ((self.sediment * self.cohort.mafic + sediment * cohort.mafic) / total)
                     .clamp(0.0, 1.0),
             };
         }
@@ -889,10 +1038,17 @@ impl Crust {
             return 0.0;
         }
         let carbonate = self.carbonate();
+        // The mafic sediment is clastic: it goes in proportion to the clastic sediment (#267).
+        let mafic = self.sediment * self.cohort.mafic * (1.0 - amount / self.clastic());
         let sediment = self.sediment - amount;
         self.remove_sediment_to(sediment);
         self.cohort.carbonate = if sediment > 0.0 {
             (carbonate / sediment).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.cohort.mafic = if sediment > 0.0 {
+            (mafic / sediment).clamp(0.0, 1.0 - self.cohort.carbonate)
         } else {
             0.0
         };
@@ -911,7 +1067,15 @@ impl Crust {
 
     /// Areal mass (kg/m²) of the felsic part of the crystalline crust.
     pub fn felsic_mass(&self) -> f64 {
-        self.thickness * self.density * self.felsic
+        self.thickness * self.density * self.felsic()
+    }
+
+    /// Areal mass (kg/m²) of the felsic clastic sediment (#267, rock mass): neither mafic nor
+    /// carbonate. (Carbonate becomes felsic crust only when it is metamorphosed.)
+    pub fn felsic_sediment_mass(&self) -> f64 {
+        self.sediment
+            * SEDIMENT_ROCK_DENSITY
+            * (1.0 - self.cohort.mafic - self.cohort.carbonate).max(0.0)
     }
 
     /// Areal mass (kg/m²) of the metasediment in the crystalline crust (see
@@ -926,7 +1090,8 @@ impl Crust {
     }
 
     /// The crust without its metasediment: the basement it formed on, with the same sediment
-    /// and age. Metasediment is felsic, so it is taken from the felsic part.
+    /// and age. Metasediment is felsic and lies on top, so it is taken from the felsic part of
+    /// the top layers (#267).
     pub fn basement(&self) -> Crust {
         if self.metasediment <= 0.0 {
             return *self;
@@ -940,27 +1105,41 @@ impl Crust {
             return Crust {
                 thickness: 0.0,
                 density: isostasy::OCEANIC_DENSITY,
-                felsic: 0.0,
+                layers: Layers::uniform(0.0),
                 metasediment: 0.0,
                 ..*self
             };
         }
+        let mut layers = self.layers;
+        layers.remove_felsic_from_top(meta / mass);
         Crust {
             thickness,
-            density: if thickness > 0.0 && rest > 0.0 {
-                rest / thickness
-            } else {
-                self.density
-            },
-            felsic: if rest > 0.0 {
-                ((self.felsic_mass() - meta) / rest).clamp(0.0, 1.0)
-            } else {
-                0.0
-            },
+            density: rest / thickness,
+            layers,
             metasediment: 0.0,
             ..*self
         }
     }
+}
+
+/// Crust added to a sample (see [`Crust::add_crust_with`]).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct AddedCrust {
+    /// Thickness (m) and density (kg/m³).
+    pub thickness: f64,
+    pub density: f64,
+    /// Its composition.
+    pub layers: Layers,
+    /// Its metasediment mass fraction (see [`Crust::metasediment`]).
+    pub metasediment: f64,
+    /// Its carbon (#234, mol/kg).
+    pub carbon: CrustCarbon,
+    /// Its Moho temperature (°C) where it brings its own thermal state (underthrust or
+    /// laterally flowing crust); NaN for crust that takes the receiver's (arcs, plume crust,
+    /// metasediment: their magmatic heat is not modelled).
+    pub moho_temperature: f64,
+    /// Where it goes in the column.
+    pub placement: Placement,
 }
 
 /// Density of metasediment (kg/m³): metamorphosed sediment, accreted wedges and stacked
@@ -1033,10 +1212,12 @@ pub(super) fn new_ridge_crust(time: f64, thickness: f64, mantle_excess: f64) -> 
         floor_birth: time,
         excess_melt: ridge_excess_melt(mantle_excess),
         sediment: 0.0,
-        felsic: 0.0,
+        layers: Layers::uniform(0.0),
+        moho_temperature: f64::NAN,
         metasediment: 0.0,
         orogeny: NO_OROGENY,
         orogenic: 0.0,
+        craton: 0.0,
         rifted: 0.0,
         reheated: NO_REHEATING,
         cohort: Cohort::NONE,
@@ -1125,27 +1306,49 @@ mod tests {
             floor_birth: NO_SEA_FLOOR,
             excess_melt: 0.0,
             sediment: 0.0,
-            felsic: 1.0,
+            layers: Layers::uniform(1.0),
+            moho_temperature: f64::NAN,
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
         };
         // A share of an old belt mixed in: the latest orogeny, a part of the lithosphere.
-        crust.mix_orogeny(-500.0, 0.2, 0.0);
+        crust.mix_orogeny(-500.0, 0.2, 0.0, 0.0);
         assert_eq!((crust.orogeny, crust.orogenic), (-500.0, 0.2));
         // An older mark does not replace the time.
-        crust.mix_orogeny(-800.0, 0.3, 0.0);
+        crust.mix_orogeny(-800.0, 0.3, 0.0, 0.6);
         assert_eq!((crust.orogeny, crust.orogenic), (-500.0, 0.3));
+        // The cratonic keel is passed on in the same way.
+        assert_eq!(crust.craton, 0.6);
         // A collision at the sample deforms all of it.
         crust.mark_orogeny(-100.0);
         assert_eq!((crust.orogeny, crust.orogenic), (-100.0, 1.0));
         // Oceanic lithosphere carries no mark.
         let mut ocean = new_oceanic_crust(-50.0);
-        ocean.mix_orogeny(-100.0, 0.5, 0.0);
+        ocean.mix_orogeny(-100.0, 0.5, 0.0, 0.8);
         assert_eq!((ocean.orogeny, ocean.orogenic), (NO_OROGENY, 0.0));
+        assert_eq!(ocean.craton, 0.0);
+    }
+
+    /// The thresholds on the composition compare the share of bulk continental crust (#263):
+    /// continental crust is all of it and exposes felsic rock, oceanic crust none.
+    #[test]
+    fn continental_share_scales_the_felsic_fraction() {
+        let mut crust = new_oceanic_crust(0.0);
+        assert_eq!(crust.continental_share(), 0.0);
+        assert_eq!(crust.exposed_mafic(), 1.0);
+        crust.layers = Layers::uniform(CONTINENTAL_FELSIC);
+        assert!((crust.continental_share() - 1.0).abs() < 1e-12);
+        assert!(crust.exposed_mafic().abs() < 1e-12);
+        crust.layers = Layers::uniform(1.0);
+        assert_eq!(crust.continental_share(), 1.0);
+        crust.layers = Layers::uniform(0.5 * CONTINENTAL_FELSIC);
+        assert!((crust.continental_share() - 0.5).abs() < 1e-12);
+        assert_eq!(MAFIC_DENSITY, crate::tectonics::PLUME_CRUST_DENSITY);
     }
 
     #[test]
@@ -1155,7 +1358,7 @@ mod tests {
         crust.add_crust(2000.0, CONTINENTAL_DENSITY, (1.0, 0.0), 75_000.0);
         let added = 2000.0 * CONTINENTAL_DENSITY;
         assert!((crust.felsic_mass() - (before + added)).abs() < 1e-6 * added);
-        assert!((0.0..1.0).contains(&crust.felsic));
+        assert!((0.0..1.0).contains(&crust.felsic()));
     }
 
     #[test]
@@ -1164,14 +1367,14 @@ mod tests {
         // but classified, and cooling, by its oceanic basement.
         let mut filled = new_oceanic_crust(-100.0);
         filled.add_crust(15_000.0, METASEDIMENT_DENSITY, (1.0, 1.0), 75_000.0);
-        assert!(filled.felsic > 0.5 && filled.is_continental_origin_column());
+        assert!(filled.felsic() > 0.5 && filled.is_continental_origin_column());
         assert!(filled.is_oceanic() && !filled.is_continental_origin());
         assert!(
             !filled.is_continental() && !filled.resists_subduction(SubductionCriterion::REFERENCE)
         );
         let basement = filled.basement();
         assert!((basement.thickness - OCEANIC_THICKNESS).abs() < 1e-6);
-        assert!(basement.felsic.abs() < 1e-9);
+        assert!(basement.felsic().abs() < 1e-9);
         // It subsides with age like the sea floor (and stands higher by its metasediment).
         let young = filled.dry_elevation(-90.0);
         let old = filled.dry_elevation(0.0);
@@ -1194,10 +1397,12 @@ mod tests {
             floor_birth: NO_SEA_FLOOR,
             excess_melt: 0.0,
             sediment: 0.0,
-            felsic: 1.0,
+            layers: Layers::uniform(1.0),
+            moho_temperature: f64::NAN,
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -1212,7 +1417,7 @@ mod tests {
         let pure = Crust {
             thickness: 5000.0,
             density: METASEDIMENT_DENSITY,
-            felsic: 1.0,
+            layers: Layers::uniform(1.0),
             metasediment: 1.0,
             ..new_oceanic_crust(0.0)
         };
@@ -1229,16 +1434,18 @@ mod tests {
             floor_birth: NO_SEA_FLOOR,
             excess_melt: 0.0,
             sediment: 0.0,
-            felsic: 1.0,
+            layers: Layers::uniform(1.0),
+            moho_temperature: f64::NAN,
             metasediment: 0.0,
             orogeny: 200.0,
             orogenic: 1.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
         };
         let mut mixed = belt;
-        mixed.mix_orogeny(400.0, 0.3, 0.0);
+        mixed.mix_orogeny(400.0, 0.3, 0.0, 0.0);
         assert_eq!(mixed.orogeny, 400.0);
         assert_eq!(mixed.orogenic, 0.3);
         // A metamorphosed wedge on oceanic basement is felsic and buoyant as a whole, but its
@@ -1246,7 +1453,7 @@ mod tests {
         let mut wedge = new_oceanic_crust(-100.0);
         wedge.add_crust(15_000.0, METASEDIMENT_DENSITY, (1.0, 1.0), 75_000.0);
         assert!(wedge.is_continental_origin_column() && wedge.is_oceanic());
-        wedge.mix_orogeny(400.0, 0.3, 0.0);
+        wedge.mix_orogeny(400.0, 0.3, 0.0, 0.0);
         assert_eq!(wedge.orogeny, NO_OROGENY);
         assert_eq!(wedge.orogenic, 0.0);
     }
@@ -1261,10 +1468,12 @@ mod tests {
             floor_birth: NO_SEA_FLOOR,
             excess_melt: 0.0,
             sediment: 0.0,
-            felsic: 1.0,
+            layers: Layers::uniform(1.0),
+            moho_temperature: f64::NAN,
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -1364,5 +1573,29 @@ mod tests {
         let mixed = hot.excess_melt * hot.thickness * hot.density
             / (hot.thickness * hot.density + reference.thickness * reference.density);
         assert!((floor.excess() - mixed).abs() < 1e-12);
+    }
+
+    /// The reference equivalent of a layered column with extra melt (#208 phase 3 with #267)
+    /// takes the extra melt from the layers by their mafic mass: the felsic mass and the
+    /// restite stay exactly, and the mass falls by the extra melt.
+    #[test]
+    fn reference_equivalent_of_layers_keeps_the_felsic_mass() {
+        let crust = Crust {
+            thickness: 40e3,
+            density: crate::isostasy::CONTINENTAL_DENSITY,
+            layers: Layers::continental(),
+            excess_melt: 0.1,
+            ..new_oceanic_crust(0.0)
+        };
+        let reference = crust.reference_equivalent();
+        assert_eq!(reference.excess_melt, 0.0);
+        assert!((reference.felsic_mass() / crust.felsic_mass() - 1.0).abs() < 1e-12);
+        let mass = |c: &Crust| c.thickness * c.density;
+        assert!(
+            (mass(&crust) - mass(&reference) - crust.excess_melt_mass()).abs()
+                < 1e-9 * mass(&crust)
+        );
+        assert_eq!(reference.layers.count(), crust.layers.count());
+        assert!(reference.layers.bottom_felsic() > crust.layers.bottom_felsic());
     }
 }

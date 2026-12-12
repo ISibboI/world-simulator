@@ -423,7 +423,8 @@ pub struct SubductionCriterion {
     pub residue: bool,
     /// Threshold (dry m) for mafic crust.
     pub threshold: f64,
-    /// Threshold (dry m) for felsic-dominated crust (felsic mass fraction above one half).
+    /// Threshold (dry m) for continental crust (more than half bulk continental crust by mass,
+    /// [`Crust::continental_share`]).
     pub felsic_threshold: f64,
 }
 
@@ -436,9 +437,9 @@ impl SubductionCriterion {
         felsic_threshold: SUBDUCTION_RESISTANCE_BUOYANCY,
     };
 
-    /// The threshold for the crystalline column `crust` (its felsic fraction decides).
+    /// The threshold for the crystalline column `crust` (its continental share decides).
     pub fn threshold_for(&self, crust: &Crust) -> f64 {
-        if crust.felsic > 0.5 {
+        if crust.continental_share() > 0.5 {
             self.felsic_threshold
         } else {
             self.threshold
@@ -737,10 +738,11 @@ fn column_shallow(crust: &Crust) -> f64 {
 }
 
 /// Pull (kg/m²) of the eclogitised column of `crust` beyond the reference crust's (see
-/// [`Coupling::slab_column`]); felsic crust at its own density.
+/// [`Coupling::slab_column`]); continental crust ([`Crust::continental_share`]) at its own
+/// density.
 fn column_deep(crust: &Crust, eclogite: &EclogiteParams) -> f64 {
     let h = crust.thickness.max(0.0);
-    let felsic = crust.felsic.clamp(0.0, 1.0);
+    let felsic = crust.continental_share();
     // Olivine share of the mafic crust by its density (2900 basalt, 3300 olivine).
     let olivine =
         ((crust.density - OCEANIC_DENSITY) / (OLIVINE_DENSITY - OCEANIC_DENSITY)).clamp(0.0, 1.0);
@@ -780,7 +782,8 @@ pub fn eclogite_depth(params: &EclogiteParams, mantle_temperature: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tectonics::crust::new_oceanic_crust;
+    use crate::tectonics::crust::{CONTINENTAL_FELSIC, new_oceanic_crust};
+    use crate::tectonics::layers::Layers;
 
     fn slab() -> SlabShape {
         SlabShape {
@@ -1019,7 +1022,7 @@ mod tests {
             );
             // Continental crust and a thinned margin resist.
             let margin = Crust {
-                felsic: 1.0,
+                layers: Layers::uniform(CONTINENTAL_FELSIC),
                 density: 2800.0,
                 thickness: 22e3,
                 excess_melt: 0.0,
@@ -1078,7 +1081,7 @@ mod tests {
         assert!(column.deep.abs() < 0.1, "{column:?}");
         // Felsic crust arriving is more buoyant still.
         let felsic = Crust {
-            felsic: 1.0,
+            layers: Layers::uniform(CONTINENTAL_FELSIC),
             density: 2800.0,
             thickness: 35e3,
             ..new_oceanic_crust(0.0)
