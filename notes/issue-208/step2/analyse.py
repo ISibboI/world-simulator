@@ -33,6 +33,12 @@ MANTLE = re.compile(r"mantle: T_p " + NUM + r" °C .*loss oceanic " + NUM + r" T
 LITHO = re.compile(r"lithosphere: .*trenches " + NUM + r" cells, buoyant " + NUM
                    + r"%, mean slab buoyancy " + NUM + r" \| lower-plate cells " + NUM
                    + r", resisting " + NUM + r"%, absolute " + NUM + "%")
+STACK = re.compile(r"collision stacking \(Gt/yr\): " + NUM + r" stacked")
+DEFORM = re.compile(r"    deformation: .*speed rms " + NUM + r" max " + NUM + r" cm/yr.*?" + NUM
+                    + r" unconverged")
+MEGA = re.compile(r"megathrust capped " + NUM + r"% .*pair " + NUM + r"% of the bending \| "
+                  + r"bending " + NUM + r"% of the resisting power \| net rotation " + NUM)
+UNSETTLED = re.compile(r"unsettled velocity solves " + NUM)
 T_S, T_REF = 10.0, 1350.0
 PRIMARY = ["Tp_end", "loss_ref", "age", "speed"]
 
@@ -63,6 +69,15 @@ def parse_log(path):
             v = [float(x) for x in m.groups()]
             current.update(Tp=v[0], loss=v[1], loss_ct=v[2], surface=v[3], q=v[4], oc_km=v[5],
                            loss_ref=v[1] * (T_REF - T_S) / (v[0] - T_S))
+        if m := UNSETTLED.search(line):
+            current["unsettled_total"] = float(m.group(1))
+        if m := STACK.search(line):
+            current["stacking"] = float(m.group(1))
+        if m := DEFORM.search(line):
+            current.update(deform_rms=float(m.group(1)), unconverged=float(m.group(3)))
+        if m := MEGA.search(line):
+            v = [float(x) for x in m.groups()]
+            current.update(capped=v[0], pair=v[1], bend_share=v[2], net_rot=v[3])
         if m := LITHO.search(line):
             v = [float(x) for x in m.groups()]
             current.update(trenches=v[0], buoyant=v[1], slab_b=v[2], lower=v[3], resisting=v[4],
@@ -88,6 +103,11 @@ def load(run, t0, t1):
         if not log.exists() or not (d / "exit").exists() or (d / "exit").read_text().strip() != "0":
             continue
         snaps = parse_log(log)
+        # The known hydrology failure (the ocean taken for a lake for one step: the climate
+        # blows up, the carbon budget turns NaN): such seeds are excluded and counted.
+        if any(math.isnan(s.get("pco2", 0.0)) or s.get("T", 0.0) > 200.0 for s in snaps):
+            print(f"excluded (climate failure): {d}", file=sys.stderr)
+            continue
         window = [s for s in snaps if t0 <= s["time"] <= t1]
         for s in window:
             dump = d / f"cells_{int(s['time']):05d}.csv"
@@ -102,6 +122,10 @@ def load(run, t0, t1):
             if values:
                 means[k] = sum(values) / len(values)
         means["Tp_end"] = snaps[-1].get("Tp", float("nan"))
+        # Unsettled torque balances per 100 Myr over the whole run (the log's count is
+        # cumulative).
+        if snaps[-1]["time"] > 0 and "unsettled_total" in snaps[-1]:
+            means["unsettled"] = 100.0 * snaps[-1]["unsettled_total"] / snaps[-1]["time"]
         means["closure"] = max((s.get("closure", 0.0) for s in snaps), default=float("nan"))
         secs = d / "seconds"
         means["seconds"] = float(secs.read_text()) if secs.exists() else float("nan")
@@ -133,7 +157,8 @@ def holm(pvalues):
 
 METRICS = ["Tp", "Tp_end", "loss", "loss_ref", "loss_ct", "q", "age", "speed", "plates",
            "trenches", "buoyant", "slab_b", "resisting", "absolute", "land", "continental",
-           "felsic", "oc_km", "newfloor", "arcs", "founder", "T", "pco2", "closure", "seconds"]
+           "felsic", "oc_km", "newfloor", "arcs", "founder", "stacking", "deform_rms", "unconverged", "unsettled",
+           "capped", "pair", "bend_share", "net_rot", "T", "pco2", "closure", "seconds"]
 
 
 def main():

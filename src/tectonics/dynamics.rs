@@ -99,6 +99,9 @@ pub(super) struct ForceBalance {
     /// boundary cell (the rest of the bending acts against the mantle; see
     /// [`megathrust_pair`]). Empty without the limit: the whole bending is the pair.
     pub(super) bending_pair: Vec<f64>,
+    /// The megathrust's, power and net-rotation fields of [`LithosphereDiagnostics`] at this
+    /// balance (the others are default).
+    pub(super) diagnostics: LithosphereDiagnostics,
 }
 
 /// Relative tolerance (of the cap) of the megathrust's force in the iteration of the torque
@@ -735,6 +738,7 @@ impl Simulation {
             .map(|(&index, _)| index)
             .collect();
         self.force_balance = Some(ForceBalance {
+            diagnostics: LithosphereDiagnostics::default(),
             bending_pair,
             boundaries,
             normals,
@@ -743,6 +747,13 @@ impl Simulation {
             collision_coupling: coupling,
             mantle_velocity: mantle_velocity.to_vec(),
         });
+        if let Some(balance) = self.force_balance.as_ref() {
+            let mut diagnostics = LithosphereDiagnostics::default();
+            self.megathrust_and_power(balance, &mut diagnostics);
+            if let Some(balance) = self.force_balance.as_mut() {
+                balance.diagnostics = diagnostics;
+            }
+        }
     }
 
     /// Whether a boundary cell belongs to a diffuse contact: no segment yet, or a segment that
@@ -1279,7 +1290,13 @@ impl Simulation {
                 );
             }
         }
-        self.megathrust_and_power(balance, &mut result);
+        // From the torque balance itself: its boundaries' plate indices are stale once plates
+        // have been split, merged or removed since.
+        let stored = balance.diagnostics;
+        result.megathrust_capped = stored.megathrust_capped;
+        result.megathrust_pair = stored.megathrust_pair;
+        result.bending_power_share = stored.bending_power_share;
+        result.net_rotation = stored.net_rotation;
         let share = |count: usize, total: usize| count as f64 / total.max(1) as f64;
         result.buoyant_trenches = share(buoyant, result.trenches);
         result.mean_slab_buoyancy = sum / result.trenches.max(1) as f64;
