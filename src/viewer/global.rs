@@ -18,7 +18,7 @@ use super::{CellInfo, PlateInfo};
 use crate::planet::Planet;
 
 /// The `f32` values of [`GlobalStatus::to_bytes`].
-const FLOATS: usize = 22;
+const FLOATS: usize = 26;
 
 /// The global state of a state of the planet (see the module documentation). Means over cells
 /// are area-weighted, since the cells of the mesh have nearly equal areas.
@@ -76,6 +76,14 @@ pub struct GlobalStatus {
     pub eruptions: f32,
     /// The day length of the climate (hours), which tidal braking lengthens (#208).
     pub day_length: f32,
+    /// The deep ocean's box model (#257): the bottom water (°C) and the overturning (Sv); NaN
+    /// before the first step.
+    pub deep_water: f32,
+    pub overturning: f32,
+    /// The mantle's potential temperature (°C) and the mean surface heat flow (mW/m²) of the
+    /// interior (#208 phase 3).
+    pub mantle_temperature: f32,
+    pub heat_flow: f32,
 }
 
 impl GlobalStatus {
@@ -133,6 +141,10 @@ impl GlobalStatus {
             carbon_cycle: planet.carbon_cycle_enabled(),
             solar_constant: planet.temperature().solar_constant as f32,
             day_length: planet.temperature().day_length as f32,
+            deep_water: planet.deep_ocean().temperature as f32,
+            overturning: planet.deep_ocean().total_overturning() as f32,
+            mantle_temperature: planet.tectonics().mantle_temperature() as f32,
+            heat_flow: (planet.tectonics().heat_flow().mean_surface() * 1e3) as f32,
             temperature: (sums.temperature / count) as f32,
             equator_temperature: sums.equator.mean(),
             polar_temperature: sums.poles.mean(),
@@ -217,6 +229,10 @@ impl GlobalStatus {
             magma_supply: float(19),
             eruptions: float(20),
             day_length: float(21),
+            deep_water: float(22),
+            overturning: float(23),
+            mantle_temperature: float(24),
+            heat_flow: float(25),
             plates: count(0),
             large_plates: count(1),
         })
@@ -247,6 +263,10 @@ impl GlobalStatus {
             self.magma_supply,
             self.eruptions,
             self.day_length,
+            self.deep_water,
+            self.overturning,
+            self.mantle_temperature,
+            self.heat_flow,
         ]
     }
 }
@@ -530,6 +550,21 @@ fn planet_rows(ui: &mut egui::Ui, view: &PlanetView, narrow: bool) {
             ui.end_row();
             row(
                 ui,
+                "Deep ocean",
+                format!(
+                    "{} · {}",
+                    value(global.deep_water, |t| format!("{t:.1} °C")),
+                    value(global.overturning, |o| format!("{o:.0} Sv"))
+                ),
+                "Temperature of the deep water, which sets the weathering of the young sea \
+                 floor, and the strength of the overturning that forms it, from a box model \
+                 (#257): water sinks where the surface is densest (the late-winter polar sea), \
+                 more the larger its density contrast to the tropics, and slowly upwells and \
+                 mixes with the warm water above. Faster rotation weakens the overturning.",
+            );
+            ui.end_row();
+            row(
+                ui,
                 "Ice cover",
                 value(global.ice, |ice| format!("{:.1}%", 100.0 * ice)),
                 "Share of the surface under permanent ice: sea ice, lake ice and ice sheets.",
@@ -659,6 +694,28 @@ fn planet_rows(ui: &mut egui::Ui, view: &PlanetView, narrow: bool) {
                  it unseen on the sea floor at the ridges.",
             );
             spark(ui, |g| g.eruptions);
+            ui.end_row();
+            row(
+                ui,
+                "Mantle",
+                value(global.mantle_temperature, |t| format!("{t:.0} °C")),
+                "Potential temperature of the convecting mantle: 1550 °C at the start (4.0 Ga), \
+                 heated by the decay of U, Th and K (3.7 times today's heat at the start) and \
+                 cooled through the plates. A hotter mantle melts more at the ridges: thicker, \
+                 denser oceanic crust that stands higher and floods the continents (#208). \
+                 Today's mantle: about 1350 °C.",
+            );
+            spark(ui, |g| g.mantle_temperature);
+            ui.end_row();
+            row(
+                ui,
+                "Heat flow",
+                value(global.heat_flow, |q| format!("{q:.0} mW/m²")),
+                "Mean heat flow through the surface: the mantle's heat through the sea floor \
+                 and the continents' lithosphere, and the radiogenic heat of the crust. Earth \
+                 today: about 90 mW/m² (46 TW).",
+            );
+            spark(ui, |g| g.heat_flow);
             ui.end_row();
         });
 }
@@ -828,6 +885,10 @@ pub(super) fn example() -> GlobalStatus {
         magma_supply: 21.3,
         eruptions: 3.6,
         day_length: 14.1,
+        deep_water: 1.4,
+        overturning: 21.0,
+        mantle_temperature: 1550.0,
+        heat_flow: 139.0,
     }
 }
 

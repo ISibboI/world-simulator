@@ -21,9 +21,9 @@
 //! altered oceanic crust leaves with it like subducted crust, marble stays (it lies in the
 //! upper crust), and isostasy follows (the column without its dense root).
 //!
-//! The mantle temperature is a parameter ([`EclogiteParams::mantle_temperature`], read in one
-//! place, [`Simulation::eclogite_mantle_temperature`]): #208 phase 3 will make it simulated
-//! state and pass it through the same arguments.
+//! The mantle temperature is the simulated one (#208 phase 3), read in one place,
+//! [`Simulation::eclogite_mantle_temperature`], and the crust's radiogenic heat decays with the
+//! run time ([`super::thermal`]).
 //!
 //! Simplifications: reaction and foundering are one stage, so eclogite that has not foundered
 //! yet still counts at crust density in the isostasy (on Earth eclogitisation first lowers the
@@ -80,11 +80,6 @@ pub struct EclogiteParams {
     /// Activation energy (J/mol) of that viscosity (wet olivine ~300–480 kJ/mol; Hirth &
     /// Kohlstedt 2003, *mem.*).
     pub creep_activation: f64,
-    /// Mantle potential temperature (°C). The reference keeps today's plate model: the
-    /// oceanic heat flow (GDH1) and the continental basal heat flow apply as they are. #208
-    /// phase 3 will set it from the simulated mantle; a hotter mantle raises the basal heat
-    /// flow, lowers the mantle density (larger contrast) and caps the Moho temperature higher.
-    pub mantle_temperature: f64,
     /// Basal heat flow (W/m²) into continental crust from its thick, cold lithosphere
     /// (stable continents 15–35 mW/m²; Jaupart & Mareschal 2003, *mem.*).
     pub continental_basal_heat_flow: f64,
@@ -142,7 +137,6 @@ impl Default for EclogiteParams {
             eclogite_density: 3450.0,
             drip_viscosity: 1e20,
             creep_activation: 300e3,
-            mantle_temperature: REFERENCE_MANTLE_TEMPERATURE,
             continental_basal_heat_flow: 0.030,
             felsic_heat_production: (BULK_CONTINENTAL_HEAT_PRODUCTION
                 - (1.0 - CONTINENTAL_FELSIC) * MAFIC_HEAT_PRODUCTION)
@@ -165,7 +159,6 @@ impl EclogiteParams {
             "eclogite_density" => self.eclogite_density = value,
             "drip_viscosity" => self.drip_viscosity = value.max(0.0),
             "creep_activation" => self.creep_activation = value.max(0.0),
-            "mantle_temperature" => self.mantle_temperature = value,
             "continental_basal_heat_flow" => self.continental_basal_heat_flow = value.max(0.0),
             "felsic_heat_production" => self.felsic_heat_production = value.max(0.0),
             "mafic_heat_production" => self.mafic_heat_production = value.max(0.0),
@@ -347,10 +340,10 @@ pub(super) fn founder(
 }
 
 impl Simulation {
-    /// The mantle potential temperature (°C) that the foundering sees: the parameter until
-    /// #208 phase 3 simulates it.
+    /// The mantle potential temperature (°C) that the foundering sees: the simulated one
+    /// (#208 phase 3).
     pub(super) fn eclogite_mantle_temperature(&self) -> f64 {
-        self.params.eclogite.mantle_temperature
+        self.mantle_temperature()
     }
 
     /// Lets thick mafic crust founder for `dt` Myr (see the module documentation): every
@@ -362,7 +355,12 @@ impl Simulation {
         }
         let time = self.time;
         let mantle = self.eclogite_mantle_temperature();
-        let params = &self.params.eclogite;
+        // The crust's radiogenic heat decays with the run time (#208 phase 3).
+        let factor = self.crust_heat_factor();
+        let mut params = self.params.eclogite.clone();
+        params.felsic_heat_production *= factor;
+        params.mafic_heat_production *= factor;
+        let params = &params;
         let mut total = Foundered::default();
         let mut continental = 0.0;
         for plate in &mut self.plates {
@@ -413,7 +411,7 @@ mod tests {
     #[test]
     fn foundering_is_fast_when_hot_and_slow_when_cold() {
         let params = EclogiteParams::default();
-        let mantle = params.mantle_temperature;
+        let mantle = REFERENCE_MANTLE_TEMPERATURE;
         let hot = 1.0 / foundering_rate(&params, 850.0, mantle, 15e3);
         assert!(hot < 3.0, "{hot}");
         let cold = 1.0 / foundering_rate(&params, 550.0, mantle, 15e3);
@@ -431,7 +429,7 @@ mod tests {
     fn moho_temperature_rises_with_thickness_and_heat_flow() {
         let params = EclogiteParams::default();
         let time = 1000.0;
-        let mantle = params.mantle_temperature;
+        let mantle = REFERENCE_MANTLE_TEMPERATURE;
         let t40 = moho_temperature(&params, &mafic_column(40e3, time), time, mantle);
         let t60 = moho_temperature(&params, &mafic_column(60e3, time), time, mantle);
         assert!(t60 > t40 + 150.0, "{t40} {t60}");
@@ -472,7 +470,7 @@ mod tests {
     fn moho_temperature_is_monotonic() {
         let params = EclogiteParams::default();
         let time = 1000.0;
-        let mantle = params.mantle_temperature;
+        let mantle = REFERENCE_MANTLE_TEMPERATURE;
         for age in [1.0, 5.0, 20.0, 60.0, 200.0, 1000.0] {
             let mut previous = f64::NEG_INFINITY;
             for thickness in (20..=75).map(|km| f64::from(km) * 1e3) {
@@ -505,7 +503,7 @@ mod tests {
     fn thickened_continental_roots_founder() {
         let params = EclogiteParams::default();
         let time = 1000.0;
-        let mantle = params.mantle_temperature;
+        let mantle = REFERENCE_MANTLE_TEMPERATURE;
         let continent = |thickness| Crust {
             felsic: CONTINENTAL_FELSIC,
             density: crate::isostasy::CONTINENTAL_DENSITY,
@@ -552,12 +550,18 @@ mod tests {
             ..mafic_column(70e3, time)
         };
         let before = crust;
-        let foundered = founder(&params, &mut crust, time, 1000.0, params.mantle_temperature);
+        let foundered = founder(
+            &params,
+            &mut crust,
+            time,
+            1000.0,
+            REFERENCE_MANTLE_TEMPERATURE,
+        );
         assert!(foundered.mass > 0.0);
         let depth = transition_depth(
             &params,
             &before,
-            moho_temperature(&params, &before, time, params.mantle_temperature),
+            moho_temperature(&params, &before, time, REFERENCE_MANTLE_TEMPERATURE),
         );
         assert!(
             crust.thickness >= depth - 1.0,
@@ -586,7 +590,13 @@ mod tests {
             ..mafic_column(70e3, time)
         };
         assert_eq!(
-            founder(&params, &mut felsic, time, 10.0, params.mantle_temperature),
+            founder(
+                &params,
+                &mut felsic,
+                time,
+                10.0,
+                REFERENCE_MANTLE_TEMPERATURE
+            ),
             Foundered::default()
         );
     }

@@ -1,10 +1,12 @@
 //! The strength of the lithosphere, and where plates break along its weakest parts.
 //!
 //! [`lithosphere_strength`] combines the strength history of the lithosphere: its thermal age
-//! (sea-floor age, stretching, plume heating), the thinning of stretched continental crust, the
-//! orogenic weakening of collision belts and sutures, and the extension fabric of rifted
-//! margins and failed rifts (#54). The breakup of plates by their stress
-//! ([`super::breakup`]) and the deforming plates ([`super::sheet`]) use it; so does the split
+//! (sea-floor age, stretching, plume heating), the thermotectonic state of continental
+//! lithosphere (mobile belts, sutures and young belts of the start re-thickening towards
+//! cratons, #214), the weakening by thick crust, and the extension fabric of rifted margins
+//! and failed rifts (#54). The breakup of plates by their stress
+//! ([`super::breakup`]) and the collision bands use it (the deforming plates, [`super::sheet`],
+//! keep their own recipe on the same state, see `Simulation::sheet_strength`); so does the split
 //! of a plate where old lithosphere starts to subduct: the plate breaks into two parts that the
 //! driving forces pull apart. Far from the break they move as rigid blocks; the break forms
 //! where separating them takes the least force: the line of least integrated lithospheric
@@ -28,28 +30,47 @@ use glam::DVec3;
 use super::mantle::Plume;
 use super::*;
 
-/// Thickness (m) of unthinned continental crust; stretched (thinner) continental lithosphere is
-/// weaker.
+/// Thickness (m) of normal continental crust: thicker crust is also weakened by its hot lower
+/// crust (see [`continental_strength`]).
 const REFERENCE_CONTINENTAL_THICKNESS: f64 = 35e3;
 
 /// Thermal age (Myr) at which lithosphere reaches its full thickness (plate model).
 const FULL_STRENGTH_AGE: f64 = 100.0;
 
-/// Strength of freshly deformed orogenic lithosphere (collision belts, sutures, accreted
-/// terranes) relative to undeformed lithosphere of the same thermal age: young mobile belts and
-/// former back-arcs, where collisions concentrate, have hot lithosphere 50–60 km thick, against
-/// 150–300 km for cratons and regions with a thermotectonic age above ~300 Ma (Hyndman, Currie
-/// & Mazzotti 2005). The weakening heals as the belt cools (see [`OROGENIC_HEALING_TIME`]);
-/// while it lasts, rifts reactivate belts and sutures (the central Atlantic opened along the
-/// Alleghanian sutures ~100 Myr after they closed; Wilson 1966; Tommasi & Vauchez 2001;
-/// Buiter & Torsvik 2014) and avoid cratons. The permanent part of the inheritance (mantle
-/// fabric) and the compositional strength of cratonic keels are not modelled.
-const SUTURE_WEAKENING: f64 = 0.25;
+/// Thickness (m) of the hot, thin thermal lithosphere right after a thermotectonic event
+/// (collision, suturing, accretion, the young belts of the start): young mobile belts and
+/// former back-arcs, where collisions concentrate, have lithosphere 50–60 km thick (Hyndman,
+/// Currie & Mazzotti 2005; Currie & Hyndman 2006).
+const HOT_LITHOSPHERE_THICKNESS: f64 = 60e3;
+
+/// Thickness (m) of cratonic lithosphere, towards which continental lithosphere on a depleted
+/// keel ([`Crust::craton`]) re-thickens by conduction after a thermotectonic event (cratons:
+/// 200–250 km, Hyndman, Currie & Mazzotti 2005); it also sets [`OROGENIC_HEALING_TIME`].
+const CRATONIC_LITHOSPHERE_THICKNESS: f64 = 250e3;
+
+/// Thickness (m) of the thermal plate of old sea floor (plate model: 95 km, Stein & Stein 1992;
+/// 125 km, Parsons & Sclater 1977). Its elastic thickness is the reference of the strength
+/// scale (100 Myr old ocean has strength 1), and fertile (not depleted) continental lithosphere
+/// re-thickens only to it: below it small-scale convection removes the cold boundary layer of
+/// any mantle that is not chemically buoyant (Parsons & McKenzie 1978; Jordan 1978).
+const PLATE_THICKNESS: f64 = 110e3;
+
+/// Temperature (°C) at the base of the thermal lithosphere (as in the plate model of the sea
+/// floor; McKenzie, Jackson & Priestley 2005 use 1315 °C).
+const LITHOSPHERE_BASE_TEMPERATURE: f64 = 1330.0;
+
+/// Temperature (°C) down to which quartz–feldspar crust is competent at plate-tectonic strain
+/// rates (Burov & Diament 1995: ~350–400 °C).
+const CRUST_COMPETENT_TEMPERATURE: f64 = 400.0;
+
+/// Temperature (°C) down to which the olivine mantle lid is competent (Burov & Diament 1995:
+/// ~700–750 °C).
+const MANTLE_COMPETENT_TEMPERATURE: f64 = 700.0;
 
 /// Strength of lithosphere with a full extension fabric ([`Crust::rifted`], #54) relative to
 /// unfaulted lithosphere of the same thermal state and thickness: the mechanical part of a
-/// rift's inherited weakness (its thermal part, the heating by stretching, and the thinning are
-/// separate terms). Faults and shear zones soften with strain to a fraction of their initial
+/// rift's inherited weakness (its thermal part, the heating by stretching, is a separate
+/// term). Faults and shear zones soften with strain to a fraction of their initial
 /// friction and cohesion (Huismans & Beaumont 2003 use a reduction of the friction angle from
 /// 15° to 2° in the brittle layer), and the stretched mantle lithosphere keeps a fabric that
 /// weakens it for deformation along the rift (Tommasi & Vauchez 2001); the depth-integrated
@@ -59,14 +80,33 @@ const SUTURE_WEAKENING: f64 = 0.25;
 /// [`OROGENIC_HEALING_TIME`].
 const RIFT_FABRIC_WEAKENING: f64 = 0.5;
 
-/// Time constant (Myr) with which the orogenic weakening ([`Crust::orogenic`]) decays: the
-/// first mode of conductive re-thickening of continental lithosphere towards ~250 km,
+/// Time constant (Myr) with which the thermotectonic deficit ([`Crust::orogenic`]) decays: the
+/// first mode of conductive re-thickening of continental lithosphere towards
+/// [`CRATONIC_LITHOSPHERE_THICKNESS`],
 /// `L² / (π² κ)` with κ = 10⁻⁶ m²/s. Former back-arcs and mobile belts lose most of their
 /// thermal anomaly and become strong within ~300 Myr (Currie & Hyndman 2006; the Appalachians,
 /// last deformed ~300 Ma, are now nearly as cool as the adjacent craton). Slower than the
 /// recovery of the thermal boundary layer after stretching or plume heating
 /// ([`FULL_STRENGTH_AGE`]), which rebuilds only the plate-model thickness.
 pub(super) const OROGENIC_HEALING_TIME: f64 = 200.0;
+
+/// Thermotectonic age (Myr) of the oldest continental lithosphere at the start: the planet is
+/// ~0.5 Gyr old at epoch 0 (~4.0 Ga), and its oldest crust formed ~4.4 Ga (Jack Hills zircons,
+/// Wilde et al. 2001; the oldest rocks are ~4.0 Ga, Bowring & Williams 1999), so no continental
+/// lithosphere can be older; cratons were only beginning to stabilise.
+const INITIAL_MAX_THERMOTECTONIC_AGE: f64 = 400.0;
+
+/// The thermotectonic deficit ([`Crust::orogenic`]) of initial continental lithosphere whose
+/// cell has the craton term `craton` (0 to 1, see `generation::continents`): its thermotectonic
+/// age grows with the craton term up to [`INITIAL_MAX_THERMOTECTONIC_AGE`] at the centres of the
+/// craton seeds, and the deficit has decayed since then (`exp(−age/τ)`,
+/// [`OROGENIC_HEALING_TIME`]). The old nuclei are nearly cratonic (~0.86 of full strength),
+/// their edges half healed, and the seams between them, peninsulas and microcontinents are
+/// young, hot mobile belts and accreted terranes (~0.2).
+pub(super) fn initial_thermotectonic_deficit(craton: f64) -> f64 {
+    let age = INITIAL_MAX_THERMOTECTONIC_AGE * craton.clamp(0.0, 1.0);
+    math::exp(-age / OROGENIC_HEALING_TIME)
+}
 
 /// Thermal age (Myr) to which a plume reheats the lithosphere at its centre: the
 /// thermal-rejuvenation model of hotspot swells (Detrick & Crough 1978; Crough 1983). Heat-flow
@@ -90,6 +130,11 @@ const PLUME_TAIL_RADIUS: f64 = 0.0785;
 /// [`Crust::reheated`]).
 const PLUME_HEAD_STAGE: f64 = 20.0;
 
+/// Age (Myr) of a plume at which its head has arrived below the lithosphere
+/// ([`Plume::head_growth`] reaches 1; its large igneous province erupts then,
+/// `VolcanismParams::lip_age`).
+const HEAD_ARRIVAL_AGE: f64 = 10.0;
+
 /// Weakest lithosphere (the axis of a spreading ridge) relative to old lithosphere.
 pub const MIN_STRENGTH: f64 = 0.05;
 
@@ -100,46 +145,66 @@ const BAND_WIDTH: f64 = 0.35;
 /// Capacity of links that cannot break (inside crust that is not cut, and to the blocks).
 pub(super) const UNBREAKABLE: f64 = 1e12;
 
-/// Strength of the lithosphere under `crust` relative to old (cold, unthinned) lithosphere,
-/// ∝ its mechanical thickness: lithosphere thickens with the square root of its thermal age
-/// (half-space cooling, saturating like the plate model), which is the sea-floor age for
-/// oceanic crust, the time since formation for arcs and accreted belts, and the time since the
-/// last stretching for continental crust (see `boundaries::stretch_rift`), or the time since a
-/// plume last heated it, if younger ([`Crust::strength_age`]); stretched continental
-/// lithosphere is also thinned with its crust (McKenzie 1978), and orogenic lithosphere is
-/// weakened by its remaining orogenic weakening ([`Crust::orogenic`], [`SUTURE_WEAKENING`]).
-/// Old cratons and old ocean are equally strong; rifted margins, young orogenic belts and
-/// sutures, lithosphere above and behind plumes, young arcs and young sea floor are weak.
+/// Strength of the lithosphere under `crust` relative to 100 Myr old sea floor, ∝ its
+/// mechanical (elastic) thickness. The product of:
+/// - the thermal term ([`thermal_strength`]): lithosphere thickens with the square root of its
+///   thermal age (half-space cooling, saturating like the plate model), which is the sea-floor
+///   age for oceanic crust, the time since formation for arcs and accreted belts, and the time
+///   since the last stretching for continental crust (see `boundaries::stretch_rift`), or the
+///   time since a plume last heated it, if younger ([`Crust::strength_age`]);
+/// - for continental lithosphere, the continental term ([`continental_strength`], #214): its
+///   elastic thickness from its thermotectonic state and keel on the same scale. Mobile belts,
+///   sutures and accreted terranes are hot and thin (0.31, as weak as ~10 Myr old sea floor),
+///   fertile continental lithosphere heals to ~0.63, and lithosphere on a cratonic keel to full
+///   strength. Thick crust weakens it further; thin (stretched) crust only through its thermal
+///   age and rift fabric, not lastingly (passive margins, once cool, are strong);
+/// - the rift fabric ([`fabric_strength`]).
+///
+/// Cratons and old ocean are equally strong; non-cratonic continental lithosphere is about as
+/// weak as young sea floor (quartz-rich crust over a thin mantle lid; Burov 2011; Jackson 2002;
+/// Audet & Bürgmann 2011); rifted margins, lithosphere above and behind plumes, young arcs and
+/// young sea floor are weak.
 ///
 /// This is the one place where the strength history of the lithosphere is combined; code that
-/// needs the strength of a sample should call it.
+/// needs the strength of a sample (the breakup, splits, collision bands) should call it; the
+/// deforming plates keep the recipe on which their viscosities are calibrated
+/// (`Simulation::sheet_strength`).
+///
+/// This is the strength of the lithosphere's carried state, without the melt of a plume head
+/// below it now ([`melt_strength`], #216), which depends on the position:
+/// [`Simulation::lithosphere_strength`] and the breakup include it.
 pub(super) fn lithosphere_strength(crust: &Crust, time: f64) -> f64 {
     let terms = StrengthTerms::of(crust, time);
-    combine_strength(terms.thermal, terms.thinning, crust.orogenic, crust.rifted)
+    combine_strength(terms.thermal, terms.continental, crust.rifted, terms.melt)
 }
 
-/// The terms of [`lithosphere_strength`] that depend on more than [`Crust::orogenic`], for the
+/// The terms of [`lithosphere_strength`] that depend on more than [`Crust::rifted`], for the
 /// view (see [`Simulation::lithosphere_strength_terms`]); [`combine_strength`] combines them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StrengthTerms {
     /// Relative thickness of the thermal boundary layer, from the thermal age
     /// ([`Crust::strength_age`], see [`thermal_strength`]), 0 to 1.
     pub thermal: f64,
-    /// Thinning of stretched continental lithosphere with its crust, 0 to 1 (1 for other
-    /// lithosphere).
-    pub thinning: f64,
+    /// The continental term ([`continental_strength`]), 0 to 1 (1 for lithosphere not of
+    /// continental origin).
+    pub continental: f64,
+    /// The melt term ([`melt_strength`]): the weakening by the pervasive melt of a plume head
+    /// below the lithosphere now, 0 to 1 (1 without).
+    pub melt: f64,
 }
 
 impl StrengthTerms {
+    /// The terms without melt (see [`Simulation::lithosphere_strength_terms`] for those with).
     fn of(crust: &Crust, time: f64) -> Self {
-        let thinning = if crust.is_continental_origin() {
-            (crust.basement().thickness / REFERENCE_CONTINENTAL_THICKNESS).min(1.0)
+        let continental = if crust.is_continental_origin() {
+            continental_strength(crust.orogenic, crust.craton, crust.thickness)
         } else {
             1.0
         };
         Self {
             thermal: thermal_strength(crust.strength_age(time)),
-            thinning,
+            continental,
+            melt: 1.0,
         }
     }
 }
@@ -150,11 +215,161 @@ pub fn thermal_strength(age: f64) -> f64 {
     (age.max(0.0) / FULL_STRENGTH_AGE).sqrt().min(1.0)
 }
 
-/// The orogenic term of [`lithosphere_strength`] for an orogenic weakening `orogenic`
-/// ([`Crust::orogenic`], 0 to 1): 1 for undeformed lithosphere, [`SUTURE_WEAKENING`] for a
-/// fresh belt.
-pub fn orogenic_strength(orogenic: f64) -> f64 {
-    1.0 - (1.0 - SUTURE_WEAKENING) * orogenic
+/// Effective elastic thickness (m) of lithosphere with a thermal thickness `lithosphere` (m) and
+/// crust `crust` m thick: competent crust down to the [`CRUST_COMPETENT_TEMPERATURE`] isotherm
+/// and a competent mantle lid from the Moho down to the [`MANTLE_COMPETENT_TEMPERATURE`]
+/// isotherm, decoupled by the weak lower crust, so that `Te = (h_c³ + h_m³)^{1/3}` (Burov &
+/// Diament 1995), with a conductive geotherm across the lithosphere. Crustal heat production
+/// changes the ratio of two such thicknesses by less than 0.03 (`notes/issue-214/te.py`).
+fn elastic_thickness(lithosphere: f64, crust: f64) -> f64 {
+    let depth = |temperature: f64| lithosphere * temperature / LITHOSPHERE_BASE_TEMPERATURE;
+    let competent_crust = depth(CRUST_COMPETENT_TEMPERATURE).min(crust);
+    let mantle = (depth(MANTLE_COMPETENT_TEMPERATURE) - crust).max(0.0);
+    math::cbrt(competent_crust.powi(3) + mantle.powi(3))
+}
+
+/// The continental term of [`lithosphere_strength`] for continental lithosphere with the
+/// thermotectonic deficit `orogenic` ([`Crust::orogenic`], 0 to 1), the cratonic keel `craton`
+/// ([`Crust::craton`], 0 to 1) and crust `thickness` m thick: its elastic thickness
+/// ([`elastic_thickness`]) relative to that of old sea floor ([`PLATE_THICKNESS`], no crust),
+/// at most 1, times `(h₀/h)²` for crust thicker than the reference.
+///
+/// The lithosphere is `L = L_ss − (L_ss − L₀)·orogenic` thick: [`HOT_LITHOSPHERE_THICKNESS`] L₀
+/// right after a thermotectonic event, re-thickening by conduction (the deficit decays as
+/// `exp(−t/τ)`, the first mode, [`OROGENIC_HEALING_TIME`]) towards `L_ss`, which is the plate
+/// thickness for fertile lithosphere and [`CRATONIC_LITHOSPHERE_THICKNESS`] on a full keel
+/// (linear in between). A fresh belt has no competent mantle lid (0.31; elastic thickness
+/// < 20–30 km in Phanerozoic belts against 60–100 km under cratons, Audet & Bürgmann 2011);
+/// fertile lithosphere heals to 0.63, cratonic to 1 within ~150 Myr.
+///
+/// The deficit is a proxy of thermotectonic reworking rather than a pure thermal anomaly: it is
+/// set by collisions, sutures, accretion and the shortening of deforming plates, whose
+/// lithosphere is also hydrated, metasomatised and carries shear zones and mantle fabric that
+/// keep belts weak (Tommasi & Vauchez 2001; Heron, Pysklywec & Stephenson 2016). It heals with
+/// one time constant, that of re-thickening to cratonic lithosphere, also where fertile
+/// lithosphere would re-equilibrate thermally faster (~40 Myr for the plate thickness).
+///
+/// Thickened crust is weaker still: its radiogenic lower crust heats up within tens of Myr
+/// after thickening (England & Thompson 1984) and replaces the strong mantle lid; the steady
+/// geotherm of [`elastic_thickness`] does not capture this, so the term `(h₀/h)²` stands for it
+/// (as the deforming plates use). Thin crust gets no extra term: over a cooled
+/// mantle lid it is, if anything, stronger (capped at 1).
+pub fn continental_strength(orogenic: f64, craton: f64, thickness: f64) -> f64 {
+    let lithosphere = continental_lithosphere_thickness(orogenic, craton);
+    let thickness = thickness.max(1.0);
+    let reference = PLATE_THICKNESS * MANTLE_COMPETENT_TEMPERATURE / LITHOSPHERE_BASE_TEMPERATURE;
+    let elastic = (elastic_thickness(lithosphere, thickness) / reference).min(1.0);
+    if thickness > REFERENCE_CONTINENTAL_THICKNESS {
+        elastic * (REFERENCE_CONTINENTAL_THICKNESS / thickness).powi(2)
+    } else {
+        elastic
+    }
+}
+
+/// Thickness (m) of continental lithosphere with the thermotectonic deficit `orogenic` and the
+/// cratonic keel `craton` (see [`continental_strength`]).
+fn continental_lithosphere_thickness(orogenic: f64, craton: f64) -> f64 {
+    let steady = PLATE_THICKNESS
+        + (CRATONIC_LITHOSPHERE_THICKNESS - PLATE_THICKNESS) * craton.clamp(0.0, 1.0);
+    steady - (steady - HOT_LITHOSPHERE_THICKNESS) * orogenic.clamp(0.0, 1.0)
+}
+
+/// Thickness (m) of the lithosphere under `crust` at `time` that a plume finds when it
+/// arrives, on the scale of the strength terms: the plate thickness ([`PLATE_THICKNESS`]), or
+/// that of continental lithosphere from its thermotectonic state and keel
+/// ([`continental_lithosphere_thickness`]), times the thermal term of its age since formation
+/// or stretching ([`Crust::age`], [`thermal_strength`]) — not of the plume's own reheating,
+/// which the head applies above itself before the breakup sees it.
+fn unheated_lithosphere_thickness(crust: &Crust, time: f64) -> f64 {
+    let steady = if crust.is_continental_origin() {
+        continental_lithosphere_thickness(crust.orogenic, crust.craton)
+    } else {
+        PLATE_THICKNESS
+    };
+    steady * thermal_strength(crust.age(time))
+}
+
+/// How much of the lithosphere above the plume heads `plumes` is pervaded by melt at `r` now
+/// (mantle frame), 0 to 1 (#216): 1 at the centre of a head at the peak of its magmatism.
+///
+/// Melt reaches the melt connectivity transition (~7 %) through a whole lithospheric column only
+/// where large volumes cross it: below a plume head, whose large igneous province delivers
+/// 10⁶–10⁷ km³, mostly as intrusions (underplate, sills), within a few Myr (Courtillot & Renne
+/// 2003; Bryan & Ernst 2008). Tails move their melt through focused conduits: the lithosphere
+/// below Hawaii keeps the elastic thickness of an unheated plate (Watts & ten Brink 1989; Watts
+/// 2001), so tails pervade nothing (they still feed dykes, see [`magma_weakening`]).
+///
+/// The supply is a pulse centred on the head's arrival ([`HEAD_ARRIVAL_AGE`], when its large
+/// igneous province erupts), `exp(−|age − 10 Myr| / τ)` with `τ = head_melt_time`
+/// ([`TectonicParams::head_melt_time`]), and tapers like the head's flattened shape over
+/// [`PLUME_HEAD_RADIUS`]. It is evaluated where the head is now and not carried with the
+/// plate: melt bodies of 5–10 km freeze by conduction within `h²/(π²κ)` ≈ 0.3–1 Myr (latent heat
+/// included), about one step, while the plate moves less than half a cell; lithosphere that
+/// leaves the head, or a head whose magmatism ends, loses its melt within the step. The
+/// lasting effect of the head, its heat, is carried ([`plume_heating_age`]). The largest supply
+/// of all plumes counts.
+pub(super) fn melt_supply(plumes: &[Plume], r: DVec3, head_melt_time: f64) -> f64 {
+    let mut supply = 0.0f64;
+    for plume in plumes {
+        if plume.age >= PLUME_HEAD_STAGE
+            || plume.peak_flux <= 0.0
+            || r.dot(plume.position) <= math::cos(PLUME_HEAD_RADIUS)
+        {
+            continue;
+        }
+        let from_arrival = (plume.age - HEAD_ARRIVAL_AGE).abs();
+        let pulse = if head_melt_time > 0.0 {
+            math::exp(-from_arrival / head_melt_time)
+        } else {
+            0.0
+        };
+        let x = math::angle_between(r, plume.position) / PLUME_HEAD_RADIUS;
+        supply = supply.max((1.0 - x * x).max(0.0) * pulse);
+    }
+    supply
+}
+
+/// The melt term of the lithosphere strength (#216): the factor (`pervaded` to 1) on the
+/// depth-integrated strength of the lithosphere under `crust` at `time`, in sliding and closing
+/// as in opening, where the plume heads pervade it with melt by `supply`
+/// ([`melt_supply`]); `pervaded` is the strength of fully pervaded lithosphere
+/// ([`TectonicParams::pervasive_melt_strength`]): `1 − supply · g · (1 − pervaded)`.
+///
+/// Partially molten rock loses most of its strength once its melt is interconnected
+/// (Rosenberg & Handy 2005; Mei et al. 2002; Hirth & Kohlstedt 2003), and segregates melt into
+/// bands that localise shear (Holtzman et al. 2003); melt at near-lithostatic pressure in the
+/// fractures of the brittle lid lowers the effective normal stress on faults of every
+/// orientation — the magmatic weakening that plume-induced subduction initiation needs (Ueda,
+/// Gerya & Sobolev 2008; Gerya et al. 2015). Opening gains more: there dykes take up the
+/// extension ([`magma_weakening`]).
+///
+/// `g` is the share of the head's melting the lithosphere allows: decompression melting stops
+/// where the lithosphere is thicker than the melting depth `melting_depth` (m,
+/// `VolcanismParams::melting_depth`), so that plume melt is channelled to thinner lithosphere
+/// around cratonic keels (Thompson & Gibson 1991; Sleep 1997). `g = (Z − L)/(Z − L_plate)`,
+/// from 1 for lithosphere no thicker than old sea floor ([`PLATE_THICKNESS`]: ocean, fertile
+/// continents, belts) to 0 for a keel of the melting depth
+/// ([`unheated_lithosphere_thickness`]). The volcanism (`volcanism::lid_factor`) still uses a
+/// fixed continental lid of its own, without keels.
+pub fn melt_strength(
+    crust: &Crust,
+    time: f64,
+    supply: f64,
+    pervaded: f64,
+    melting_depth: f64,
+) -> f64 {
+    if supply <= 0.0 || pervaded >= 1.0 {
+        return 1.0;
+    }
+    let lithosphere = unheated_lithosphere_thickness(crust, time);
+    let gate = if melting_depth > PLATE_THICKNESS {
+        ((melting_depth - lithosphere) / (melting_depth - PLATE_THICKNESS)).clamp(0.0, 1.0)
+    } else if lithosphere < melting_depth {
+        1.0
+    } else {
+        0.0
+    };
+    1.0 - supply.min(1.0) * gate * (1.0 - pervaded.max(0.0))
 }
 
 /// The extension-fabric term of [`lithosphere_strength`] for an extension fabric `rifted`
@@ -164,11 +379,10 @@ pub fn fabric_strength(rifted: f64) -> f64 {
     1.0 - (1.0 - RIFT_FABRIC_WEAKENING) * rifted
 }
 
-/// [`lithosphere_strength`] from its terms (see [`StrengthTerms`]), the orogenic weakening
-/// ([`Crust::orogenic`]) and the extension fabric ([`Crust::rifted`]): their product, at least
-/// [`MIN_STRENGTH`].
-pub fn combine_strength(thermal: f64, thinning: f64, orogenic: f64, rifted: f64) -> f64 {
-    (thermal * thinning * orogenic_strength(orogenic) * fabric_strength(rifted)).max(MIN_STRENGTH)
+/// [`lithosphere_strength`] from its terms (see [`StrengthTerms`]) and the extension fabric
+/// ([`Crust::rifted`]): their product, at least [`MIN_STRENGTH`].
+pub fn combine_strength(thermal: f64, continental: f64, rifted: f64, melt: f64) -> f64 {
+    (thermal * continental * fabric_strength(rifted) * melt).max(MIN_STRENGTH)
 }
 
 /// The thermal age (Myr) to which `plume` reheats the lithosphere at `r` now, or `None` outside
@@ -288,15 +502,39 @@ impl Simulation {
         }
     }
 
-    /// Relative strength of the lithosphere at a world cell (see [`lithosphere_strength`]).
+    /// The melt term ([`melt_strength`]) of the lithosphere under `crust` at the world
+    /// position `r` now.
+    pub(super) fn melt_strength_at(&self, crust: &Crust, r: DVec3) -> f64 {
+        let params = &self.params;
+        if params.pervasive_melt_strength >= 1.0 {
+            return 1.0;
+        }
+        let supply = melt_supply(self.mantle.plumes(), r, params.head_melt_time);
+        melt_strength(
+            crust,
+            self.time,
+            supply,
+            params.pervasive_melt_strength,
+            params.volcanism.melting_depth,
+        )
+    }
+
+    /// Relative strength of the lithosphere at a world cell (see [`lithosphere_strength`]),
+    /// with the melt of the plume heads below it now ([`melt_strength`]).
     pub fn lithosphere_strength(&self, cell: u32) -> f64 {
-        lithosphere_strength(&self.surface_crust(cell), self.time)
+        let terms = self.lithosphere_strength_terms(cell);
+        let crust = self.surface_crust(cell);
+        combine_strength(terms.thermal, terms.continental, crust.rifted, terms.melt)
     }
 
     /// The terms of the strength of the lithosphere at a world cell that the view cannot
-    /// rebuild from what it shows (see [`StrengthTerms`]).
+    /// rebuild from what it shows (see [`StrengthTerms`]), the melt term included.
     pub fn lithosphere_strength_terms(&self, cell: u32) -> StrengthTerms {
-        StrengthTerms::of(&self.surface_crust(cell), self.time)
+        let crust = self.surface_crust(cell);
+        StrengthTerms {
+            melt: self.melt_strength_at(&crust, self.mesh.vertex(cell)),
+            ..StrengthTerms::of(&crust, self.time)
+        }
     }
 }
 
@@ -524,7 +762,7 @@ impl Simulation {
         }
         let strength: Vec<f64> = cells
             .iter()
-            .map(|&cell| lithosphere_strength(&self.surface_crust(cell), self.time))
+            .map(|&cell| self.lithosphere_strength(cell))
             .collect();
         let (source, sink) = (cells.len(), cells.len() + 1);
         let mut network = Network::new(cells.len() + 2);
@@ -644,9 +882,10 @@ mod tests {
     fn breaks_through_a_belt_are_cheaper_than_through_its_diluted_remains() {
         // An old continent with an orogenic belt a few cells wide along the meridian at azimuth
         // 75°, freshly deformed: a break along the belt costs little more than a quarter of one
-        // through the craton. The same orogenic lithosphere spread over a band three times as
-        // wide (a third in each sample) saves only a fifth: it attracts breaks over much shorter
-        // detours than a belt.
+        // through the craton. The same reworked lithosphere spread over a band three times as
+        // wide (a third in each sample) saves little or nothing (a cratonic keel re-thickens a
+        // third-reworked lithosphere to nearly full strength): it attracts breaks over much
+        // shorter detours than a belt.
         let continent = |half_width: f64, orogenic: f64| {
             let mut simulation = banded_ocean(75f64.to_radians());
             let band_normal = DVec3::new(
@@ -667,11 +906,13 @@ mod tests {
                         density: crate::isostasy::CONTINENTAL_DENSITY,
                         birth: -1000.0,
                         floor_birth: NO_SEA_FLOOR,
+                        excess_melt: 0.0,
                         sediment: 0.0,
                         felsic: 1.0,
                         metasediment: 0.0,
                         orogeny: if belt { -400.0 } else { NO_OROGENY },
                         orogenic: if belt { orogenic } else { 0.0 },
+                        craton: 1.0,
                         rifted: 0.0,
                         reheated: NO_REHEATING,
                         cohort: Cohort::NONE,
@@ -693,7 +934,7 @@ mod tests {
         let diluted = cost(&continent(0.3, 1.0 / 3.0));
         assert!(belt < 0.35 * craton, "{belt} / {craton}");
         assert!(diluted > 0.75 * craton, "{diluted} / {craton}");
-        assert!(diluted < 0.85 * craton, "{diluted} / {craton}");
+        assert!(diluted <= craton, "{diluted} / {craton}");
     }
 
     #[test]
@@ -739,20 +980,47 @@ mod tests {
     }
 
     #[test]
-    fn young_and_thinned_lithosphere_is_weak() {
+    fn the_start_has_old_nuclei_and_young_belts() {
+        // Craton nuclei: 400 Myr old, nearly healed; seams between them: fresh belts.
+        let nucleus = initial_thermotectonic_deficit(1.0);
+        assert!((nucleus - math::exp(-2.0f64)).abs() < 1e-12);
+        assert_eq!(initial_thermotectonic_deficit(0.0), 1.0);
+        assert!(initial_thermotectonic_deficit(0.5) > nucleus);
+        // A new planet keeps both: some continental lithosphere is fresh and some old.
+        let simulation = Simulation::new(SphereMesh::icosphere(4), 8, TectonicParams::default(), 1);
+        let continental: Vec<Crust> = simulation
+            .plates
+            .iter()
+            .flat_map(|plate| plate.crust.iter().flatten())
+            .filter(|crust| crust.is_continental_origin())
+            .copied()
+            .collect();
+        assert!(continental.iter().any(|crust| crust.orogenic > 0.9));
+        assert!(
+            continental
+                .iter()
+                .any(|crust| crust.orogenic < 0.3 && crust.craton > 0.6)
+        );
+        assert!(continental.iter().all(|crust| crust.orogeny == NO_OROGENY));
+    }
+
+    #[test]
+    fn young_and_reworked_lithosphere_is_weak_and_cratons_are_not() {
         let old_ocean = new_oceanic_crust(-250.0);
         let young_ocean = new_oceanic_crust(-4.0);
         let craton = Crust {
             carbon: CrustCarbon::NONE,
-            thickness: 40e3,
+            thickness: 35e3,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 1.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -761,20 +1029,43 @@ mod tests {
             thickness: 20e3,
             birth: -4.0,
             floor_birth: -4.0,
+            excess_melt: 0.0,
             ..craton
         };
         assert_eq!(lithosphere_strength(&old_ocean, 0.0), 1.0);
         assert_eq!(lithosphere_strength(&craton, 0.0), 1.0);
         assert!(lithosphere_strength(&young_ocean, 0.0) < 0.25);
         assert!(lithosphere_strength(&rifted, 0.0) < 0.25);
-        // Sutures are weak as long as their orogenic weakening lasts.
+        // Thin crust is not weak once its lithosphere has cooled.
+        let margin = Crust {
+            thickness: 22e3,
+            ..craton
+        };
+        assert_eq!(lithosphere_strength(&margin, 0.0), 1.0);
+        // Fresh sutures have no competent mantle lid: as weak as ~10 Myr old sea floor, even
+        // on a craton.
         let suture = Crust {
             orogeny: -400.0,
             orogenic: 1.0,
-            rifted: 0.0,
+            thickness: 35e3,
             ..craton
         };
-        assert_eq!(lithosphere_strength(&suture, 0.0), SUTURE_WEAKENING);
+        let fresh = lithosphere_strength(&suture, 0.0);
+        assert!((0.28..0.34).contains(&fresh), "{fresh}");
+        // Fertile lithosphere without a keel heals only to the strength of the plate
+        // thickness: weaker than old sea floor.
+        let fertile = Crust {
+            craton: 0.0,
+            ..craton
+        };
+        let healed = lithosphere_strength(&fertile, 0.0);
+        assert!((0.55..0.7).contains(&healed), "{healed}");
+        // Thick crust is weaker.
+        let thick = Crust {
+            thickness: 50e3,
+            ..fertile
+        };
+        assert!(lithosphere_strength(&thick, 0.0) < 0.5 * healed);
     }
 
     #[test]
@@ -785,21 +1076,27 @@ mod tests {
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
             orogeny: if orogenic > 0.0 { -400.0 } else { NO_OROGENY },
             orogenic,
+            craton: 1.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
         };
         let strength = |orogenic: f64| lithosphere_strength(&craton(orogenic), 0.0);
         assert_eq!(strength(0.0), 1.0);
-        assert_eq!(strength(1.0), SUTURE_WEAKENING);
-        // A sample that received a tenth of a belt is weakened by a tenth of the belt's
-        // weakening, not like the belt.
-        assert!((strength(0.1) - (1.0 - 0.1 * (1.0 - SUTURE_WEAKENING))).abs() < 1e-12);
+        assert!(strength(1.0) < 0.35);
+        // The strength grows monotonically as the belt heals; a sample that received a tenth
+        // of a belt is barely weakened, not like the belt.
+        for step in 1..=10 {
+            let orogenic = f64::from(step) / 10.0;
+            assert!(strength(orogenic) <= strength(orogenic - 0.1));
+        }
+        assert!(strength(0.1) > 0.95);
     }
 
     #[test]
@@ -888,10 +1185,46 @@ mod tests {
     }
 
     #[test]
-    fn extension_fabric_weakens_heals_and_mixes_like_orogenic_weakening() {
+    fn plume_head_melt_pervades_thin_lithosphere_in_a_pulse_around_its_arrival() {
+        let plume = |age: f64| Plume {
+            position: DVec3::Z,
+            age,
+            lifetime: 200.0,
+            peak_flux: 5e-3,
+        };
+        let at = |angle: f64| DVec3::new(math::sin(angle), 0.0, math::cos(angle));
+        let tau = TectonicParams::default().head_melt_time;
+        let supply = |age: f64, r: DVec3| melt_supply(&[plume(age)], r, tau);
+        // Full at the centre when the head arrives, tapering to nothing at its edge.
+        assert!((supply(HEAD_ARRIVAL_AGE, DVec3::Z) - 1.0).abs() < 1e-12);
+        let middle = supply(HEAD_ARRIVAL_AGE, at(0.5 * PLUME_HEAD_RADIUS));
+        assert!((middle - 0.75).abs() < 1e-9, "{middle}");
+        assert_eq!(supply(HEAD_ARRIVAL_AGE, at(1.01 * PLUME_HEAD_RADIUS)), 0.0);
+        // A pulse: e-folding with τ before and after the arrival, nothing from tails.
+        let later = supply(HEAD_ARRIVAL_AGE + tau, DVec3::Z);
+        assert!((later - math::exp(-1.0f64)).abs() < 1e-9, "{later}");
+        assert!((supply(HEAD_ARRIVAL_AGE - tau, DVec3::Z) - later).abs() < 1e-9);
+        assert!(supply(19.0, DVec3::Z) < 0.05);
+        assert_eq!(supply(50.0, DVec3::Z), 0.0);
+        // The strength factor: 0.3 for old ocean, fertile continent and belts at full supply,
+        // none for a full keel thicker than the melting depth, none without supply.
+        let params = TectonicParams::default();
+        let factor = |crust: &Crust, supply: f64| {
+            melt_strength(
+                crust,
+                0.0,
+                supply,
+                params.pervasive_melt_strength,
+                params.volcanism.melting_depth,
+            )
+        };
+        let old_ocean = new_oceanic_crust(-250.0);
+        assert!((factor(&old_ocean, 1.0) - 0.3).abs() < 1e-12);
+        assert!((factor(&old_ocean, 0.5) - 0.65).abs() < 1e-12);
+        assert_eq!(factor(&old_ocean, 0.0), 1.0);
         let craton = Crust {
             carbon: CrustCarbon::NONE,
-            thickness: 35_000.0,
+            thickness: 35e3,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
@@ -900,6 +1233,55 @@ mod tests {
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 1.0,
+            rifted: 0.0,
+            reheated: NO_REHEATING,
+            cohort: Cohort::NONE,
+            excess_melt: 0.0,
+        };
+        assert_eq!(factor(&craton, 1.0), 1.0);
+        // The plume's own reheating does not open the keel to its melt.
+        let mut heated = craton;
+        heated.reheat(0.0, PLUME_HEAD_THERMAL_AGE);
+        assert_eq!(factor(&heated, 1.0), 1.0);
+        let fertile = Crust {
+            craton: 0.0,
+            ..craton
+        };
+        assert!((factor(&fertile, 1.0) - 0.3).abs() < 1e-12);
+        // A half keel (180 km) is at the melting depth.
+        let half = Crust {
+            craton: 0.5,
+            ..craton
+        };
+        assert!(factor(&half, 1.0) > 0.999);
+        let belt = Crust {
+            orogenic: 1.0,
+            ..craton
+        };
+        assert!((factor(&belt, 1.0) - 0.3).abs() < 1e-12);
+        // Switched off.
+        assert_eq!(
+            melt_strength(&old_ocean, 0.0, 1.0, 1.0, params.volcanism.melting_depth),
+            1.0
+        );
+    }
+
+    #[test]
+    fn extension_fabric_weakens_heals_and_mixes_like_orogenic_weakening() {
+        let craton = Crust {
+            carbon: CrustCarbon::NONE,
+            thickness: 35_000.0,
+            density: crate::isostasy::CONTINENTAL_DENSITY,
+            birth: -1000.0,
+            floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
+            sediment: 0.0,
+            felsic: 1.0,
+            metasediment: 0.0,
+            orogeny: NO_OROGENY,
+            orogenic: 0.0,
+            craton: 1.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -914,11 +1296,11 @@ mod tests {
         let mut ocean = new_oceanic_crust(-50.0);
         ocean.mark_extension(1.0);
         assert_eq!(ocean.rifted, 0.0);
-        ocean.mix_orogeny(NO_OROGENY, 0.0, 0.7);
+        ocean.mix_orogeny(NO_OROGENY, 0.0, 0.7, 0.0);
         assert_eq!(ocean.rifted, 0.0);
         // Mixed by mass on continental lithosphere.
         let mut mixed = craton;
-        mixed.mix_orogeny(NO_OROGENY, 0.0, 0.3);
+        mixed.mix_orogeny(NO_OROGENY, 0.0, 0.3, 0.0);
         assert_eq!(mixed.rifted, 0.3);
         // Heals with the orogenic weakening.
         rift.heal_orogenic(math::exp(-1.0f64));
@@ -940,25 +1322,35 @@ mod tests {
         for crust in simulation.plates[0].crust.iter().flatten() {
             assert!((crust.orogenic - math::exp(-1.0f64)).abs() < 1e-9);
         }
-        // A belt 200 Myr after its orogeny has regained most of its strength.
+        // A belt 200 Myr after its orogeny: fertile lithosphere is still weak, lithosphere on a
+        // cratonic keel has regained its full strength.
         let belt = Crust {
             carbon: CrustCarbon::NONE,
-            thickness: 40e3,
+            thickness: 35e3,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
             orogeny: -200.0,
             orogenic: math::exp(-1.0f64),
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
         };
-        let healed = 1.0 - (1.0 - SUTURE_WEAKENING) * math::exp(-1.0f64);
-        assert!((lithosphere_strength(&belt, 0.0) - healed).abs() < 1e-12);
-        assert!(healed > 0.7 && healed < 0.75);
+        let healed = lithosphere_strength(&belt, 0.0);
+        assert!(healed > 0.45 && healed < 0.55, "{healed}");
+        let cratonic = lithosphere_strength(
+            &Crust {
+                craton: 1.0,
+                ..belt
+            },
+            0.0,
+        );
+        assert_eq!(cratonic, 1.0);
         // The decay is linear, so the orogenic mass decays exactly: the mixing by mass
         // (which conserves it) commutes with the healing.
         let mass = |simulation: &Simulation| -> f64 {
@@ -980,6 +1372,8 @@ mod tests {
         // A plume above old ocean: before the reheating ran, the lithosphere above it is not
         // weakened (there is no field in the mantle frame any more); afterwards it is.
         let mut simulation = banded_ocean(75f64.to_radians());
+        // Without the head's melt (#216; see `plume_head_melt_*`), which is in the mantle frame.
+        simulation.params.pervasive_melt_strength = 1.0;
         let position = DVec3::new(0.0, 1.0, 0.0);
         simulation.mantle.insert_plume(Plume {
             position,

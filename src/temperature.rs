@@ -29,6 +29,16 @@
 //! already bright from clouds and low sun (the planetary albedo is `a + b P₂(sin φ)`), which masks
 //! much of the contrast to sea ice.
 //!
+//! In the tropics, the free troposphere is nearly uniform along a latitude circle (weak
+//! temperature gradients: the Coriolis force is small and gravity waves even out its temperature
+//! within a day), and the Hadley and Walker circulations bring heat into the air above bright,
+//! cold land. Every surface inside the Hadley cell therefore exchanges heat with the air of its
+//! latitude band (#65): `k (T_band − T)`, where `T_band` is the band's sea surface, which sets
+//! the free troposphere by convection. The heat comes from the band as a whole, evenly, so the
+//! coupling only moves heat along the band and sums to zero (see
+//! [`TemperatureParams::tropical_coupling`]). Without it, tropical land would have to balance its
+//! higher albedo with its own outgoing radiation and stay ~10 K colder than the sea beside it.
+//!
 //! **Ocean currents** carry heat in the ocean columns: the shallow overturning cells of the
 //! subtropics (poleward Ekman transport under the trade winds, returning in the thermocline) as a
 //! zonal transport, and the wind-driven gyres with their western boundary currents (see
@@ -159,6 +169,26 @@ pub struct TemperatureParams {
     pub heat_transport: f64,
     /// Coefficient of local two-dimensional heat diffusion, in W/m²/K.
     pub local_heat_transport: f64,
+    /// Dry heat exchange (W/m²/K) of every surface in the tropics with the air of its latitude
+    /// band (#65). The weak temperature gradients of the tropical free troposphere (Sobel &
+    /// Bretherton, 2000; Sobel, Nilsson & Polvani, 2001) and the flat temperatures of the Hadley
+    /// cell (Held & Hou, 1980) hold the air above a bright desert at the temperature of the air
+    /// above the sea of its latitude; what limits the exchange of a surface with that air is its
+    /// boundary layer: longwave radiation (`4 σ T³` ≈ 5.8 W/m²/K at 295 K) and sensible heat
+    /// (`ρ c_p C_H U` ≈ 1.2 · 1005 · 1.2e-3 · 5 m/s ≈ 7.2 W/m²/K; Garratt, 1992); 8–25 W/m²/K
+    /// is plausible for dry land. The sea sets the band's air and supplies the heat, spread
+    /// evenly over the band, so its own pattern along the band stays; lakes also exchange latent
+    /// heat ([`Self::tropical_evaporative_coupling`]). Full strength inside the Hadley cell,
+    /// fading out over ±5° around its edge (see [`tropical_coupling_weight`]); zero-sum within
+    /// every band (see `tropical_exchange`). Zero turns the coupling off.
+    pub tropical_coupling: f64,
+    /// Latent heat exchange of open lake water with the air of its band in the tropical band
+    /// coupling, as `ρ L C_E U` in W/m² per unit of specific humidity (1.2 kg/m³ · 2.5e6 J/kg ·
+    /// 1.2e-3 · 5 m/s): times the slope `dq_s/dT` of the saturation humidity at the surface
+    /// temperature it adds ~20 W/m²/K at 25 °C, ~30 at 32 °C, scaled by the open share of the
+    /// water. Land evaporates too, but the model has no soil moisture, so land (bare on a barren
+    /// planet) exchanges only dry heat.
+    pub tropical_evaporative_coupling: f64,
     /// Length of the day in hours (#208): positive for a fixed day, 0 for the tidal history of
     /// [`crate::rotation::day_length`], which the start of a run sets
     /// ([`crate::presets::Start`]). The rotation rate scales the eddy heat transport
@@ -332,6 +362,8 @@ impl Default for TemperatureParams {
             inversion_strength: 0.0,
             heat_transport: 0.45,
             local_heat_transport: 0.05,
+            tropical_coupling: 13.0,
+            tropical_evaporative_coupling: 18_000.0,
             day_length: crate::rotation::PRESENT_DAY_LENGTH,
             latitude_bands: 18,
             ocean_albedo: 0.31,
@@ -420,6 +452,8 @@ impl TemperatureParams {
             "inversion_strength" => &mut self.inversion_strength,
             "heat_transport" => &mut self.heat_transport,
             "local_heat_transport" => &mut self.local_heat_transport,
+            "tropical_coupling" => &mut self.tropical_coupling,
+            "tropical_evaporative_coupling" => &mut self.tropical_evaporative_coupling,
             "day_length" => &mut self.day_length,
             "ocean_albedo" => &mut self.ocean_albedo,
             "ocean_albedo_latitude" => &mut self.ocean_albedo_latitude,
@@ -548,6 +582,13 @@ pub struct TemperatureFields {
     /// Global planetary (Bond) albedo over the last simulated year of the update: reflected over
     /// incoming sunlight.
     pub planetary_albedo: f64,
+    /// Heat (global mean W/m²) that the tropical band coupling (#65,
+    /// [`TemperatureParams::tropical_coupling`]) moved into the land over the last simulated
+    /// year of the update, from the sea and the air of the same bands.
+    pub tropical_land_heating: f64,
+    /// What the tropical band coupling added to all surfaces together over the last simulated
+    /// year (global mean W/m²): zero but for rounding, since it only moves heat along the bands.
+    pub tropical_coupling_residual: f64,
     /// The cloud nuclei of the update and how they changed the albedos (#204).
     pub aerosol: crate::aerosol::AerosolDiagnostics,
     /// Depth-integrated volume transport of the wind-driven gyres (eastward, northward) in m²/s
@@ -786,6 +827,12 @@ impl TemperatureModel {
         &self.fields
     }
 
+    /// The fields of the last update, to set up a test case on a stepped planet.
+    #[cfg(test)]
+    pub fn fields_mut(&mut self) -> &mut TemperatureFields {
+        &mut self.fields
+    }
+
     /// The rotation of the last update (#208; today's before the first).
     pub fn rotation(&self) -> Rotation {
         self.rotation
@@ -998,6 +1045,26 @@ impl TemperatureModel {
         let coupling = params.local_heat_transport * eddy_factor * 2.0 / (3.0 * spacing * spacing);
 
         let bands = params.latitude_bands;
+        // The tropical band coupling (#65): its weight on every coarse cell; in every substep the
+        // share, conductance (W/m²/K) and temperature of the land, ocean and lake surfaces of
+        // every cell, and per band the air they exchange heat with.
+        let tropical: Vec<f64> = self
+            .coarse_latitude
+            .iter()
+            .map(|latitude| {
+                if params.tropical_coupling > 0.0 {
+                    tropical_coupling_weight(latitude.to_degrees(), &rotation)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let mut coupled = vec![[TropicalSurface::default(); 3]; coarse_count];
+        let mut coupled_flux = vec![[0.0; 3]; coarse_count];
+        let mut tropical_air = vec![0.0; bands];
+        // Heat the coupling moved into the land, and the sum over all surfaces (zero but for
+        // rounding), in the last year (summed W/m² of the cells over cells and steps).
+        let (mut coupling_land, mut coupling_sum) = (0.0, 0.0);
         let mut band_cells = vec![0usize; bands];
         let mut band_heat_capacity = vec![0.0; bands];
         for cell in 0..coarse_count {
@@ -1324,6 +1391,49 @@ impl TemperatureModel {
                             };
                     }
 
+                    for (cell, surfaces) in coupled.iter_mut().enumerate() {
+                        let weight = tropical[cell];
+                        if weight == 0.0 {
+                            *surfaces = [TropicalSurface::default(); 3];
+                            continue;
+                        }
+                        let water = |enthalpy: f64, surface: f64| {
+                            let open = 1.0
+                                - (ice_thickness(enthalpy) / params.ice_albedo_thickness).min(1.0);
+                            weight
+                                * (params.tropical_coupling
+                                    + params.tropical_evaporative_coupling
+                                        * open
+                                        * saturation_humidity_slope(surface))
+                        };
+                        // The sea sets the band's air and gives the heat through it; its
+                        // own pattern stays (see `tropical_exchange`).
+                        *surfaces = [
+                            TropicalSurface {
+                                share: land_fraction[cell],
+                                conductance: weight * params.tropical_coupling,
+                                temperature: self.land[cell],
+                            },
+                            TropicalSurface {
+                                share: ocean_fraction[cell],
+                                conductance: 0.0,
+                                temperature: self.ocean_surface[cell],
+                            },
+                            TropicalSurface {
+                                share: lake_fraction[cell],
+                                conductance: water(self.lake[cell], self.lake_surface[cell]),
+                                temperature: self.lake_surface[cell],
+                            },
+                        ];
+                    }
+                    tropical_exchange(
+                        &coupled,
+                        &tropical,
+                        &self.band,
+                        &mut tropical_air,
+                        &mut coupled_flux,
+                    );
+
                     band_temperature.fill(0.0);
                     for cell in 0..coarse_count {
                         band_temperature[self.band[cell]] += mean[cell];
@@ -1358,6 +1468,15 @@ impl TemperatureModel {
                         let k = params.land_ocean_exchange;
                         let (to_land, to_ocean, to_lake) =
                             (k * f, k * ocean_fraction[cell], k * lake_fraction[cell]);
+                        // Exchange with the air of the band (#65), from the temperatures at the
+                        // start of the substep, so that it sums to zero over the band.
+                        let [land_exchange, ocean_exchange, lake_exchange] = coupled_flux[cell];
+                        if last_year {
+                            coupling_land += f * land_exchange;
+                            coupling_sum += f * land_exchange
+                                + ocean_fraction[cell] * ocean_exchange
+                                + lake_fraction[cell] * lake_exchange;
+                        }
 
                         // Land: C dT/dt = Q (1 − α) − OLR + transport + exchange with the ocean
                         // and the lakes.
@@ -1378,6 +1497,7 @@ impl TemperatureModel {
                                 * (q * (1.0 - albedo) - a
                                     + snow_latent[cell]
                                     + transport
+                                    + land_exchange
                                     + to_ocean * self.ocean_surface[cell]
                                     + to_lake * self.lake_surface[cell]))
                             / (1.0 + rate * (b + local + to_ocean + to_lake));
@@ -1403,6 +1523,7 @@ impl TemperatureModel {
                         // Net heating of the surface: `forcing − damping · T_surface`.
                         let forcing = q * (1.0 - albedo) - a
                             + transport
+                            + ocean_exchange
                             + to_land * self.land[cell]
                             + to_lake * self.lake_surface[cell];
                         // Heat from the currents reaches the mixed layer, under ice its base.
@@ -1432,6 +1553,7 @@ impl TemperatureModel {
                             }
                             let forcing = q * (1.0 - albedo) - a
                                 + transport
+                                + lake_exchange
                                 + to_land * self.land[cell]
                                 + to_ocean * self.ocean_surface[cell];
                             let damping = b + local + to_land + to_ocean;
@@ -1540,7 +1662,7 @@ impl TemperatureModel {
                 band_air[band].1 += 1.0;
             }
             // A band with little sea leans on the mean of all its surfaces instead.
-            const AIR_SHARE: f64 = 0.05;
+            const AIR_SHARE: f64 = FREE_AIR_SHARE;
             let free_air: Vec<f64> = (0..bands)
                 .map(|band| {
                     (band_sea[band].0 + AIR_SHARE * band_air[band].0)
@@ -1770,6 +1892,10 @@ impl TemperatureModel {
             toa_imbalance: toa_imbalance
                 / ((seasons * params.substeps_per_season) as f64 * coarse_count as f64),
             planetary_albedo: reflected / incoming.max(1e-12),
+            tropical_land_heating: coupling_land
+                / ((seasons * params.substeps_per_season) as f64 * coarse_count as f64),
+            tropical_coupling_residual: coupling_sum
+                / ((seasons * params.substeps_per_season) as f64 * coarse_count as f64),
             aerosol,
             gyre_transport: gyres
                 .streamfunction
@@ -1883,6 +2009,99 @@ impl TemperatureModel {
             .map(|&(cell, weight)| coarse_field[cell as usize] * weight)
             .sum()
     }
+}
+
+/// Weight (0 to 1) of the tropical band coupling (#65,
+/// [`TemperatureParams::tropical_coupling`]) at `latitude` (degrees) for the rotation `rotation`:
+/// 1 inside the Hadley cell, where the weak temperature gradients of the free troposphere hold,
+/// falling linearly to 0 over ±[`HADLEY_EDGE_SPREAD`] around its edge (the edge's seasonal
+/// migration), in the latitude of Earth's circulation (#255): at today's rotation full to 25°
+/// and zero from 35°; the edge, where the weight is ½, moves as `Ω^(−1/2)`
+/// ([`Rotation::hadley_edge`]).
+pub fn tropical_coupling_weight(latitude: f64, rotation: &Rotation) -> f64 {
+    let reference = rotation.reference_latitude(latitude).abs();
+    let edge = crate::rotation::PRESENT_HADLEY_EDGE;
+    ((edge + HADLEY_EDGE_SPREAD - reference) / (2.0 * HADLEY_EDGE_SPREAD)).clamp(0.0, 1.0)
+}
+
+/// Half width (degrees of Earth's circulation) of the zone over which the tropical band coupling
+/// fades out around the edge of the Hadley cell: the edge moves by about this much with the
+/// seasons (the winter cell reaches further poleward than the summer cell).
+pub const HADLEY_EDGE_SPREAD: f64 = 5.0;
+
+/// A surface of a coarse cell in the tropical band coupling (#65).
+#[derive(Clone, Copy, Debug, Default)]
+struct TropicalSurface {
+    /// Share of the cell's area.
+    share: f64,
+    /// Heat exchange with the air of the band, W/m²/K.
+    conductance: f64,
+    /// Temperature (°C).
+    temperature: f64,
+}
+
+/// Share of the mean of all surfaces in the air of a latitude band beside its sea surface (the
+/// free troposphere of #33 and the tropical band coupling of #65): a band with little sea leans on
+/// the mean of all its surfaces instead.
+const FREE_AIR_SHARE: f64 = 0.05;
+
+/// The tropical band coupling (#65) of one substep. The air of every band, `air`, is the mean sea
+/// surface of its coarse cells (with [`FREE_AIR_SHARE`] of the mean of all their surfaces),
+/// weighted with the coupling `weight` of every cell: the convecting sea sets the free
+/// troposphere. Every surface exchanges `conductance (air − T)` with it (the sea has no
+/// conductance: it is the air's source). The atmosphere takes the heat that the band's land and
+/// lakes gain from the band as a whole, as the band transport does: every surface of a coupled
+/// cell gives the same W/m², times the cell's weight. `flux` receives the W/m² of the land,
+/// ocean and lake of every cell. The sum over every band's area is exactly zero (the coarse
+/// cells have equal areas, as everywhere in the model), and the sea keeps its own pattern
+/// along the band (only a uniform offset).
+fn tropical_exchange(
+    surfaces: &[[TropicalSurface; 3]],
+    weight: &[f64],
+    band: &[usize],
+    air: &mut [f64],
+    flux: &mut [[f64; 3]],
+) {
+    let bands = air.len();
+    let mut sea = vec![0.0; bands];
+    let mut sea_weight = vec![0.0; bands];
+    for ((cell, &w), &b) in surfaces.iter().zip(weight).zip(band) {
+        let mean: f64 = cell.iter().map(|s| s.share * s.temperature).sum();
+        sea[b] += w * (cell[1].share * cell[1].temperature + FREE_AIR_SHARE * mean);
+        sea_weight[b] += w * (cell[1].share + FREE_AIR_SHARE);
+    }
+    for ((air, &sea), &weight) in air.iter_mut().zip(&sea).zip(&sea_weight) {
+        *air = if weight > 0.0 { sea / weight } else { 0.0 };
+    }
+    // What the land and lakes of every band gain, and the band's total weight.
+    let mut gain = vec![0.0; bands];
+    let mut total = vec![0.0; bands];
+    for (((cell, out), &w), &b) in surfaces.iter().zip(flux.iter_mut()).zip(weight).zip(band) {
+        for (s, out) in cell.iter().zip(out.iter_mut()) {
+            *out = s.conductance * (air[b] - s.temperature);
+            gain[b] += s.share * *out;
+        }
+        total[b] += w;
+    }
+    for ((out, &w), &b) in flux.iter_mut().zip(weight).zip(band) {
+        if w == 0.0 {
+            continue;
+        }
+        let uniform = -w * gain[b] / total[b];
+        for out in out.iter_mut() {
+            *out += uniform;
+        }
+    }
+}
+
+/// Slope `dq_s/dT` (1/K) of the saturation specific humidity over water at `temperature` (°C)
+/// and 1013 hPa: Bolton's (1980) saturation vapour pressure `6.112 exp(17.67 T / (T + 243.5))`
+/// hPa, `q_s = 0.622 e_s / p`. Clamped to −40…50 °C.
+fn saturation_humidity_slope(temperature: f64) -> f64 {
+    let t = temperature.clamp(-40.0, 50.0);
+    let pressure = 1013.25;
+    let vapour = 6.112 * math::exp(17.67 * t / (t + 243.5));
+    0.622 / pressure * vapour * 17.67 * 243.5 / ((t + 243.5) * (t + 243.5))
 }
 
 /// Computes the heat flux convergence (W/m²) of each latitude band caused by diffusion
@@ -2498,6 +2717,16 @@ mod tests {
         }
     }
 
+    /// Neither the free air nor the tropical band coupling (#65): every coarse cell's land has
+    /// only its own energy balance.
+    fn local_balance() -> TemperatureParams {
+        TemperatureParams {
+            tropical_coupling: 0.0,
+            tropical_evaporative_coupling: 0.0,
+            ..without_free_air()
+        }
+    }
+
     #[test]
     fn low_latitude_plateaus_are_not_colder_than_the_free_air_around_them() {
         for (shape, height) in [
@@ -2508,7 +2737,7 @@ mod tests {
         ] {
             // Once glaciated, a plateau with only its own energy balance stays glaciated: its
             // ice keeps it tens of K colder than the air at its height over the ocean.
-            let (land, ocean, ice) = plateau_climate(without_free_air(), shape, height, true);
+            let (land, ocean, ice) = plateau_climate(local_balance(), shape, height, true);
             assert!(ocean - land > 10.0, "{land} {ocean}");
             assert!(ice > 0.9, "{ice}");
             // Standing in the free troposphere, it cannot be colder than the air at its
@@ -2618,6 +2847,347 @@ mod tests {
         };
         assert!((0.5..4.0).contains(&ocean(15.0)), "{}", ocean(15.0));
         assert!((-4.0..-0.5).contains(&ocean(-15.0)), "{}", ocean(-15.0));
+    }
+
+    #[test]
+    fn tropical_coupling_follows_the_hadley_cell() {
+        let present = Rotation::PRESENT;
+        assert_eq!(tropical_coupling_weight(0.0, &present), 1.0);
+        assert_eq!(tropical_coupling_weight(-25.0, &present), 1.0);
+        assert_eq!(tropical_coupling_weight(30.0, &present), 0.5);
+        assert_eq!(tropical_coupling_weight(-35.0, &present), 0.0);
+        assert_eq!(tropical_coupling_weight(60.0, &present), 0.0);
+        // The edge, where the weight is ½, moves as Ω^(−1/2) (#255); the weight falls
+        // monotonically from the equator.
+        for day in [8.0, 13.2, 18.0, 24.0, 29.4, 40.0] {
+            let rotation = Rotation::from_day_length(day);
+            let edge = 30.0 * math::powf(24.0 / day, -0.5);
+            assert!((rotation.hadley_edge() - edge).abs() < 1e-9, "{day}");
+            let half = tropical_coupling_weight(edge, &rotation);
+            assert!((half - 0.5).abs() < 1e-9, "{day}: {half}");
+            assert_eq!(tropical_coupling_weight(0.0, &rotation), 1.0);
+            let mut last = 1.0;
+            for step in 0..=90 {
+                let w = tropical_coupling_weight(step as f64, &rotation);
+                assert!(w <= last, "{day} {step}");
+                last = w;
+            }
+            assert_eq!(tropical_coupling_weight(edge + 10.0, &rotation), 0.0);
+        }
+        // At the 13.2 h day of epoch 0 (edge 22.25°): full to ~18.5°, nothing from ~27.9°.
+        let early = Rotation::from_day_length(13.2);
+        assert_eq!(tropical_coupling_weight(18.3, &early), 1.0);
+        assert!(tropical_coupling_weight(25.0, &early) > 0.0);
+        assert_eq!(tropical_coupling_weight(28.0, &early), 0.0);
+        assert_eq!(tropical_coupling_weight(30.0, &early), 0.0);
+    }
+
+    #[test]
+    fn tropical_coupling_sums_to_zero_along_every_band() {
+        // Arbitrary temperatures, surface shares, weights and conductances in 6 bands of 40
+        // cells; the last band is not coupled.
+        let cells = 240;
+        let mut seed = 12345u64;
+        let mut random = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let band: Vec<usize> = (0..cells).map(|c| c / 40).collect();
+        let weight: Vec<f64> = (0..cells)
+            .map(|c| if band[c] == 5 { 0.0 } else { random() })
+            .collect();
+        let surfaces: Vec<[TropicalSurface; 3]> = (0..cells)
+            .map(|c| {
+                let land = random();
+                let lake = (1.0 - land) * 0.3 * random();
+                let ocean = 1.0 - land - lake;
+                let mut surface =
+                    |share: f64, conductance: f64, low: f64, span: f64| TropicalSurface {
+                        share,
+                        conductance: weight[c] * conductance * random(),
+                        temperature: low + span * random(),
+                    };
+                [
+                    surface(land, 13.0, -30.0, 70.0),
+                    surface(ocean, 0.0, -2.0, 32.0),
+                    surface(lake, 40.0, 0.0, 35.0),
+                ]
+            })
+            .collect();
+        let mut air = vec![0.0; 6];
+        let mut flux = vec![[0.0; 3]; cells];
+        tropical_exchange(&surfaces, &weight, &band, &mut air, &mut flux);
+        let mut gained = [0.0; 6];
+        let mut moved = [0.0; 6];
+        for cell in 0..cells {
+            for (s, f) in surfaces[cell].iter().zip(flux[cell]) {
+                gained[band[cell]] += s.share * f;
+                moved[band[cell]] += (s.share * f).abs();
+            }
+            // The sea of a cell only gets the band's uniform share, scaled by the weight: its
+            // pattern along the band stays.
+            let uniform = flux[cell][1];
+            assert!(
+                (flux[cell][0]
+                    - uniform
+                    - surfaces[cell][0].conductance
+                        * (air[band[cell]] - surfaces[cell][0].temperature))
+                    .abs()
+                    < 1e-9
+            );
+            if weight[cell] > 0.0 && cell > 0 && band[cell - 1] == band[cell] {
+                let per_weight = |c: usize| flux[c][1] / weight[c];
+                assert!((per_weight(cell) - per_weight(cell - 1)).abs() < 1e-9);
+            }
+        }
+        for b in 0..5 {
+            assert!(moved[b] > 100.0, "{b}: {}", moved[b]);
+            assert!(gained[b].abs() < 1e-12 * moved[b], "{b}: {}", gained[b]);
+            // The air is the weighted mean sea surface (with a little of all surfaces).
+            assert!((-2.0..30.0).contains(&air[b]), "{b}: {}", air[b]);
+        }
+        assert_eq!(gained[5], 0.0);
+        assert!(flux[200..].iter().all(|f| *f == [0.0; 3]));
+    }
+
+    #[test]
+    fn the_tropical_coupling_keeps_the_heat_of_every_band() {
+        // Without sunlight, outgoing radiation and every other transport, only the coupling acts
+        // on a tropical continent that starts hotter than the sea (and on a lake in it): the
+        // heat of the land, ocean and lake columns of every band stays what it was (#265).
+        let mesh = SphereMesh::icosphere(5);
+        let place = |cell: u32| {
+            let p = mesh.vertex(cell);
+            (
+                math::asin(p.z).to_degrees(),
+                math::atan2(p.y, p.x).to_degrees(),
+            )
+        };
+        let elevation: Vec<f64> = (0..mesh.len() as u32)
+            .map(|cell| {
+                let (lat, lon) = place(cell);
+                if lat.abs() < 30.0 && lon.abs() < 60.0 {
+                    300.0
+                } else {
+                    -4000.0
+                }
+            })
+            .collect();
+        let lakes: Vec<f64> = (0..mesh.len() as u32)
+            .map(|cell| {
+                let (lat, lon) = place(cell);
+                if lat.abs() < 8.0 && lon.abs() < 10.0 {
+                    20.0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let orbit = OrbitParams {
+            solar_constant: 0.0,
+            ..OrbitParams::default()
+        };
+        let params = TemperatureParams {
+            orbit,
+            radiation_a: 0.0,
+            radiation_b: 0.0,
+            heat_transport: 0.0,
+            local_heat_transport: 0.0,
+            land_ocean_exchange: 0.0,
+            subduction_latitude: 0.0,
+            gyre_heat_share: 0.0,
+            seasonal_snow: false,
+            spin_up_years: 3,
+            ..TemperatureParams::default()
+        };
+        let mut model = TemperatureModel::new(&mesh, params.clone());
+        // A first update sets up the lake columns; then the land is made hot.
+        model.update(&elevation, None, &[], Some(&lakes), 0.0);
+        let land_fraction: Vec<f64> = {
+            let mut land = vec![0.0; model.coarse.len()];
+            let mut all = vec![0.0; model.coarse.len()];
+            for (fine, &c) in model.fine_to_coarse.iter().enumerate() {
+                all[c as usize] += 1.0;
+                if elevation[fine] >= 0.0 && lakes[fine] < LAKE_DEPTH {
+                    land[c as usize] += 1.0;
+                }
+            }
+            land.iter().zip(&all).map(|(l, a)| l / a).collect()
+        };
+        let lake_fraction: Vec<f64> = {
+            let mut lake = vec![0.0; model.coarse.len()];
+            let mut all = vec![0.0; model.coarse.len()];
+            for (fine, &c) in model.fine_to_coarse.iter().enumerate() {
+                all[c as usize] += 1.0;
+                if elevation[fine] >= 0.0 && lakes[fine] >= LAKE_DEPTH {
+                    lake[c as usize] += 1.0;
+                }
+            }
+            lake.iter().zip(&all).map(|(l, a)| l / a).collect()
+        };
+        assert!(lake_fraction.iter().any(|&f| f > 0.5));
+        model.land.fill(45.0);
+        let heat = |model: &TemperatureModel| {
+            let mut bands = vec![0.0; params.latitude_bands];
+            for c in 0..model.coarse.len() {
+                let (land, lake) = (land_fraction[c], lake_fraction[c]);
+                bands[model.band[c]] += land * params.land_heat_capacity * model.land[c]
+                    + (1.0 - land - lake) * model.ocean[c]
+                    + lake * model.lake[c];
+            }
+            bands
+        };
+        let before = heat(&model);
+        let tropical_land = |model: &TemperatureModel| {
+            (0..model.coarse.len())
+                .filter(|&c| land_fraction[c] > 0.9 && model.coarse_latitude[c].abs() < 0.3)
+                .map(|c| model.land[c])
+                .sum::<f64>()
+        };
+        let hot = tropical_land(&model);
+        model.update(&elevation, None, &[], Some(&lakes), 0.0);
+        let after = heat(&model);
+        // The land cooled towards the sea.
+        assert!(tropical_land(&model) < hot - 1.0);
+        for (b, (before, after)) in before.iter().zip(&after).enumerate() {
+            assert!(
+                (after - before).abs() < 1e-9 * before.abs().max(1e9),
+                "band {b}: {before} → {after}"
+            );
+        }
+    }
+
+    /// A continent at 300 m between 20°S and 20°N (|longitude| < 60°) under the given
+    /// parameters: the annual mean of its inner part minus the open ocean of the same
+    /// latitudes, its seasonal range, and the fields.
+    fn tropical_continent(params: TemperatureParams) -> (f64, f64, TemperatureFields) {
+        let mesh = SphereMesh::icosphere(5);
+        let place = |cell: u32| {
+            let p = mesh.vertex(cell);
+            (
+                math::asin(p.z).to_degrees(),
+                math::atan2(p.y, p.x).to_degrees(),
+            )
+        };
+        let elevation: Vec<f64> = (0..mesh.len() as u32)
+            .map(|cell| {
+                let (lat, lon) = place(cell);
+                if lat.abs() < 20.0 && lon.abs() < 60.0 {
+                    300.0
+                } else {
+                    -4000.0
+                }
+            })
+            .collect();
+        let mut model = TemperatureModel::new(&mesh, params);
+        model.update(&elevation, None, &[], None, 0.0);
+        let fields = model.fields().clone();
+        let mean = |filter: &dyn Fn(f64, f64) -> bool, field: &dyn Fn(usize) -> f64| {
+            let cells: Vec<usize> = (0..mesh.len())
+                .filter(|&c| {
+                    let (lat, lon) = place(c as u32);
+                    filter(lat, lon)
+                })
+                .collect();
+            cells.iter().map(|&c| field(c)).sum::<f64>() / cells.len() as f64
+        };
+        let inland = |lat: f64, lon: f64| (5.0..15.0).contains(&lat.abs()) && lon.abs() < 40.0;
+        let land = mean(&inland, &|c| fields.annual_mean[c]);
+        let sea = mean(
+            &|lat, lon| (5.0..15.0).contains(&lat.abs()) && lon.abs() > 120.0,
+            &|c| fields.annual_mean[c],
+        );
+        let range = mean(&inland, &|c| fields.seasonal_range(c));
+        (land - sea, range, fields)
+    }
+
+    #[test]
+    fn tropical_land_warms_towards_the_sea_of_its_latitude() {
+        let bright = |coupling: f64| TemperatureParams {
+            // A barren continent (#65: the albedo of bare land).
+            land_albedo: 0.37,
+            tropical_coupling: coupling,
+            ..TemperatureParams::default()
+        };
+        let (alone, alone_range, off) = tropical_continent(bright(0.0));
+        // Zero turns the coupling off, lakes included.
+        assert_eq!(off.tropical_land_heating, 0.0);
+        let (coupled, coupled_range, fields) = tropical_continent(bright(13.0));
+        // Alone, the bright land balances its sunlight with its own radiation and stays far
+        // colder than the sea; the air of the band brings it close.
+        assert!(alone < -8.0, "{alone}");
+        assert!(coupled > -7.0 && coupled < 2.0, "{coupled}");
+        assert!(coupled - alone > 4.0, "{coupled} {alone}");
+        // It keeps a seasonal cycle.
+        assert!(
+            coupled_range > 0.3 * alone_range,
+            "{coupled_range} {alone_range}"
+        );
+        // The heat comes from the sea of the same bands: the coupling adds nothing overall.
+        assert!(
+            fields.tropical_land_heating > 0.5,
+            "{}",
+            fields.tropical_land_heating
+        );
+        assert!(
+            fields.tropical_coupling_residual.abs() < 1e-9,
+            "{}",
+            fields.tropical_coupling_residual
+        );
+    }
+
+    #[test]
+    fn tropical_coupling_leaves_continental_climates_alone() {
+        // A continent between 40° and 70°N: beyond the Hadley cell, so the coupling does not
+        // touch it at all.
+        let mesh = SphereMesh::icosphere(5);
+        let elevation: Vec<f64> = (0..mesh.len() as u32)
+            .map(|cell| {
+                let p = mesh.vertex(cell);
+                let latitude = math::asin(p.z).to_degrees();
+                let longitude = math::atan2(p.y, p.x).to_degrees();
+                if (40.0..70.0).contains(&latitude) && longitude.abs() < 60.0 {
+                    300.0
+                } else {
+                    -4000.0
+                }
+            })
+            .collect();
+        let run = |coupling: f64| {
+            let mut model = TemperatureModel::new(
+                &mesh,
+                TemperatureParams {
+                    tropical_coupling: coupling,
+                    ..TemperatureParams::default()
+                },
+            );
+            model.update(&elevation, None, &[], None, 0.0);
+            model.fields().clone()
+        };
+        let (off, on) = (run(0.0), run(13.0));
+        let interior: Vec<usize> = (0..mesh.len())
+            .filter(|&c| {
+                let p = mesh.vertex(c as u32);
+                let latitude = math::asin(p.z).to_degrees();
+                let longitude = math::atan2(p.y, p.x).to_degrees();
+                (48.0..62.0).contains(&latitude) && longitude.abs() < 35.0
+            })
+            .collect();
+        let mean = |f: &TemperatureFields, field: &dyn Fn(&TemperatureFields, usize) -> f64| {
+            interior.iter().map(|&c| field(f, c)).sum::<f64>() / interior.len() as f64
+        };
+        let range = |f: &TemperatureFields, c: usize| f.seasonal_range(c);
+        let annual = |f: &TemperatureFields, c: usize| f.annual_mean[c];
+        assert!(mean(&on, &range) > 25.0, "{}", mean(&on, &range));
+        assert!(
+            (mean(&on, &range) - mean(&off, &range)).abs() < 1.0,
+            "{} {}",
+            mean(&on, &range),
+            mean(&off, &range)
+        );
+        assert!((mean(&on, &annual) - mean(&off, &annual)).abs() < 1.0);
     }
 }
 

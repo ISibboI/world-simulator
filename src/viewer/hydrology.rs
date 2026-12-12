@@ -434,8 +434,8 @@ mod tests {
 
     #[test]
     fn a_simulated_planet_has_consistent_basins() {
-        use clap::Parser;
-        let cli = crate::Cli::parse_from(["world-simulator", "--subdivisions", "3"]);
+        // Land after one step: the test-only start with today's ocean and mantle.
+        let cli = crate::today_like_cli(&["--subdivisions", "3"]);
         let mut planet = crate::build_planet(&cli).unwrap();
         planet.step(cli.dt);
         let cells = super::super::cell_infos(&planet);

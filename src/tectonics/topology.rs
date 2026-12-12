@@ -56,13 +56,16 @@ fn add_crystalline(receiver: &mut Crust, thickness: f64, crust: &Crust) {
     let mut floor = FloorMix::default();
     floor.add(receiver, receiver.thickness);
     floor.add(crust, thickness);
-    receiver.floor_birth = floor.birth();
+    floor.apply(receiver);
     let mass = receiver.thickness * receiver.density + thickness * crust.density;
     let orogenic = (receiver.thickness * receiver.density * receiver.orogenic
         + thickness * crust.density * crust.orogenic)
         / mass.max(1e-9);
     let rifted = (receiver.thickness * receiver.density * receiver.rifted
         + thickness * crust.density * crust.rifted)
+        / mass.max(1e-9);
+    let craton = (receiver.thickness * receiver.density * receiver.craton
+        + thickness * crust.density * crust.craton)
         / mass.max(1e-9);
     receiver.felsic =
         (receiver.felsic_mass() + thickness * crust.density * crust.felsic) / mass.max(1e-9);
@@ -77,7 +80,7 @@ fn add_crystalline(receiver: &mut Crust, thickness: f64, crust: &Crust) {
     );
     receiver.thickness += thickness;
     receiver.density = mass / receiver.thickness.max(1e-9);
-    receiver.mix_orogeny(crust.orogeny, orogenic, rifted);
+    receiver.mix_orogeny(crust.orogeny, orogenic, rifted, craton);
 }
 
 /// Adds `crust` to the sample of `plate` at `target` and its neighbours with crust in equal
@@ -518,11 +521,13 @@ mod tests {
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
             felsic: 1.0,
             metasediment: 0.0,
             orogeny: 400.0,
             orogenic: 1.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -540,6 +545,7 @@ mod tests {
             plate.crust[vertex as usize] = Some(Crust {
                 orogeny: NO_OROGENY,
                 orogenic: 0.0,
+                craton: 0.0,
                 rifted: 0.0,
                 reheated: NO_REHEATING,
                 ..suture
