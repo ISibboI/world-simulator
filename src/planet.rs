@@ -1111,7 +1111,7 @@ impl Planet {
                 crust.density,
                 crust.birth,
                 crust.sediment,
-                crust.felsic,
+                crust.felsic(),
                 crust.metasediment,
                 self.precipitation[cell],
                 self.discharge[cell],
@@ -1121,6 +1121,16 @@ impl Planet {
                 add(if value.is_nan() { f64::NAN } else { value }.to_bits());
             }
             add(u64::from(owner.plate) << 32 | u64::from(owner.local));
+            // The layers and the thermal state of the crust (#267).
+            for (index, (share, felsic)) in crust.layers.iter().enumerate() {
+                add(share.to_bits());
+                add(felsic.to_bits());
+                add(crust.layers.extracted_of(index).to_bits());
+                add(crust.layers.restite_of(index).to_bits());
+            }
+            let moho = crust.moho_temperature;
+            add(if moho.is_nan() { f64::NAN } else { moho }.to_bits());
+            add(crust.cohort.mafic.to_bits());
             // The carbonate (#200) only when it is on, so that off the hash stays that of the
             // model without it.
             if carbonate {
@@ -1325,7 +1335,7 @@ impl Planet {
                     temperature: &self.temperature.fields().annual_mean,
                     ice: &self.temperature.fields().ice,
                     mafic: &(0..elevation.len() as u32)
-                        .map(|cell| 1.0 - self.tectonics.surface_crust(cell).felsic)
+                        .map(|cell| self.tectonics.surface_crust(cell).exposed_mafic())
                         .collect::<Vec<_>>(),
                     regolith: &self.regolith.thickness,
                 },
@@ -1507,7 +1517,7 @@ impl Planet {
         let land: Vec<LandCell> = (0..elevation.len())
             .filter(|&cell| elevation[cell] >= 0.0)
             .map(|cell| LandCell {
-                mafic: 1.0 - self.tectonics.surface_crust(cell as u32).felsic,
+                mafic: self.tectonics.surface_crust(cell as u32).exposed_mafic(),
                 // Marble (#233) is carbonate, not silicate (zero when off).
                 bedrock_carbonate: self.tectonics.surface_crust(cell as u32).carbon.marble
                     * crate::carbonate::CARBONATE_MOLAR_MASS,
@@ -2381,7 +2391,8 @@ impl Planet {
         let part = |select: &dyn Fn(&Crust, bool) -> bool| {
             tectonics.sediment_sea_level_of(|cell, c, _| select(c, ocean[cell as usize]), false)
         };
-        let filled_basin = |crust: &Crust| crust.is_continental_origin() && crust.felsic < 0.8;
+        let filled_basin =
+            |crust: &Crust| crust.is_continental_origin() && crust.continental_share() < 0.8;
         let default = ErosionParams::default();
         let wave_base = crate::erosion::wave_bases(
             tectonics.mesh(),

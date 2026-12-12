@@ -277,6 +277,7 @@ mod tests {
                 mixed,
                 lifo,
                 carbonate: 0.0,
+                mafic: 0.0,
             },
             ..super::super::crust::new_oceanic_crust(0.0)
         }
