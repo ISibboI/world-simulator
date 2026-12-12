@@ -159,9 +159,10 @@ impl CellInfo {
     /// [`CellInfo::CONTINENTAL`] is transitional (thick arcs, thinned continental margins).
     pub const OCEANIC: u32 = 1 << 6;
     /// [`CellInfo::flags`]: the basement (the crystalline crust without its metasediment, see
-    /// [`crate::tectonics::Crust::basement`]) is mostly felsic ([`crate::tectonics::Crust::felsic`]
-    /// above 0.5): continental crust, mature arcs and thinned continental margins, rather than
-    /// oceanic crust and intra-oceanic arcs or plateaus built on it.
+    /// [`crate::tectonics::Crust::basement`]) is mostly continental crust by composition
+    /// ([`crate::tectonics::Crust::continental_share`] above 0.5): continental crust, mature
+    /// arcs and thinned continental margins, rather than oceanic crust and arcs or plateaus
+    /// built on it.
     pub const FELSIC: u32 = 1 << 7;
     /// [`CellInfo::flags`]: most of the crystalline crust (by mass) is metasediment, sediment
     /// buried and metamorphosed during the simulation ([`crate::tectonics::Crust::metasediment`]
@@ -667,7 +668,7 @@ pub fn cell_infos(planet: &Planet) -> Vec<CellInfo> {
                     CellInfo::OCEANIC
                 } else {
                     0
-                } | if crust.basement().felsic > 0.5 {
+                } | if crust.basement().continental_share() > 0.5 {
                     CellInfo::FELSIC
                 } else {
                     0
@@ -1783,7 +1784,11 @@ mod tests {
             );
             assert_eq!(
                 info.is_felsic(),
-                simulation.surface_crust(cell).basement().felsic > 0.5
+                simulation
+                    .surface_crust(cell)
+                    .basement()
+                    .continental_share()
+                    > 0.5
             );
             assert_eq!(
                 info.is_metasedimentary(),

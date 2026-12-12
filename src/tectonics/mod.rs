@@ -140,10 +140,15 @@ pub struct TectonicParams {
     /// Thickness of crust (and sediment) removed from the overriding plate at the trench per
     /// subducted crust sample (subduction erosion), as a thickness over one cell.
     pub subduction_erosion: f64,
-    /// Felsic fraction (see [`Crust::felsic`]) of arc crust built on normal oceanic crust:
-    /// young intra-oceanic arcs are basaltic to andesitic (Izu–Bonin–Mariana, Tonga). Arcs on
-    /// thickened arc or continental crust are fully felsic, so intra-oceanic arcs mature into
-    /// continental crust once they have thickened.
+    /// Felsic mass fraction (see [`Crust::felsic`]) of arc crust built on normal oceanic
+    /// crust: young intra-oceanic arcs are basaltic andesite in bulk (Izu–Bonin–Mariana ~52–55
+    /// wt% SiO₂; Tatsumi et al. 2008), 0.25 with the end members of
+    /// [`crust::CONTINENTAL_FELSIC`]; their crust is too thin for its cumulate root to turn to
+    /// eclogite. Arcs on thickened arc or continental crust add bulk continental crust
+    /// ([`crust::CONTINENTAL_FELSIC`], #263): the andesitic crust that stays once the
+    /// cumulate root, about twice its mass, has foundered from the hot base of the arc during
+    /// its activity (Jagoutz & Schmidt 2013; see `ARC_CUMULATE_RATIO`). So intra-oceanic arcs
+    /// mature into continental crust once they have thickened.
     pub oceanic_arc_felsic: f64,
     /// Sediment buried deeper than this (bulk thickness, m) metamorphoses into felsic crust (greenschist facies, ~250–300 °C at 10–12 km under
     /// sediment-blanketed margins).
@@ -376,7 +381,7 @@ impl Default for TectonicParams {
             trench_fill_time: 10.0,
             arc_crust_per_subduction: 500.0,
             subduction_erosion: 300.0,
-            oceanic_arc_felsic: 0.4,
+            oceanic_arc_felsic: 0.25,
             metamorphic_depth: 11_000.0,
             metamorphic_decarbonation: 0.5,
             arc_profile: vec![0.0, 1.0, 0.5],
@@ -979,7 +984,8 @@ impl Simulation {
                     floor_birth: NO_SEA_FLOOR,
                     excess_melt: 0.0,
                     sediment: 0.0,
-                    felsic: 1.0,
+                    // Bulk continental crust: felsic upper, mafic lower crust (#263).
+                    felsic: CONTINENTAL_FELSIC,
                     metasediment: 0.0,
                     orogeny: NO_OROGENY,
                     orogenic: weak_zones::initial_thermotectonic_deficit(craton_term[cell]),
@@ -3169,7 +3175,7 @@ mod tests {
         let mut crust = new_oceanic_crust(-80.0);
         let mut became_continental_at = None;
         for _ in 0..100 {
-            crust.add_crust(500.0, ARC_DENSITY, (1.0, 0.0), 75_000.0);
+            crust.add_crust(500.0, ARC_DENSITY, (CONTINENTAL_FELSIC, 0.0), 75_000.0);
             if crust.is_continental() && became_continental_at.is_none() {
                 became_continental_at = Some(crust.thickness);
             }
@@ -3179,12 +3185,16 @@ mod tests {
         // A mature arc emerges above sea level.
         assert!(crust.surface_elevation(0.0, 0.0) > 0.0);
 
-        // Intra-oceanic arcs start basaltic to andesitic and become of continental origin once
+        // Intra-oceanic arcs start basaltic-andesitic and become of continental origin once
         // the arc crust has thickened.
         let felsic = TectonicParams::default().oceanic_arc_felsic;
         let mut crust = new_oceanic_crust(-80.0);
         for _ in 0..100 {
-            let added = if crust.is_oceanic() { felsic } else { 1.0 };
+            let added = if crust.is_oceanic() {
+                felsic
+            } else {
+                CONTINENTAL_FELSIC
+            };
             crust.add_crust(500.0, ARC_DENSITY, (added, 0.0), 75_000.0);
         }
         assert!(crust.is_continental_origin(), "{crust:?}");
