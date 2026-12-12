@@ -11,7 +11,7 @@ use crate::tectonics::{self, BoundaryClass, SeismicSource, VolcanicSource};
 /// Per-cell attributes of a surface state, sent with every update next to the vertices.
 ///
 /// Everything is stored as 32-bit values, so that an array of them can be sent as one byte
-/// buffer (to the page on the web) and read back without parsing: 196 bytes per cell, 8.0 MB
+/// buffer (to the page on the web) and read back without parsing: 200 bytes per cell, 8.2 MB
 /// per update at the default 6 subdivisions (41k cells).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -1815,7 +1815,7 @@ mod tests {
     #[test]
     fn cell_info_is_whole_words() {
         // The web version sends it as u32 words.
-        assert_eq!(std::mem::size_of::<CellInfo>(), 196);
+        assert_eq!(std::mem::size_of::<CellInfo>(), 200);
         assert_eq!(std::mem::align_of::<CellInfo>(), 4);
     }
 

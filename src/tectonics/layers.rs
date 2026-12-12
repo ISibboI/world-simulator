@@ -1260,9 +1260,10 @@ mod tests {
     fn new_crust_holds_the_epochs_heat_producing_elements() {
         let residue = residue();
         let continent = Layers::continental(residue);
-        for j in 0..ELEMENTS {
-            assert!((continent.elements()[j] - CONTINENTAL_FELSIC).abs() < 1e-12);
-            assert!((continent.elements_of(1)[j] - LOWER_FELSIC * residue[j]).abs() < 1e-12);
+        let (column, lower) = (continent.elements(), continent.elements_of(1));
+        for ((total, held), share) in column.iter().zip(lower).zip(residue) {
+            assert!((total - CONTINENTAL_FELSIC).abs() < 1e-12);
+            assert!((held - LOWER_FELSIC * share).abs() < 1e-12);
         }
         // Batch melting to 0.5 at UHT: U and Th keep 0.18 of the source's concentration, K
         // two thirds.
