@@ -1563,7 +1563,9 @@ mod tests {
         let crust = Crust {
             thickness: 40e3,
             density: crate::isostasy::CONTINENTAL_DENSITY,
-            layers: Layers::continental(),
+            layers: Layers::continental(
+                crate::tectonics::eclogite::EclogiteParams::default().refractory_residue(),
+            ),
             excess_melt: 0.1,
             ..new_oceanic_crust(0.0)
         };

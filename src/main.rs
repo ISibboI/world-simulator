@@ -956,7 +956,7 @@ fn log_composition(
     info!(
         "    layers: continental top layer felsic {:.3} ({:.2} of the mass), bottom layer felsic \
          {:.3}, restite {:.3}, depletion {:.3} | Moho {:.0} °C, > 50 km {} | felsic melt up {:.2} Gt/yr \
-         ({:.2} at the largest melt fraction, {:.2} from restite), mafic melt {:.2} Gt/yr | foundered by column thickness < 40/40–45/45–50/50–55/55–65/> 65 km: {} \
+         ({:.2} at the largest melt fraction, {:.2} from restite), mafic melt {:.2} Gt/yr, felsic melt heat ×{:.2} new crust | foundered by column thickness < 40/40–45/45–50/50–55/55–65/> 65 km: {} \
          Gt/yr",
         top / f64::max(share, 1e-9),
         share / f64::max(mass, 1e-9),
@@ -969,6 +969,8 @@ fn log_composition(
         rate(ledger.felsic_melt_full, previous.felsic_melt_full),
         rate(ledger.felsic_melt_restite, previous.felsic_melt_restite),
         rate(ledger.mafic_melt, previous.mafic_melt),
+        (ledger.felsic_melt_heat - previous.felsic_melt_heat)
+            / f64::max(ledger.felsic_melt - previous.felsic_melt, 1e-30),
         bins.join("/"),
     );
 }
@@ -1344,6 +1346,7 @@ fn snapshot(
             mean(continental) * 1e3,
             mean(other) * 1e3,
         );
+        log_layer_heat(simulation);
     }
     // Crust mass budget since the last snapshot, in Gt/yr.
     let cell_area =
@@ -2582,6 +2585,8 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
     let regolith = planet.regolith();
     // Surface heat flow (W/m², #208 phase 3) over a 1 Myr window.
     let heat_flow = simulation.surface_heat_flows(1.0);
+    // The crust's radiogenic heat of the step, for the felsic heat per layer (#278).
+    let heat_params = simulation.eclogite_heat_params();
     let mut shown = hash::HashMap::default();
     for cell in 0..cell_count {
         *shown.entry(simulation.owner(cell)).or_insert(0u32) += 1;
@@ -2593,7 +2598,7 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
              lon,t_annual,t_jan,t_jul,evap,p_jan,p_jul,orogeny,dyn,orogenic,rifted,strength_age,strength,ocean,strain,dil,u_east,u_north,lake,lake_evap,lake_air,sample,drain,ice,\
              regolith,bare,production,bed_erosion,carbonate,carb_dep,floor_age,top_felsic,bottom_felsic,\
              upper_share,layers,moho_t,sed_mafic,bottom_share,bottom_depl,bottom_restite,layer_parts,\
-             craton,heat_flow,excess_melt"
+             craton,heat_flow,excess_melt,layer_heat"
     )?;
     for cell in 0..cell_count {
         let crust = simulation.surface_crust(cell);
@@ -2621,7 +2626,7 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
             "{cell},{:.3},{e:.1},{:.1},{:.1},{:.1},{:.1},{:.3},{:.1},{class},{},{:.1},{},{},{:.4},{:.4e},\
              {:.3},{:.2},{:.2},{:.2},{:.4},{:.4},{:.4},{},{:.1},{:.3},{:.3},{:.1},{:.3},{},{:.3e},{:.3e},\
              {:.3},{:.3},{:.1},{:.4},{:.4},{},{:.1},{:.3},{:.3},{:.3},{:.3e},{:.3e},{:.4},{:.3},{},\
-             {:.4},{:.4},{:.4},{},{:.1},{:.4},{:.4},{:.4},{:.4},{},{:.3},{:.4},{:.4}",
+             {:.4},{:.4},{:.4},{},{:.1},{:.4},{:.4},{:.4},{:.4},{},{:.3},{:.4},{:.4},{}",
             math::asin(mesh.vertex(cell).z).to_degrees(),
             crust.sediment,
             isostasy::sediment_bulk_thickness(crust.sediment),
@@ -2700,10 +2705,82 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
             crust.craton,
             heat_flow[cell as usize],
             crust.excess_melt,
+            layer_heat(&heat_params, &crust),
         )?;
     }
     file.flush()?;
     Ok(())
+}
+
+/// Logs where the felsic heat sits in continental crust (#278): the share of the columns'
+/// felsic heat in their top layer, the heat production of the top and bottom layers, the
+/// temperature in the middle of the bottom layer (linear geotherm to the lagged Moho), and the
+/// heat per felsic mass of the top layer (what erosion takes) and of the whole crust relative to
+/// new felsic crust of the epoch.
+fn log_layer_heat(simulation: &tectonics::Simulation) {
+    let params = simulation.eclogite_heat_params();
+    let fresh = params.felsic_heat_production;
+    let (mut top, mut all, mut top_thickness, mut bottom, mut bottom_thickness) =
+        (0.0, 0.0, 0.0, 0.0, 0.0);
+    let (mut top_felsic, mut felsic) = (0.0, 0.0);
+    let (mut temperature, mut temperature_weight) = (0.0, 0.0);
+    for cell in 0..simulation.mesh().len() as u32 {
+        let crust = simulation.surface_crust(cell);
+        if !crust.is_continental_origin() {
+            continue;
+        }
+        let heat = tectonics::felsic_heat_by_layer(&params, &crust);
+        let layers = &crust.layers;
+        let last = layers.count() - 1;
+        let h = crust.thickness;
+        top += heat[0];
+        all += heat.iter().sum::<f64>();
+        top_thickness += layers.share(0) * h;
+        top_felsic += layers.share(0) * h * layers.felsic_of(0);
+        felsic += h * crust.felsic();
+        if last > 0 {
+            bottom += heat[last];
+            bottom_thickness += layers.share(last) * h;
+        }
+        let moho = crust.moho_temperature;
+        if moho.is_finite() && h > 0.0 {
+            let middle = 1.0 - 0.5 * layers.share(last);
+            let weight = layers.share(last) * h;
+            temperature += weight * (10.0 + (moho - 10.0) * middle);
+            temperature_weight += weight;
+        }
+    }
+    let ratio = |a: f64, b: f64| if b > 0.0 { a / b } else { f64::NAN };
+    info!(
+        "    crust heat layers: continental top layer {:.3} of the felsic heat, heat production \
+         top {:.3} µW/m³, bottom {:.3} µW/m³ (ratio {:.2}) | bottom layer middle {:.0} °C | \
+         heat per felsic mass vs new crust: top layer {:.3}, crust {:.3}",
+        ratio(top, all),
+        ratio(top, top_thickness) * 1e6,
+        ratio(bottom, bottom_thickness) * 1e6,
+        ratio(ratio(top, top_thickness), ratio(bottom, bottom_thickness)),
+        ratio(temperature, temperature_weight),
+        ratio(top, top_felsic * fresh),
+        ratio(all, felsic * fresh),
+    );
+}
+
+/// The felsic heat production of each layer (µW/m³, top first, `;`-separated) for the cell dump
+/// (#278; see [`tectonics::felsic_heat_by_layer`]).
+fn layer_heat(params: &tectonics::EclogiteParams, crust: &tectonics::Crust) -> String {
+    let heat = tectonics::felsic_heat_by_layer(params, crust);
+    (0..crust.layers.count())
+        .map(|i| {
+            let thickness = crust.layers.share(i) * crust.thickness;
+            let production = if thickness > 0.0 {
+                heat[i] / thickness
+            } else {
+                0.0
+            };
+            format!("{:.4}", production * 1e6)
+        })
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 /// The layers of a column for the cell dump (#267): per layer, top first,

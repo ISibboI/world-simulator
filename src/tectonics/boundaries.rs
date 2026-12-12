@@ -714,11 +714,14 @@ impl Simulation {
                     density: ARC_DENSITY,
                     // Its melt rises into the upper crust, its cumulates stay at the base
                     // (#267).
-                    layers: Layers::differentiated(if upper_is_oceanic {
-                        params.oceanic_arc_felsic
-                    } else {
-                        CONTINENTAL_FELSIC
-                    }),
+                    layers: Layers::differentiated(
+                        if upper_is_oceanic {
+                            params.oceanic_arc_felsic
+                        } else {
+                            CONTINENTAL_FELSIC
+                        },
+                        params.eclogite.refractory_residue(),
+                    ),
                     placement: Placement::Wrapped,
                     moho_temperature: f64::NAN,
                     metasediment: 0.0,

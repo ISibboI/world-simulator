@@ -135,6 +135,9 @@ pub struct CellInfo {
     /// Restite fraction of the bottom layer (#267, see
     /// [`crate::tectonics::Layers::restite_of`]).
     pub bottom_restite: f32,
+    /// Felsic radiogenic heat production of the bottom layer in µW/m³ (#278, see
+    /// [`crate::tectonics::felsic_heat_by_layer`]), NaN for crust of one layer.
+    pub bottom_heat: f32,
     /// Temperature at the base of the crust in °C (#267, see
     /// [`crate::tectonics::Crust::moho_temperature`]), NaN where it is not known yet.
     pub moho_temperature: f32,
@@ -553,6 +556,17 @@ const OLD_LITHOSPHERE: f32 = 1000.0;
 
 /// The attributes of every cell for the current state of the planet. It costs one pass over
 /// the cells, less than building the surface vertices.
+/// Felsic heat production (µW/m³) of the bottom layer of `crust` with the step's heat
+/// parameters `params` (#278), NaN for crust of one layer.
+fn bottom_heat(params: &crate::tectonics::EclogiteParams, crust: &crate::tectonics::Crust) -> f32 {
+    let last = crust.layers.count() - 1;
+    let thickness = crust.layers.share(last) * crust.thickness;
+    if last == 0 || thickness <= 0.0 {
+        return f32::NAN;
+    }
+    (crate::tectonics::felsic_heat_by_layer(params, crust)[last] / thickness * 1e6) as f32
+}
+
 pub fn cell_infos(planet: &Planet) -> Vec<CellInfo> {
     let simulation = planet.tectonics();
     let time = simulation.time();
@@ -608,6 +622,8 @@ pub fn cell_infos(planet: &Planet) -> Vec<CellInfo> {
     };
     let water = planet.surface_water();
     let mesh = simulation.mesh();
+    // The crust's radiogenic heat of the step, for the bottom layer's heat production (#278).
+    let heat = simulation.eclogite_heat_params();
     let water_bits = |index: usize| {
         let flag = |values: &[bool]| values.get(index).copied().unwrap_or(false);
         let depth = water.lake_depth.get(index).copied().unwrap_or(0.0);
@@ -704,6 +720,7 @@ pub fn cell_infos(planet: &Planet) -> Vec<CellInfo> {
                 bottom_felsic: crust.layers.bottom_felsic() as f32,
                 bottom_depletion: crust.layers.bottom_depletion() as f32,
                 bottom_restite: crust.layers.bottom_restite() as f32,
+                bottom_heat: bottom_heat(&heat, &crust),
                 moho_temperature: crust.moho_temperature as f32,
             }
         })
@@ -864,6 +881,10 @@ pub fn format_rows(
                     " ({:.2} restite, {:.2} melted)",
                     info.bottom_restite, info.bottom_depletion
                 );
+            }
+            // The bottom layer's felsic heat production (#278).
+            if info.bottom_heat.is_finite() {
+                layers += &format!(", bottom {:.2} µW/m³", info.bottom_heat);
             }
             if info.moho_temperature.is_finite() {
                 format!("{layers}, base {:.0} °C", info.moho_temperature)
@@ -1407,6 +1428,7 @@ mod tests {
             bottom_felsic: f32::NAN,
             bottom_depletion: f32::NAN,
             bottom_restite: f32::NAN,
+            bottom_heat: f32::NAN,
             moho_temperature: f32::NAN,
         }
     }
@@ -1535,6 +1557,7 @@ mod tests {
             bottom_felsic: f32::NAN,
             bottom_depletion: f32::NAN,
             bottom_restite: f32::NAN,
+            bottom_heat: f32::NAN,
             moho_temperature: f32::NAN,
             orogenic: 0.0,
             since_orogeny: f32::NAN,
@@ -1676,6 +1699,7 @@ mod tests {
             bottom_felsic: f32::NAN,
             bottom_depletion: f32::NAN,
             bottom_restite: f32::NAN,
+            bottom_heat: f32::NAN,
             moho_temperature: f32::NAN,
             ..ocean()
         };

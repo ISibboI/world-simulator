@@ -18,9 +18,19 @@
 //! at 2.0 Ga) times the decay of the crust's own isotopes ([`crust_radiogenic_factor`]: Th/U
 //! 4.3, K/U 11 600 of bulk continental crust; 3.54 at 4.0 Ga). What the felsic crust does not
 //! hold yet stays in the mantle, which produces its heat ([`HeatFlow::withheld`]): the planet's
-//! inventory of each isotope is that of the model with today's crust. Only the amount changes;
-//! where in the column the heat sits (the felsic part's profile) is as before (#278 moves it
-//! with the melt). `thermal.crust_heat_composition=0` restores #269's single factor bit for bit.
+//! inventory of each isotope is that of the model with today's crust.
+//! `thermal.crust_heat_composition=0` restores #269's single factor bit for bit.
+//!
+//! **Heat sources in the layers (#278).** The felsic heat comes from the element inventories of
+//! the crust's layers ([`super::Layers::elements_of`]: U, Th and K in felsic-mass equivalents
+//! of new felsic crust), each decayed by its own isotopes ([`crust_element_factors`]); melt
+//! carries them up by their partition ([`super::eclogite::residue_share`]), so a column that
+//! has melted holds its heat sources higher and its lower crust cools. The inventories refer to
+//! the enrichment of new felsic crust of a reference epoch, rescaled when the epoch's enrichment
+//! changes ([`Simulation::rescale_elements`]): each layer keeps the enrichment of its time (old
+//! Archean crust stays poor, new crust gets the new one). The mantle holds the complement
+//! against today's composition per element, so the planet's inventory is as above.
+//! `thermal.crust_heat_layers=0` gives the bulk felsic heat with #263's profile.
 //!
 //! **Mantle temperature.** `C dT_p/dt = H_m(t) + Q_core − Q_loss`, once per step, with the heat
 //! loss from the model's own plates ([`Simulation::compute_heat_flow`]): the GDH1 plate model's
@@ -40,6 +50,7 @@
 
 use super::crust::{normal_ridge_thickness, ridge_crust_density};
 use super::eclogite::REFERENCE_MANTLE_TEMPERATURE;
+use super::layers::ELEMENTS;
 use super::*;
 
 const SECONDS_PER_MYR: f64 = 1e6 * 365.25 * 24.0 * 3600.0;
@@ -122,6 +133,11 @@ pub struct ThermalParams {
     /// Whether the heat-producing elements that the felsic crust does not hold yet are in the
     /// mantle and heat it (`thermal.crust_deficit_to_mantle=0` drops them, for ablations).
     pub crust_deficit_to_mantle: bool,
+    /// Whether the felsic crust's heat comes from the element inventories of its layers (#278,
+    /// see the module documentation; needs `crust_heat_decay` and `crust_heat_composition`).
+    /// `thermal.crust_heat_layers=0` gives #268's bulk felsic heat (the inventories are still
+    /// carried, but nothing reads them).
+    pub crust_heat_layers: bool,
 }
 
 impl Default for ThermalParams {
@@ -136,6 +152,7 @@ impl Default for ThermalParams {
             crust_heat_composition: true,
             archean_felsic_enrichment: 0.465,
             crust_deficit_to_mantle: true,
+            crust_heat_layers: true,
         }
     }
 }
@@ -153,6 +170,7 @@ impl ThermalParams {
             "crust_heat_composition" => self.crust_heat_composition = value != 0.0,
             "archean_felsic_enrichment" => self.archean_felsic_enrichment = value.max(0.0),
             "crust_deficit_to_mantle" => self.crust_deficit_to_mantle = value != 0.0,
+            "crust_heat_layers" => self.crust_heat_layers = value != 0.0,
             _ => anyhow::bail!("unknown thermal parameter {name}"),
         }
         Ok(())
@@ -170,6 +188,15 @@ pub fn radiogenic_factor(time: f64) -> f64 {
 /// today's, by its own isotopes ([`CRUST_ISOTOPES`]): 3.54 at the start, 1 today.
 pub fn crust_radiogenic_factor(time: f64) -> f64 {
     isotope_factor(&CRUST_ISOTOPES, time)
+}
+
+/// Radiogenic heat production of the elements U, Th and K of bulk continental crust `time`
+/// Myr into the run relative to the crust's total today (#278): the [`CRUST_ISOTOPES`] of
+/// each element decayed to the age; they sum to [`crust_radiogenic_factor`].
+pub fn crust_element_factors(time: f64) -> [f64; ELEMENTS] {
+    let age = START_AGE - time;
+    let isotope = |i: usize| CRUST_ISOTOPES[i].0 * math::exp(CRUST_ISOTOPES[i].1 * age);
+    [isotope(0) + isotope(1), isotope(2), isotope(3)]
 }
 
 /// `Σ sᵢ exp(λᵢ a)` over `isotopes` at the age `a` = 4000 Myr − `time`.
@@ -191,6 +218,20 @@ pub fn felsic_enrichment(archean: f64, time: f64) -> f64 {
     let modern =
         ((ARCHEAN_FELSIC_AGE - age) / (ARCHEAN_FELSIC_AGE - MODERN_FELSIC_AGE)).clamp(0.0, 1.0);
     archean + (1.0 - archean) * modern
+}
+
+/// The felsic crust's heat from the element inventories of its layers in a step (#278).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerHeat {
+    /// Heat production (W/m³) per unit of each element's inventory
+    /// ([`super::Layers::elements_of`]): today's felsic heat production × the reference
+    /// enrichment × the element's decayed share ([`crust_element_factors`]).
+    pub production: [f64; ELEMENTS],
+    /// The same for crust of today's composition (enrichment 1): the planet's inventory per
+    /// unit of felsic mass, against which the mantle holds the complement.
+    pub complete: [f64; ELEMENTS],
+    /// Whether the complement heats the mantle (`thermal.crust_deficit_to_mantle`).
+    pub deficit_to_mantle: bool,
 }
 
 /// Factors on today's radiogenic heat production of the crust in a step (#268).
@@ -296,6 +337,10 @@ pub(super) struct MantleThermal {
     pub ridge_carbon_extra: f64,
     /// The ledger's new crust at the end of the last step.
     last_new_sea_floor: f64,
+    /// Enrichment of new felsic crust ([`felsic_enrichment`]) to which the layers' element
+    /// inventories refer (#278): when the epoch's enrichment changes, the inventories are
+    /// rescaled so that old crust keeps its heat production ([`Simulation::rescale_elements`]).
+    pub element_enrichment: f64,
 }
 
 impl MantleThermal {
@@ -305,6 +350,7 @@ impl MantleThermal {
             heat_flow: HeatFlow::default(),
             ridge_carbon_extra: 0.0,
             last_new_sea_floor: 0.0,
+            element_enrichment: felsic_enrichment(params.archean_felsic_enrichment, 0.0),
         }
     }
 
@@ -382,15 +428,60 @@ impl Simulation {
         }
     }
 
+    /// The felsic crust's heat from its layers' element inventories (#278), or `None` with the
+    /// bulk felsic heat of #268 (`thermal.crust_heat_layers=0`, or without the decay or the
+    /// composition).
+    pub fn layer_heat(&self) -> Option<LayerHeat> {
+        let thermal = &self.params.thermal;
+        if !(thermal.crust_heat_layers
+            && thermal.crust_heat_decay
+            && thermal.crust_heat_composition)
+        {
+            return None;
+        }
+        let today = self.params.eclogite.felsic_heat_production;
+        let complete = crust_element_factors(self.time).map(|factor| today * factor);
+        let enrichment = self.thermal.element_enrichment;
+        Some(LayerHeat {
+            production: complete.map(|rate| enrichment * rate),
+            complete,
+            deficit_to_mantle: thermal.crust_deficit_to_mantle,
+        })
+    }
+
+    /// Rescales the element inventories of every sample when the epoch's enrichment of new
+    /// felsic crust has changed since the last call (#278; only at 2.8–2.0 Ga): the
+    /// inventories refer to the new enrichment, and old crust keeps its heat production while
+    /// new crust (inventory = its felsic fraction) gets the new one. Only with the layers'
+    /// heat.
+    pub(super) fn rescale_elements(&mut self) {
+        if self.layer_heat().is_none() {
+            return;
+        }
+        let now = felsic_enrichment(self.params.thermal.archean_felsic_enrichment, self.time);
+        let before = self.thermal.element_enrichment;
+        if now == before || now <= 0.0 {
+            return;
+        }
+        let factor = before / now;
+        for plate in &mut self.plates {
+            for crust in plate.crust.iter_mut().flatten() {
+                crust.layers.scale_elements(factor);
+            }
+        }
+        self.thermal.element_enrichment = now;
+    }
+
     /// Heat flow through the surface of every world cell (W/m²) over the last `dt` Myr: the
     /// mantle's heat through oceanic and continental lithosphere and the crust's radiogenic
     /// heat (see [`Simulation::compute_heat_flow`]).
     pub fn surface_heat_flows(&self, dt: f64) -> Vec<f64> {
         let factors = self.crust_heat_factors();
+        let layers = self.layer_heat();
         (0..self.mesh.len() as u32)
             .map(|cell| {
                 let [oceanic, continental, felsic, mafic, _] =
-                    self.cell_heat_flow(cell, dt, factors);
+                    self.cell_heat_flow(cell, dt, factors, layers.as_ref());
                 oceanic + continental + felsic + mafic
             })
             .collect()
@@ -399,8 +490,16 @@ impl Simulation {
     /// The heat flows (W/m²) of the world cell `cell` over the last `dt` Myr: through oceanic
     /// lithosphere, through thick continental lithosphere, and from the radiogenic heat of the
     /// felsic and of the mafic crust; and (not part of the surface heat flow) the heat of what
-    /// the felsic crust leaves in the mantle (#268), all with the crust's `factors`.
-    fn cell_heat_flow(&self, cell: u32, dt: f64, factors: CrustHeatFactors) -> [f64; 5] {
+    /// the felsic crust leaves in the mantle (#268), all with the crust's `factors`; with
+    /// `layers`, the felsic heat from the layers' element inventories and the mantle's share the
+    /// complement of the inventories against today's composition (#278).
+    fn cell_heat_flow(
+        &self,
+        cell: u32,
+        dt: f64,
+        factors: CrustHeatFactors,
+        layers: Option<&LayerHeat>,
+    ) -> [f64; 5] {
         let crust = self.surface_crust(cell);
         let scale = (self.thermal.temperature - SURFACE_TEMPERATURE).max(0.0)
             / (REFERENCE_MANTLE_TEMPERATURE - SURFACE_TEMPERATURE);
@@ -410,11 +509,32 @@ impl Simulation {
         let eclogite = &self.params.eclogite;
         let thickness = crust.thickness.max(0.0);
         let felsic = thickness * crust.felsic();
+        let mafic = factors.mafic * eclogite.mafic_heat_production * (thickness - felsic);
+        if let Some(heat) = layers {
+            let column = &crust.layers;
+            let crust_heat: f64 = (0..column.count())
+                .map(|i| {
+                    thickness * column.share(i) * column.heat_production_of(i, &heat.production)
+                })
+                .sum();
+            let withheld = if heat.deficit_to_mantle {
+                let elements = column.elements();
+                (0..ELEMENTS)
+                    .map(|j| {
+                        thickness
+                            * (heat.complete[j] * crust.felsic() - heat.production[j] * elements[j])
+                    })
+                    .sum()
+            } else {
+                0.0
+            };
+            return [oceanic, continental, crust_heat, mafic, withheld];
+        }
         [
             oceanic,
             continental,
             factors.felsic * eclogite.felsic_heat_production * felsic,
-            factors.mafic * eclogite.mafic_heat_production * (thickness - felsic),
+            mafic,
             factors.withheld * eclogite.felsic_heat_production * felsic,
         ]
     }
@@ -438,9 +558,10 @@ impl Simulation {
             ..HeatFlow::default()
         };
         let factors = self.crust_heat_factors();
+        let layers = self.layer_heat();
         for cell in 0..self.mesh.len() as u32 {
             let [oceanic, continental, felsic, mafic, withheld] =
-                self.cell_heat_flow(cell, dt, factors);
+                self.cell_heat_flow(cell, dt, factors, layers.as_ref());
             flow.oceanic += oceanic * cell_area;
             flow.continental += continental * cell_area;
             flow.crust += (felsic + mafic) * cell_area;
@@ -639,6 +760,105 @@ mod tests {
         assert!(relative(old_flow.crust, bulk * (felsic + mafic)) < 1e-9);
         assert!(relative(old_flow.mantle_production, 13e12 * bulk - bulk * mafic) < 1e-9);
         assert!(old_flow.mantle_production < flow.mantle_production);
+    }
+
+    /// The elements' decayed shares sum to the crust's factor; U and K decay faster into the
+    /// past than Th (#278).
+    #[test]
+    fn element_factors_sum_to_the_crust_factor() {
+        for time in [0.0, 600.0, 1200.0, START_AGE] {
+            let factors = crust_element_factors(time);
+            let sum: f64 = factors.iter().sum();
+            assert!((sum - crust_radiogenic_factor(time)).abs() < 1e-12);
+        }
+        let start = crust_element_factors(0.0);
+        let today = crust_element_factors(START_AGE);
+        assert!(start[2] / today[2] > start[0] / today[0]);
+        assert!(start[0] / today[0] > start[1] / today[1]);
+    }
+
+    /// With the layers' heat (#278) the crust and the mantle still hold the planet's inventory
+    /// of each element: crust heat + withheld = today's composition × the felsic volume,
+    /// whatever melting did to the layers; with untouched new crust the budget is #268's; a new
+    /// reference epoch keeps the crust's heat.
+    #[test]
+    fn the_layer_heat_budget_is_conserved() {
+        let mesh = crate::sphere::SphereMesh::icosphere(4);
+        let mut simulation = Simulation::new(mesh, 8, TectonicParams::default(), 3);
+        let heat = simulation.layer_heat().expect("on by default");
+        let flow = simulation.compute_heat_flow(1.0);
+        let cell_area = flow.area / simulation.mesh.len() as f64;
+        let felsic_volume = |simulation: &Simulation| -> f64 {
+            (0..simulation.mesh.len() as u32)
+                .map(|cell| {
+                    let crust = simulation.surface_crust(cell);
+                    crust.thickness.max(0.0) * crust.felsic() * cell_area
+                })
+                .sum()
+        };
+        let complete: f64 = heat.complete.iter().sum();
+        let relative = |a: f64, b: f64| (a / b - 1.0).abs();
+        let factors = simulation.crust_heat_factors();
+        let volume = felsic_volume(&simulation);
+        let bulk = radiogenic_factor(0.0);
+        let mafic_heat = flow.crust
+            - factors.felsic * simulation.params.eclogite.felsic_heat_production * volume;
+        assert!(
+            relative(
+                flow.withheld,
+                factors.withheld * simulation.params.eclogite.felsic_heat_production * volume
+            ) < 1e-9
+        );
+        assert!(mafic_heat > 0.0 && mafic_heat < bulk * 1e14);
+        // Melt the lower layers of every sample at UHT: the heat moves, the budget stays.
+        let params = simulation.params.eclogite.clone();
+        for plate in &mut simulation.plates {
+            for crust in plate.crust.iter_mut().flatten() {
+                for index in 1..crust.layers.count() {
+                    crust.layers.melt(index, 0.5, 1.0, &|g| {
+                        super::super::eclogite::residue_share(&params, g)
+                    });
+                }
+            }
+        }
+        let after = simulation.compute_heat_flow(1.0);
+        let felsic_crust = after.crust - mafic_heat;
+        assert!(relative(felsic_crust + after.withheld, complete * volume) < 1e-9);
+        assert!(relative(after.crust, flow.crust) < 1e-9);
+        // A new reference epoch: inventories rescaled, the crust's heat unchanged.
+        simulation.time = 1600.0;
+        let before = simulation.layer_heat().unwrap();
+        let heat_before: f64 = (0..simulation.mesh.len() as u32)
+            .map(|cell| {
+                let crust = simulation.surface_crust(cell);
+                (0..crust.layers.count())
+                    .map(|i| {
+                        crust.thickness
+                            * crust.layers.share(i)
+                            * crust.layers.heat_production_of(i, &before.production)
+                    })
+                    .sum::<f64>()
+            })
+            .sum();
+        simulation.rescale_elements();
+        let now = simulation.layer_heat().unwrap();
+        assert!(now.production[0] > before.production[0]);
+        let heat_now: f64 = (0..simulation.mesh.len() as u32)
+            .map(|cell| {
+                let crust = simulation.surface_crust(cell);
+                (0..crust.layers.count())
+                    .map(|i| {
+                        crust.thickness
+                            * crust.layers.share(i)
+                            * crust.layers.heat_production_of(i, &now.production)
+                    })
+                    .sum::<f64>()
+            })
+            .sum();
+        assert!(relative(heat_now, heat_before) < 1e-12);
+        // Off: #268's bulk heat.
+        simulation.params.thermal.crust_heat_layers = false;
+        assert!(simulation.layer_heat().is_none());
     }
 
     #[test]
