@@ -77,9 +77,7 @@ pub use mantle::{MantleParams, Plume};
 pub use matching::{MatchingParams, MatchingStatistics};
 pub use sheet::{SheetParams, SheetStatistics};
 pub use statistics::*;
-pub use thermal::{
-    CrustHeatFactors, ThermalParams, crust_radiogenic_factor, felsic_enrichment, radiogenic_factor,
-};
+pub use thermal::{ThermalParams, radiogenic_factor};
 pub use volcanism::{PLUME_CRUST_DENSITY, VolcanismParams, VolcanismRecord};
 pub use weak_zones::{MIN_STRENGTH, combine_strength, fabric_strength, thermal_strength};
 

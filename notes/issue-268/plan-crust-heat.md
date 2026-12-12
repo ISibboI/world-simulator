@@ -161,7 +161,9 @@ granites' heat production tracks that of coeval basalts, a mantle control). So y
 
 8 seeds × 1000 Myr, barren default, `--duration 1000 --snapshot-interval 100 --cell-dump`, branch
 (**ch**) vs main (**main**, 6c7b55b), plus the ablation **ch-nm** (`crust_deficit_to_mantle=0`)
-to separate the crust's cooling from the mantle's warming. Early phase: 8 seeds × 300 Myr with
+to separate the crust's cooling from the mantle's warming, and **ch-e60**
+(`archean_felsic_enrichment=0.6`, the upper end of the anchor's uncertainty; added after the
+review, `review-plan.md` §1). Early phase: 8 seeds × 300 Myr with
 snapshots and dumps every 25 Myr for ch and main. Metrics as in #267 §12: Moho (continental /
 > 50 km), felsic melt flux (total, at the largest fraction, from restite), eclogite foundering
 (continental), tonalite from foundering, continental volume, bottom-layer felsic, restite,
