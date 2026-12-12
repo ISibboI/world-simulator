@@ -217,7 +217,7 @@ sheet's own recipe likewise; the plume-melt gate's lithosphere thickness does no
 lid. (2) Composition (#263/#267): the subduction criterion's and the slab column's "felsic"
 share is now `continental_share()` (felsic / 0.63), so start continents behave as before; the
 slab column still treats continental crust as non-eclogitising at its bulk density, while
-#267's founding of mafic lower crust acts separately. History codec unchanged (v23).
+#267's foundering of mafic lower crust acts separately. History codec unchanged (v23).
 Seed 0 (subdivision 6) at 100 Myr against the pre-merge default: T_p 1554.7 vs 1557.1 °C, sea
 floor 86.5 vs 90.6 Myr, speed 2.6 vs 2.9 cm/yr, continental area 31.9 vs 37.1%, land 12.4 vs
 4.8%: one seed, consistent with main's own changes to continents and land; the 8 × 1000 Myr
