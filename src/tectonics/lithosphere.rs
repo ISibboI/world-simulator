@@ -165,6 +165,17 @@ pub struct LithosphereParams {
     /// motion against the mantle flow (which is partly driven by the slabs themselves). A
     /// sensitivity switch (plan-abc, review S4).
     pub slab_mantle_convergence: bool,
+    /// With [`LithosphereParams::bending_convergence`]: the force pair of the bending across
+    /// the trench is limited by what the plate interface (the megathrust) can transmit,
+    /// [`LithosphereParams::megathrust_strength`] per metre of trench; the rest of the bending
+    /// resists the subducting plate's motion against the mantle, as without A
+    /// (`notes/issue-208/step2/plan-megathrust.md`). Off: the whole pair is transmitted (A as
+    /// first implemented).
+    pub megathrust: bool,
+    /// Trench-normal force (N per metre of trench) the megathrust can transmit: its mean shear
+    /// stress (~10–40 MPa; Lamb 2006; Gao & Wang 2014) over its down-dip width (~50–150 km;
+    /// Hyndman & Wang 1993; Heuret et al. 2011): 20 MPa × 100 km.
+    pub megathrust_strength: f64,
 }
 
 impl Default for LithosphereParams {
@@ -184,9 +195,14 @@ impl Default for LithosphereParams {
             mantle_scale: CENTRAL_MANTLE_SCALE,
             lid_continents: true,
             slab_mantle_convergence: false,
+            megathrust: true,
+            megathrust_strength: MEGATHRUST_STRENGTH,
         }
     }
 }
+
+/// See [`LithosphereParams::megathrust_strength`]: 20 MPa × 100 km (N/m).
+pub const MEGATHRUST_STRENGTH: f64 = 2e12;
 
 /// The central present-day calibration of C: with A and B, bending is 40% of the mantle's and
 /// the bending's resisting power at 1350 °C (Conrad & Hager 2001's "up to 40%"), with the
@@ -218,6 +234,8 @@ impl LithosphereParams {
             "mantle_scale" => self.mantle_scale = value.max(0.0),
             "lid_continents" => self.lid_continents = on,
             "slab_mantle_convergence" => self.slab_mantle_convergence = on,
+            "megathrust" => self.megathrust = on,
+            "megathrust_strength" => self.megathrust_strength = value.max(0.0),
             _ => anyhow::bail!("unknown lithosphere parameter {name}"),
         }
         Ok(())
@@ -499,6 +517,9 @@ pub struct Coupling {
     /// Whether the mantle's part of the slab resistance acts on the convergence too (see
     /// [`LithosphereParams::slab_mantle_convergence`]).
     pub slab_mantle_convergence: bool,
+    /// The megathrust's strength (N/m) that limits the bending's force pair, with A and
+    /// [`LithosphereParams::megathrust`] (None: unlimited).
+    pub megathrust_strength: Option<f64>,
     /// The bending law (B and C; see [`Coupling::bending_resistance`]).
     bending: Bending,
     /// Arc crust per subducted sample relative to the reference.
@@ -559,6 +580,8 @@ impl Coupling {
             bending_share: params.bending_share,
             bending_convergence: params.bending_convergence,
             slab_mantle_convergence: params.slab_mantle_convergence,
+            megathrust_strength: (params.bending_convergence && params.megathrust)
+                .then_some(params.megathrust_strength),
             bending: Bending {
                 absolute: params.bending_absolute,
                 thermal_limit: params.bending_thermal_limit,

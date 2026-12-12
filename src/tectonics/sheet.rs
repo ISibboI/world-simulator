@@ -670,11 +670,20 @@ impl Simulation {
                 force[cell] -= boundary.normal * (resistance * speed);
             }
             if bending > 0.0 {
-                // The bending resists the convergence, on both plates (as in the torque balance).
+                // The bending resists the convergence, on both plates (as in the torque balance),
+                // up to what the megathrust transmits; the rest on the subducting plate against
+                // the mantle flow.
+                let pair = balance.bending_pair.get(index).copied().unwrap_or(bending);
                 let relative = velocity(boundary.plate, r) - velocity(boundary.other, r);
-                let resisting = boundary.normal * (bending * relative.dot(boundary.normal));
+                let resisting = boundary.normal * (pair * relative.dot(boundary.normal));
                 force[cell] -= resisting;
                 force[boundary.neighbor as usize] += resisting;
+                let rest = bending - pair;
+                if rest > 0.0 {
+                    let mantle = balance.mantle_velocity[cell];
+                    let speed = (velocity(boundary.plate, r) - mantle).dot(boundary.normal);
+                    force[cell] -= boundary.normal * (rest * speed);
+                }
             }
             let k = 0.5 * params.basal_drag * params.boundary_coupling_width * length_per_cell;
             if k > 0.0 {

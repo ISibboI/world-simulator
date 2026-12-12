@@ -1210,7 +1210,9 @@ fn snapshot(
             "    lithosphere: viscosity ×{:.3} | strength ×{:.2} | slab resistance ×{:.2} (20 \
              Myr), ×{:.2} (80 Myr) [mantle ×{:.3}, bending ×{:.2}, ×{:.2}, drag ×{:.3}] | \
              thermal pull ×{:.3} | unreacted slab ×{:.2} | arc melt ×{:.2} | trenches {} cells, buoyant {:.1}%, mean slab buoyancy {:.3} | lower-plate \
-             cells {}, resisting {:.1}%, absolute {:.1}%",
+             cells {}, resisting {:.1}%, absolute {:.1}% | megathrust capped {:.1}% of the \
+             bending trench cells, pair {:.1}% of the bending | bending {:.1}% of the resisting \
+             power | net rotation {:.2} cm/yr",
             lithosphere.viscosity,
             lithosphere.lid_strength,
             lithosphere.bending_young,
@@ -1228,6 +1230,10 @@ fn snapshot(
             lithosphere.lower_plate_cells,
             100.0 * lithosphere.resisting,
             100.0 * lithosphere.resisting_absolute,
+            100.0 * lithosphere.megathrust_capped,
+            100.0 * lithosphere.megathrust_pair,
+            100.0 * lithosphere.bending_power_share,
+            lithosphere.net_rotation,
         );
     }
     // Crust mass budget since the last snapshot, in Gt/yr.

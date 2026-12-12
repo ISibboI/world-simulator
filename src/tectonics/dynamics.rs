@@ -95,6 +95,26 @@ pub(super) struct ForceBalance {
     pub(super) collision_coupling: f64,
     /// Mantle flow velocity (m/s) at every cell.
     pub(super) mantle_velocity: Vec<DVec3>,
+    /// With the megathrust's limit: the coupling (N·s/m) of the bending's force pair per
+    /// boundary cell (the rest of the bending acts against the mantle; see
+    /// [`megathrust_pair`]). Empty without the limit: the whole bending is the pair.
+    pub(super) bending_pair: Vec<f64>,
+}
+
+/// Relative tolerance (of the cap) of the megathrust's force in the iteration of the torque
+/// balance.
+const MEGATHRUST_TOLERANCE: f64 = 0.02;
+
+/// The coupling (N·s/m) of the bending's force pair across a trench whose bending coefficient
+/// is `bending` (N·s/m), where the plates converge at `speed` (m/s) and the megathrust transmits
+/// at most `cap` (N): the whole bending while its force `bending |speed|` stays below the cap,
+/// else `cap / |speed|` (a plastic interface; Lamb 2006, Gao & Wang 2014).
+pub(super) fn megathrust_pair(bending: f64, cap: f64, speed: f64) -> f64 {
+    if bending * speed.abs() <= cap {
+        bending
+    } else {
+        cap / speed.abs()
+    }
 }
 
 impl Simulation {
@@ -360,9 +380,19 @@ impl Simulation {
         // at R r and the opposite on the overriding plate q give, with m = r × n and
         // (ω × r) · n = ω · m, the torques ∓k R² m mᵀ (ω_p − ω_q): symmetric blocks, like the
         // shear coupling below. Its power is k ((v_p − v_q) · n)² ≥ 0.
-        for boundary in &boundaries {
+        //
+        // With the megathrust's limit (see [`LithosphereParams::megathrust`]) the pair's
+        // coupling is set per trench cell in the iteration below instead: `(index, bending,
+        // cap)` with the cap (N) the megathrust's strength over the cell's trench length.
+        let megathrust = self.coupling().megathrust_strength;
+        let mut limited: Vec<(usize, f64, f64)> = Vec::new();
+        for (index, boundary) in boundaries.iter().enumerate() {
             let (_, bending) = self.slab_resistances(boundary);
             if bending <= 0.0 {
+                continue;
+            }
+            if let Some(strength) = megathrust {
+                limited.push((index, bending, strength * self.boundary_length_per_cell()));
                 continue;
             }
             let r = self.mesh.vertex(boundary.cell);
@@ -482,11 +512,64 @@ impl Simulation {
             .map(|&(_, _, strength, lock, _)| strength / lock)
             .collect();
 
+        // The megathrust's pair couplings (N·s/m), from the plates' last rotations: the whole
+        // bending where the pair's force stays below the cap, else the cap over the
+        // convergence (a plastic interface, iterated like the yielding contacts).
+        let convergence_of = |omega_p: DVec3, omega_q: DVec3, index: usize| {
+            let boundary = &boundaries[index];
+            (omega_p - omega_q)
+                .cross(self.mesh.vertex(boundary.cell))
+                .dot(boundary.normal)
+                * radius
+        };
+        let mut pair_coupling: Vec<f64> = limited
+            .iter()
+            .map(|&(index, bending, cap)| {
+                let boundary = &boundaries[index];
+                let speed = convergence_of(
+                    self.plates[boundary.plate as usize].angular_velocity,
+                    self.plates[boundary.other as usize].angular_velocity,
+                    index,
+                ) / SECONDS_PER_MYR;
+                megathrust_pair(bending, cap, speed)
+            })
+            .collect();
+
         let mut omega = vec![DVec3::ZERO; plate_count];
         let mut converged = false;
         for _ in 0..MAX_ACTIVE_SET_ITERATIONS {
             let mut matrix = base.clone();
             let mut rhs = rhs.clone();
+            // The megathrust-limited bending: the pair `pair` across the trench (as above), and
+            // the rest of the bending `bending − pair` on the subducting plate against the
+            // mantle flow, `−(bending − pair) ((v_p − v_mantle) · n) n` (the hinge held by the
+            // slab in the mantle once the interface slides; as the slab's mantle part).
+            for (&(index, bending, _), &pair) in limited.iter().zip(&pair_coupling) {
+                let boundary = &boundaries[index];
+                let r = self.mesh.vertex(boundary.cell);
+                let m = r.cross(boundary.normal);
+                let (p, q) = (boundary.plate as usize, boundary.other as usize);
+                let block = outer(m, m) * (pair * radius * radius);
+                add_block(&mut matrix, size, p, p, block);
+                add_block(&mut matrix, size, q, q, block);
+                add_block(&mut matrix, size, p, q, -block);
+                add_block(&mut matrix, size, q, p, -block);
+                let rest = bending - pair;
+                if rest > 0.0 {
+                    add_block(
+                        &mut matrix,
+                        size,
+                        p,
+                        p,
+                        outer(m, m) * (rest * radius * radius),
+                    );
+                    let torque = m
+                        * (rest
+                            * radius
+                            * mantle_velocity[boundary.cell as usize].dot(boundary.normal));
+                    add_torque(&mut rhs, p, torque);
+                }
+            }
             for (&(boundary, normal, _, _, index), &coupling) in
                 nascent.iter().zip(&nascent_coupling)
             {
@@ -593,6 +676,20 @@ impl Simulation {
                     };
                 }
             }
+            // The megathrust's pair follows the new convergence.
+            for (&(index, bending, cap), pair) in limited.iter().zip(pair_coupling.iter_mut()) {
+                let boundary = &boundaries[index];
+                let speed = convergence_of(
+                    omega[boundary.plate as usize],
+                    omega[boundary.other as usize],
+                    index,
+                );
+                let target = megathrust_pair(bending, cap, speed);
+                if (*pair - target).abs() * speed.abs() > MEGATHRUST_TOLERANCE * cap {
+                    changed = true;
+                    *pair = 0.5 * (*pair + target);
+                }
+            }
             if !changed {
                 converged = true;
                 break;
@@ -606,6 +703,20 @@ impl Simulation {
             );
         }
 
+        // The pair couplings for the deformation, held to the cap at the final rotations.
+        let mut bending_pair = Vec::new();
+        if !limited.is_empty() {
+            bending_pair = vec![0.0; boundaries.len()];
+            for (&(index, bending, cap), &pair) in limited.iter().zip(&pair_coupling) {
+                let boundary = &boundaries[index];
+                let speed = convergence_of(
+                    omega[boundary.plate as usize],
+                    omega[boundary.other as usize],
+                    index,
+                );
+                bending_pair[index] = pair.min(megathrust_pair(bending, cap, speed));
+            }
+        }
         for (plate, omega) in self.plates.iter_mut().zip(omega) {
             plate.angular_velocity = omega * SECONDS_PER_MYR;
         }
@@ -624,6 +735,7 @@ impl Simulation {
             .map(|(&index, _)| index)
             .collect();
         self.force_balance = Some(ForceBalance {
+            bending_pair,
             boundaries,
             normals,
             nascent,
@@ -1104,6 +1216,19 @@ pub struct LithosphereDiagnostics {
     /// cooled plate (2000 m × the thermal contraction): the decision that flips all normal sea
     /// floor at one mantle temperature (plan §4).
     pub resisting_absolute: f64,
+    /// Share of the bending trench cells whose force pair is held at the megathrust's strength
+    /// (0 without the limit).
+    pub megathrust_capped: f64,
+    /// The pair's share of the bending coefficient over the trench cells (1 without the
+    /// limit, 0 with the bending against the mantle, A off).
+    pub megathrust_pair: f64,
+    /// The bending's share of the resisting power of the mantle and the bending, `P_b / (P_b +
+    /// P_drag + P_slab mantle)` (plan-abc, review S1), at the plates' rotations: the basal
+    /// drag's power gross (`c |v|²`), the slab's parts at the trench cells' speeds.
+    pub bending_power_share: f64,
+    /// The lithosphere's net rotation as the equatorial speed (cm/yr) of the rotation
+    /// `3/(2N) Σ r × v / R` over the cells.
+    pub net_rotation: f64,
 }
 
 impl Simulation {
@@ -1154,12 +1279,96 @@ impl Simulation {
                 );
             }
         }
+        self.megathrust_and_power(balance, &mut result);
         let share = |count: usize, total: usize| count as f64 / total.max(1) as f64;
         result.buoyant_trenches = share(buoyant, result.trenches);
         result.mean_slab_buoyancy = sum / result.trenches.max(1) as f64;
         result.resisting = share(resisting, result.lower_plate_cells);
         result.resisting_absolute = share(with_residue, result.lower_plate_cells);
         result
+    }
+}
+
+impl Simulation {
+    /// The megathrust's, power and net-rotation fields of [`LithosphereDiagnostics`].
+    fn megathrust_and_power(&self, balance: &ForceBalance, result: &mut LithosphereDiagnostics) {
+        let params = &self.params;
+        let radius = params.planet_radius;
+        let cell_count = self.mesh.len();
+        let cell_area = 4.0 * std::f64::consts::PI * radius * radius / cell_count as f64;
+        // m/s
+        let velocity = |plate: u32, r: DVec3| {
+            self.plates[plate as usize].angular_velocity.cross(r) * (radius / SECONDS_PER_MYR)
+        };
+        let (mut drag, mut rotation) = (0.0, DVec3::ZERO);
+        for cell in 0..cell_count as u32 {
+            let r = self.mesh.vertex(cell);
+            let v = velocity(self.owners[cell as usize].plate, r);
+            let coefficient = self.basal_drag()
+                * if self.surface_crust(cell).is_continental() {
+                    params.continental_drag_factor
+                } else {
+                    1.0
+                }
+                * cell_area;
+            drag += coefficient * v.dot(v);
+            rotation += r.cross(v);
+        }
+        // rad/s → equatorial cm/yr.
+        let net = rotation * (1.5 / cell_count as f64 / radius);
+        result.net_rotation = net.length() * radius * 100.0 * SECONDS_PER_MYR / 1e6;
+        let coupling = self.coupling();
+        let (mut mantle, mut bending_power) = (0.0, 0.0);
+        let (mut capped, mut cells, mut pair_sum, mut bending_sum) = (0usize, 0usize, 0.0, 0.0);
+        for (index, boundary) in balance.boundaries.iter().enumerate() {
+            let BoundaryKind::Trench { slab_age } = boundary.kind else {
+                continue;
+            };
+            let r = self.mesh.vertex(boundary.cell);
+            let n = boundary.normal;
+            let v = velocity(boundary.plate, r).dot(n);
+            let towards = v - balance.mantle_velocity[boundary.cell as usize].dot(n);
+            let u = v - velocity(boundary.other, r).dot(n);
+            let (k_mantle, k_bending) = self.slab_resistances(boundary);
+            if coupling.bending_convergence {
+                let pair = balance
+                    .bending_pair
+                    .get(index)
+                    .copied()
+                    .unwrap_or(k_bending);
+                mantle += k_mantle * towards * v;
+                bending_power += pair * u * u + (k_bending - pair) * towards * v;
+                if k_bending > 0.0 {
+                    cells += 1;
+                    capped += usize::from(pair < k_bending * (1.0 - 1e-9));
+                    pair_sum += pair;
+                    bending_sum += k_bending;
+                }
+            } else {
+                let total = coupling.slab_resistance(slab_age);
+                let share = if total > 0.0 {
+                    coupling.mantle_resistance() / total
+                } else {
+                    1.0
+                };
+                mantle += k_mantle * towards * v * share;
+                bending_power += k_mantle * towards * v * (1.0 - share);
+            }
+        }
+        result.megathrust_capped = capped as f64 / cells.max(1) as f64;
+        result.megathrust_pair = if bending_sum > 0.0 {
+            pair_sum / bending_sum
+        } else if coupling.bending_convergence {
+            1.0
+        } else {
+            0.0
+        };
+        let total = bending_power + drag + mantle;
+        result.bending_power_share = if total > 0.0 {
+            bending_power / total
+        } else {
+            0.0
+        };
     }
 }
 
@@ -1402,6 +1611,8 @@ mod tests {
         let mut on = reference_params();
         on.lithosphere.bending_share = 1.0;
         on.lithosphere.bending_scale = 3.0;
+        // The whole pair (the megathrust's limit is tested in `megathrust_limits_the_pair`).
+        on.lithosphere.megathrust = false;
         let mut off = on.clone();
         off.lithosphere.bending_convergence = false;
         let mut results = Vec::new();
@@ -1415,6 +1626,102 @@ mod tests {
         assert!(p_on > 0.0 && p_off > 0.0, "{results:?}");
         assert!(p_on - q_on < p_off - q_off, "{results:?}");
         assert!(q_on > q_off + 0.1 * (p_off - q_off).abs(), "{results:?}");
+    }
+
+    #[test]
+    fn megathrust_pair_never_exceeds_the_cap() {
+        let cap = 2e17;
+        for bending in [0.0, 1e20, 1e24, 1e27] {
+            for speed in [-1e-8, -1e-9, 0.0, 1e-12, 1e-9, 3e-9, 1e-8] {
+                let pair = megathrust_pair(bending, cap, speed);
+                assert!((0.0..=bending).contains(&pair), "{bending} {speed}");
+                assert!(
+                    pair * f64::abs(speed) <= cap * (1.0 + 1e-12),
+                    "{bending} {speed}"
+                );
+                // The whole bending below the cap.
+                if bending * f64::abs(speed) <= cap {
+                    assert_eq!(pair, bending);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn megathrust_limits_the_pair() {
+        // The bending's pair across the trench transmits at most the megathrust's strength:
+        // a weak interface pushes the overriding plate less than the whole pair, an unlimited
+        // one (a huge strength) is A as without the limit, and the rest of the bending holds
+        // the subducting plate against the mantle.
+        let mut whole = reference_params();
+        whole.lithosphere.bending_share = 1.0;
+        whole.lithosphere.bending_scale = 3.0;
+        whole.lithosphere.megathrust = false;
+        let mut huge = whole.clone();
+        huge.lithosphere.megathrust = true;
+        huge.lithosphere.megathrust_strength = 1e30;
+        let mut weak = huge.clone();
+        weak.lithosphere.megathrust_strength = 1e10;
+        let mut off = whole.clone();
+        off.lithosphere.bending_convergence = false;
+        let mut speeds = Vec::new();
+        let mut simulations = Vec::new();
+        for params in [whole, huge, weak, off] {
+            let mut simulation = one_sided_trench(params);
+            let mantle = vec![DVec3::ZERO; simulation.mesh.len()];
+            simulation.update_plate_velocities(&mantle);
+            speeds.push(trench_speeds(&simulation));
+            simulations.push(simulation);
+        }
+        let close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1e-6);
+        assert!(
+            close(speeds[0].0, speeds[1].0) && close(speeds[0].1, speeds[1].1),
+            "{speeds:?}"
+        );
+        // The weak interface: less push on the overriding plate, more convergence.
+        let (p_weak, q_weak) = speeds[2];
+        let (p_whole, q_whole) = speeds[0];
+        assert!(q_weak < q_whole, "{speeds:?}");
+        assert!(p_weak - q_weak > p_whole - q_whole, "{speeds:?}");
+        // The force the pair transmits stays within the cap, at every trench cell, in the
+        // deformation's couplings (exactly) and in the torque balance (to the tolerance).
+        let simulation = &simulations[2];
+        let balance = simulation.force_balance.as_ref().unwrap();
+        let cap = 1e10 * simulation.boundary_length_per_cell();
+        let mut capped = 0;
+        for (index, boundary) in balance.boundaries.iter().enumerate() {
+            let (_, bending) = simulation.slab_resistances(boundary);
+            if bending <= 0.0 {
+                continue;
+            }
+            let r = simulation.mesh.vertex(boundary.cell);
+            let u = (simulation.plates[boundary.plate as usize].angular_velocity
+                - simulation.plates[boundary.other as usize].angular_velocity)
+                .cross(r)
+                .dot(boundary.normal)
+                * simulation.params.planet_radius
+                / SECONDS_PER_MYR;
+            let pair = balance.bending_pair[index];
+            assert!((0.0..=bending).contains(&pair));
+            assert!(pair * u.abs() <= cap * (1.0 + 1e-9), "{pair} {u} {cap}");
+            capped += usize::from(pair < bending);
+        }
+        assert!(capped > 0);
+        let diagnostics = simulation.lithosphere_diagnostics();
+        assert!(diagnostics.megathrust_capped > 0.0 && diagnostics.megathrust_pair < 1.0);
+        // Without the limit, no cell is capped.
+        let whole = simulations[0].lithosphere_diagnostics();
+        assert_eq!(whole.megathrust_capped, 0.0);
+        assert_eq!(whole.megathrust_pair, 1.0);
+        assert!(
+            simulations[0]
+                .force_balance
+                .as_ref()
+                .unwrap()
+                .bending_pair
+                .is_empty()
+        );
+        let _ = p_weak;
     }
 
     #[test]
