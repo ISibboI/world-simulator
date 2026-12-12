@@ -536,3 +536,112 @@ at 1, mafic at 0, restite at its mass-balance silica for its degree (source 66.6
   Moho (the stabilising effect of differentiation is missing; pre-existing).
 - No global restite ledger; conservation is verified by unit tests.
 - Columns are ~110 km cell means; layer temperatures at their middle on a linear geotherm.
+
+## 12. Re-run after the merge with main (#269's hot early mantle; Sebastian 2026-12-12)
+
+Main (e752a0b, with #269: mantle potential temperature 1550 °C at epoch 0, crust and mantle
+radiogenic heat decaying from 3.70× today's at 4.0 Ga) was merged into #266 (6aa63d2) and #270
+(206250c, codec v23). All tables above predate it. Evaluation: `evaluation-merged.md`; tables:
+`table-merged.md`.
+
+**Runs:** 8 seeds × 1000 Myr as rs (`--duration 1000 --snapshot-interval 100 --cell-dump`,
+GitHub runners): **mg** = 206250c (#270 merged), **bm** = 6aa63d2 (#266 merged with main, the
+baseline), **main-mm** = e752a0b (main now), against the pre-merge **rs** (bce6bd6) and the old
+main of §11. For the hot early phase, 8 seeds × 300 Myr with snapshots and dumps every 25 Myr
+(`mg-early`, `bm-early`, `rs-early`; same state hashes as the long runs at the shared
+snapshots). Per-seed means over 500–1000 Myr, exact Mann–Whitney U and Wilcoxon paired by
+seed, Holm over the metrics of one comparison (tools: `metric_tests.py`, `volume_tests.py`,
+`analyse.py`, `restite_extra.py`, `early_phase.py`). No code changed: no merge bug was found.
+
+| 500–1000 Myr | old main | main-mm | bm (#266+main) | rs (#270 before) | **mg (#270 after)** |
+|---|---|---|---|---|---|
+| felsic melt moved up, Gt/yr | – | – | – | 2.08 | **4.01** |
+| … at the largest melt fraction / from restite | – | – | – | 1.11 / 0.37 | **3.07 / 0.71** |
+| tonalite from foundering eclogite ("mafic melt"), Gt/yr | – | – | – | 0.19 | **0.77** |
+| continental volume at 1000 Myr | −3.4% | −1.8% | −5.1% | −10.5% | **+0.7%** |
+| felsic fraction of continental crust | 0.608¹ | 0.573¹ | 0.610 | 0.642 | **0.590** |
+| eclogite foundering (of it continental), Gt/yr | 1.36 | 3.56 | 3.82 (2.47) | 1.79 (1.70) | **3.41 (2.42)** |
+| bottom layer felsic (dumps; by its mass) | – | – | – | 0.40 (0.34) | **0.42 (0.41)** |
+| … of it restite / fertile (by mass) | – | – | – | 0.27 / 0.07 | **0.39 / 0.03** |
+| bottom layer silica index (by mass) | – | – | – | 0.25 | **0.28** (seeds 0.18–0.38) |
+| restite in continental crust (0 / 500 / 1000 Myr) | – | – | – | 0.078 / 0.18 / 0.23 | **0.078 / 0.27 / 0.33** |
+| top layer felsic at 1000 Myr | – | – | – | 0.81 | **0.75** |
+| continental crust > 50 / > 60 km, % of cells | 0.82 / 0.028 | 0.86 / 0.033 | 0.45 / 0.009 | 0.40 / 0.018 | **0.81 / 0.014** |
+| > 70 km / at the 75 km cap, % of cells | 0.0003 / 0 | 0.0001 / 0 | 0 / 0 | 0.005 / 0.001 | **0.005 / 0.001** |
+| thickest column, km | 58.6 | 58.2 | 55.6 | 64.3 | **66.4** |
+| plateau episodes: seeds with > 500 cells > 50 km | 8 | 8 | 7 | 6 | **8** |
+| highest land, m | 2903 | 2237 | 2452 | 3437 | **2882** |
+| sea level (dry offset), m | 836 | 1216 | 1217 | 787 | **1247** |
+| land % | 21.4 | 18.8 | 21.2 | 21.8 | **19.4** |
+| Moho of continental crust / of crust > 50 km, °C | – | – | – | 586 / 811 | **909 / 1176** |
+| carbon closure residual, mol (snapshots with a ledger residual) | 1.3e8 (0) | 1.5e8 (0) | 1.5e8 (0) | 1.3e8 (0) | **1.7e8 (0)** |
+| runtime (GitHub), s | 1112 | 1173 | 1360 | 1340 | **1429** |
+
+¹ main has no felsic fraction (continental-type share × 0.63).
+
+**Hot early phase (0–300 Myr, mg-early; rs-early and bm-early in `table-merged.md`)**
+
+| t, Myr | 25 | 100 | 200 | 300 | (400) | (1000) |
+|---|---|---|---|---|---|---|
+| T_p, °C | 1551 | 1550 | 1547 | 1542 | 1538 | 1502 |
+| Moho of continental crust, °C (rs) | 873 (512) | 971 (536) | 955 (544) | 988 (583) | 1027 | 827 |
+| Moho of crust > 50 km, °C (rs) | 1031 (662) | 1222 (719) | 1257 (812) | 1284 (887) | 1316 | 1092 |
+| felsic melt moved up, Gt/yr (rs) | 2.2 (0.0) | 4.5 (0.6) | 6.4 (1.8) | 9.9 (3.8) | 9.3² | 2.5² |
+| tonalite from foundering eclogite, Gt/yr | 0.17 | 0.69 | 1.59 | 2.69 | 1.74² | 0.61² |
+| eclogite foundering, Gt/yr (bm, rs) | 0.9 (0.6, 0.04) | 1.7 (3.3, 1.2) | 4.2 (5.7, 3.0) | 5.8 (9.5, 3.8) | 5.0² | 3.2² |
+| continental volume vs t = 0 (bm, rs) | −0.1% | −1.3% (−1.6, −1.6) | −0.9% (−2.2, −3.7) | −0.6% (−3.5, −6.3) | −0.8% | +0.7% |
+| bottom layer restite (cont., log) | 0.20 | 0.21 | 0.23 | 0.27 | 0.32 | 0.40 |
+
+² From the 1000 Myr runs (rates over the last 100 Myr).
+
+**Results**
+- **The merge changed the thermal regime, not the mechanics.** All differences from rs that
+  survive Holm are the Moho temperatures (+320 K for continental crust, +370 K for thick crust),
+  the melt at the largest melt fraction, the tonalite from foundering eclogite, the bottom
+  layer's fertile share, the felsic fraction, the volume and the sea level (main's). Against its
+  own baseline (bm) #270 differs as before the merge: thicker columns (66 against 56 km;
+  > 70 km 0.005% against 0) and more volume (+6%); foundering is the same (3.4 against 3.8
+  Gt/yr, p = 0.65).
+- **Where the heat comes from:** for 35 km of continental crust at 4.0 Ga the steady geotherm
+  gives 10 + 483 K (basal heat flow scaled with T_p 1550 °C) + 422 K (crustal heat, 3.70×
+  today's 114 K) ≈ 915 °C, as logged (873–971 °C); before the merge 10 + 420 + 114 ≈ 544 °C
+  (logged 536 °C). The crustal heat factor is the larger part (+310 K), the mantle +60 K. The
+  implied surface heat flow of normal continental crust is ~150 mW/m² at 4.0 Ga and ~110 at
+  3.0 Ga.
+- **The early phase is a self-limiting differentiation pulse, not a runaway.** Felsic melting
+  rises to ~9–10 Gt/yr at 300–400 Myr and falls to 2.5 Gt/yr by 1000 Myr as the lower crust
+  runs out of fertile material (bottom layer fertile 0.03, restite 0.20 → 0.40) and the heat
+  decays. About 30% of the continental mass passes once through melt in 1 Gyr (13% before the
+  merge). Foundering grows to 5–6 Gt/yr at 250–400 Myr and settles at ~3.4; the foundered
+  eclogite gives back up to 2.7 Gt/yr of tonalite (~1 km³/yr, TTG-like: Rapp & Watson 1995;
+  delamination-driven TTG recycling, Johnson et al. 2014). The volume does not collapse
+  (−1.3% at worst at 100 Myr, largest drop of any seed in 25 Myr 1.5%, less than rs's 2.4% and
+  bm's 2.0%) and ends +0.7% — #270 now keeps more continental volume than bm, main and old
+  main. No plateau runaway: > 70 km stays ≤ 0.005% of cells, at the cap ≤ 0.002%.
+- **But the temperatures are at or above the hot end.** A continental Moho of 870–1030 °C
+  averaged over all continental crust for 600 Myr (and 1150–1320 °C under crust > 50 km) means
+  granulite-to-UHT conditions in the whole lower crust, not only in orogens; Archean granulite
+  terranes record mostly 750–950 °C, UHT only locally. Two missing processes would buffer it:
+  (1) the heat-producing elements go up with the felsic melt (the heat here reads the column's
+  bulk felsic mass with a fixed depth profile), which cools the Moho as crust differentiates
+  (Sandiford & McLaren 2002; the stabilising mechanism of cratons); (2) the melt's latent and
+  advected heat. In addition, main's crustal heat (#269) applies the bulk silicate Earth's
+  factor 3.70 to crust of today's heat production (0.9 µW/m³ → 3.3 µW/m³ at 4.0 Ga); Archean
+  provinces have ~0.5–0.6 µW/m³ today (Jaupart & Mareschal), ~1.2–1.5 µW/m³ at 3 Ga. Above
+  950 °C the model's melt fraction stays at 0.5 and degree-0.5 restite does not melt further,
+  so the hottest columns melt less than real crust would (they would be buffered by melting).
+- **Restite:** a third of continental crust (0.33 by mass) is restite at 1000 Myr (half of its
+  felsic part); the bottom layer is 0.41 felsic by mass, 0.39 of it restite, silica index 0.28
+  — at the top edge of the accepted 0.34–0.40, still an Earth-like silica level. The top layer
+  becomes less felsic (0.75 against 0.81) because more tonalite from foundering eclogite and
+  more restite are stacked into it.
+- **Conservation:** carbon closure ~1e8 mol, no snapshot with a crust-ledger residual ≥ 0.005
+  Gt/yr, as before. Runtime +7% against rs (n.s.).
+
+**Caveats**
+- Grid: Moho temperatures are cell means of ~110 km columns on a steady geotherm with a lag;
+  thick-crust statistics rest on 0.4–2% of the cells.
+- The early-phase rates are averages over 25 Myr snapshots; the 1000 Myr runs average over 100
+  Myr (consistent: identical state hashes).
+- The heat model is shared by bm and main: the high temperatures are not specific to #270, but
+  #270 is where they turn into melt.
