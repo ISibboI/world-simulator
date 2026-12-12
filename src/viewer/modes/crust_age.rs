@@ -429,6 +429,11 @@ mod tests {
             eruptions: 0.0,
             activity: 0,
             sea_floor_age: age,
+            top_felsic: f32::NAN,
+            bottom_felsic: f32::NAN,
+            bottom_depletion: f32::NAN,
+            bottom_restite: f32::NAN,
+            moho_temperature: f32::NAN,
         }
     }
 
@@ -521,6 +526,11 @@ mod tests {
             cell(20.0, Kind::Transitional, 0),
             CellInfo {
                 sea_floor_age: f32::NAN,
+                top_felsic: f32::NAN,
+                bottom_felsic: f32::NAN,
+                bottom_depletion: f32::NAN,
+                bottom_restite: f32::NAN,
+                moho_temperature: f32::NAN,
                 ..cell(20.0, Kind::Oceanic, 0)
             },
         ];

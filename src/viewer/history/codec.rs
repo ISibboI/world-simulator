@@ -2,8 +2,8 @@
 //! encoding of a frame as a keyframe or as the difference to the previous one, compressed with
 //! lz4 ([`encode`], [`decode`]).
 //!
-//! Each attribute of [`CellInfo`] becomes a channel of 1 or 2 bytes per cell (66 bytes per cell
-//! instead of 176, see [`CHANNELS`]). A 2-byte channel is stored as two planes, the low bytes of
+//! Each attribute of [`CellInfo`] becomes a channel of 1 or 2 bytes per cell (72 bytes per cell
+//! instead of 196, see [`CHANNELS`]). A 2-byte channel is stored as two planes, the low bytes of
 //! all cells and then the high bytes, so that the high bytes, which rarely change, form long runs.
 //! A delta frame is the byte-wise difference (wrapping) of its planes to those of the previous
 //! frame: zero where nothing changed. lz4 then compresses the runs.
@@ -52,8 +52,8 @@ impl Code {
 }
 
 /// The channels in the order of the planes: the attributes of [`CellInfo`] in its order, except
-/// the melt term of the strength (#216), appended last.
-const CHANNELS: [Code; 44] = [
+/// the melt term of the strength (#216), which follows the sea-floor age.
+const CHANNELS: [Code; 49] = [
     // Elevation: 1 m, ±32 km.
     Code::Signed(1.0),
     // Crust thickness: 10 m, up to 655 km.
@@ -145,6 +145,15 @@ const CHANNELS: [Code; 44] = [
     Code::Unsigned(0.25),
     // Melt term of the lithosphere strength (#216; a share, as the other terms).
     Code::Share,
+    // Felsic fraction of the top and bottom crust layers (#267).
+    Code::Share,
+    Code::Share,
+    // Moho temperature: 0.5 K, ±16000 °C.
+    Code::Signed(0.5),
+    // Depletion of the bottom crust layer (#267).
+    Code::Share,
+    // Restite fraction of the bottom crust layer (#267).
+    Code::Share,
 ];
 
 /// The channels of the integer attributes: plate, flags, drainage and climate class.
@@ -224,6 +233,11 @@ fn attributes(cell: &CellInfo) -> [f32; CHANNELS.len()] {
         0.0,
         cell.sea_floor_age,
         cell.strength_melt,
+        cell.top_felsic,
+        cell.bottom_felsic,
+        cell.moho_temperature,
+        cell.bottom_depletion,
+        cell.bottom_restite,
     ]
 }
 
@@ -447,6 +461,11 @@ impl Planes {
                     activity: u32::from(values[ACTIVITY]),
                     sea_floor_age: value(42),
                     strength_melt: value(43),
+                    top_felsic: value(44),
+                    bottom_felsic: value(45),
+                    moho_temperature: value(46),
+                    bottom_depletion: value(47),
+                    bottom_restite: value(48),
                 }
             })
             .collect()
@@ -471,8 +490,9 @@ pub struct State {
 }
 
 /// Version of the format, the first byte of every frame (21: channel 7 holds the continental
-/// strength term of #214 instead of the thinning term; 22: channel 43, the melt term of #216).
-const VERSION: u8 = 22;
+/// strength term of #214 instead of the thinning term; 22: channel 43, the melt term of #216;
+/// 23: channels 44–48, the crust layers and the Moho temperature of #267).
+const VERSION: u8 = 23;
 /// Bytes per plate: its rotation (angular velocity), id and orientation.
 pub const PLATE_BYTES: usize = 32;
 /// Bytes before the compressed part: version, kind, time, cells, plates and the global state
@@ -714,6 +734,15 @@ mod tests {
             } else {
                 x * 0.37 % 600.0
             },
+            top_felsic: (index % 11) as f32 / 10.0,
+            bottom_felsic: (index % 5) as f32 / 4.0,
+            bottom_depletion: (index % 7) as f32 / 6.0,
+            bottom_restite: (index % 9) as f32 / 8.0,
+            moho_temperature: if index.is_multiple_of(4) {
+                f32::NAN
+            } else {
+                300.0 + 1.3 * x
+            },
         }
     }
 
@@ -735,6 +764,15 @@ mod tests {
             (original.crust_thickness, decoded.crust_thickness, 5.0),
             (original.age, decoded.age, 0.125),
             (original.sea_floor_age, decoded.sea_floor_age, 0.125),
+            (original.top_felsic, decoded.top_felsic, 0.5 / 254.0),
+            (original.bottom_felsic, decoded.bottom_felsic, 0.5 / 254.0),
+            (
+                original.bottom_depletion,
+                decoded.bottom_depletion,
+                0.5 / 254.0,
+            ),
+            (original.bottom_restite, decoded.bottom_restite, 0.5 / 254.0),
+            (original.moho_temperature, decoded.moho_temperature, 0.25),
             (original.sediment, decoded.sediment, 0.5),
             (original.orogenic, decoded.orogenic, 0.5 / 254.0),
             (original.rifted, decoded.rifted, 0.5 / 254.0),
@@ -875,7 +913,7 @@ mod tests {
         for (original, decoded) in original.iter().zip(&decoded) {
             assert_close(original, decoded);
         }
-        assert_eq!(BYTES_PER_CELL, 66);
+        assert_eq!(BYTES_PER_CELL, 72);
     }
 
     #[test]

@@ -286,7 +286,7 @@ impl Simulation {
         let continental = (1.0 - weight) * scale * self.params.eclogite.continental_basal_heat_flow;
         let eclogite = &self.params.eclogite;
         let thickness = crust.thickness.max(0.0);
-        let felsic = thickness * crust.felsic.clamp(0.0, 1.0);
+        let felsic = thickness * crust.felsic();
         let factor = self.crust_heat_factor();
         [
             oceanic,

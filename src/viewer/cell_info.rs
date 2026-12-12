@@ -11,7 +11,7 @@ use crate::tectonics::{self, BoundaryClass, SeismicSource, VolcanicSource};
 /// Per-cell attributes of a surface state, sent with every update next to the vertices.
 ///
 /// Everything is stored as 32-bit values, so that an array of them can be sent as one byte
-/// buffer (to the page on the web) and read back without parsing: 176 bytes per cell, 7.2 MB
+/// buffer (to the page on the web) and read back without parsing: 196 bytes per cell, 8.0 MB
 /// per update at the default 6 subdivisions (41k cells).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -125,6 +125,19 @@ pub struct CellInfo {
     /// #248), or NaN if its crust has none. Unlike [`CellInfo::age`], the thermal age of the
     /// lithosphere, mixtures with continental crust keep the age of their oceanic part.
     pub sea_floor_age: f32,
+    /// Felsic mass fraction of the top and the bottom layer of the crust (#267, see
+    /// [`crate::tectonics::Crust::layers`]; the same for crust of one layer).
+    pub top_felsic: f32,
+    pub bottom_felsic: f32,
+    /// Degree of melting of the bottom layer's restite (#267, see
+    /// [`crate::tectonics::Layers::depletion_of`]).
+    pub bottom_depletion: f32,
+    /// Restite fraction of the bottom layer (#267, see
+    /// [`crate::tectonics::Layers::restite_of`]).
+    pub bottom_restite: f32,
+    /// Temperature at the base of the crust in °C (#267, see
+    /// [`crate::tectonics::Crust::moho_temperature`]), NaN where it is not known yet.
+    pub moho_temperature: f32,
 }
 
 /// What water a cell holds (see [`CellInfo::water_body`]).
@@ -687,6 +700,11 @@ pub fn cell_infos(planet: &Planet) -> Vec<CellInfo> {
                     activity.eruption_source[index],
                 ),
                 sea_floor_age: crust.sea_floor_age(time).map_or(f32::NAN, |age| age as f32),
+                top_felsic: crust.layers.top_felsic() as f32,
+                bottom_felsic: crust.layers.bottom_felsic() as f32,
+                bottom_depletion: crust.layers.bottom_depletion() as f32,
+                bottom_restite: crust.layers.bottom_restite() as f32,
+                moho_temperature: crust.moho_temperature as f32,
             }
         })
         .collect()
@@ -740,13 +758,14 @@ pub struct Row {
 
 /// The labels of the rows, always all of them in this order, so that the widget does not
 /// change its layout from cell to cell.
-pub const ROW_LABELS: [&str; 25] = [
+pub const ROW_LABELS: [&str; 26] = [
     "Position",
     "Elevation",
     "Surface",
     "Plate",
     "Boundary",
     "Crust",
+    "Crust layers",
     "Age",
     "Sediment",
     "Orogeny",
@@ -812,7 +831,7 @@ pub fn format_rows(
     longitude: f64,
 ) -> Vec<Row> {
     let land = !info.is_sea();
-    let values: [Option<String>; 25] = [
+    let values: [Option<String>; 26] = [
         Some(format_position(latitude, longitude)),
         Some(format!("{:.0} m", info.elevation)),
         Some(format_surface(info)),
@@ -828,6 +847,30 @@ pub fn format_rows(
             info.crust_type().label(),
             info.crust_thickness / 1000.0
         )),
+        // The felsic fraction of the top and bottom layer, the bottom layer's depletion and the
+        // Moho temperature (#267).
+        info.top_felsic.is_finite().then(|| {
+            let mut layers = if (info.top_felsic - info.bottom_felsic).abs() < 0.005 {
+                format!("{:.2} felsic", info.top_felsic)
+            } else {
+                format!(
+                    "{:.2} over {:.2} felsic",
+                    info.top_felsic, info.bottom_felsic
+                )
+            };
+            // The bottom layer's restite and its degree of melting where it has any.
+            if info.bottom_restite > 0.005 {
+                layers += &format!(
+                    " ({:.2} restite, {:.2} melted)",
+                    info.bottom_restite, info.bottom_depletion
+                );
+            }
+            if info.moho_temperature.is_finite() {
+                format!("{layers}, base {:.0} °C", info.moho_temperature)
+            } else {
+                layers
+            }
+        }),
         // Oceanic crust: the age of the sea floor (#248); else the lithosphere's thermal age.
         if info.is_oceanic() && info.sea_floor_age.is_finite() {
             // The lithosphere's thermal age too where mixing made them differ clearly.
@@ -1360,6 +1403,11 @@ mod tests {
                 Some(VolcanicSource::Arc),
             ),
             sea_floor_age: f32::NAN,
+            top_felsic: f32::NAN,
+            bottom_felsic: f32::NAN,
+            bottom_depletion: f32::NAN,
+            bottom_restite: f32::NAN,
+            moho_temperature: f32::NAN,
         }
     }
 
@@ -1483,6 +1531,11 @@ mod tests {
             crust_thickness: 7000.0,
             age: 42.4,
             sea_floor_age: 42.4,
+            top_felsic: f32::NAN,
+            bottom_felsic: f32::NAN,
+            bottom_depletion: f32::NAN,
+            bottom_restite: f32::NAN,
+            moho_temperature: f32::NAN,
             orogenic: 0.0,
             since_orogeny: f32::NAN,
             strength_thermal: 0.6,
@@ -1619,6 +1672,11 @@ mod tests {
         let hybrid = CellInfo {
             age: 310.0,
             sea_floor_age: 80.0,
+            top_felsic: f32::NAN,
+            bottom_felsic: f32::NAN,
+            bottom_depletion: f32::NAN,
+            bottom_restite: f32::NAN,
+            moho_temperature: f32::NAN,
             ..ocean()
         };
         assert_eq!(
@@ -1733,7 +1791,7 @@ mod tests {
     #[test]
     fn cell_info_is_whole_words() {
         // The web version sends it as u32 words.
-        assert_eq!(std::mem::size_of::<CellInfo>(), 176);
+        assert_eq!(std::mem::size_of::<CellInfo>(), 196);
         assert_eq!(std::mem::align_of::<CellInfo>(), 4);
     }
 
