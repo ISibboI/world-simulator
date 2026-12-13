@@ -1968,7 +1968,30 @@ mod tests {
         use crate::viewer::history::codec::Planes;
         // Seed 1: lakes on the model's lake ice after STEPS (seed 0 has no lakes yet with #213's
         // start; today's continents, #208, for land enough to hold lakes).
-        let cli = crate::today_like_cli(&["--subdivisions", "4", "--seed", "1"]);
+        let cli = crate::today_like_cli(&[
+            "--subdivisions",
+            "4",
+            "--seed",
+            "1",
+            // The mantle coupling of #208 step 2 off: the lakes of this seed and step count
+            // are those of the phase 3 dynamics.
+            "--set",
+            "lithosphere.column=0",
+            "--set",
+            "lithosphere.viscosity=0",
+            "--set",
+            "lithosphere.lid=0",
+            "--set",
+            "lithosphere.arc_melt=0",
+            "--set",
+            "lithosphere.bending_convergence=0",
+            "--set",
+            "lithosphere.bending_absolute=0",
+            "--set",
+            "lithosphere.bending_scale=1",
+            "--set",
+            "lithosphere.mantle_scale=1",
+        ]);
         let mut planet = crate::build_planet(&cli).unwrap();
         for _ in 0..STEPS {
             planet.step(cli.dt);

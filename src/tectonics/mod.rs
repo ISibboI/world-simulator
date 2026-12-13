@@ -49,6 +49,7 @@ mod generation;
 mod kernels;
 mod layers;
 mod ledger;
+mod lithosphere;
 mod mantle;
 mod matching;
 mod polarity;
@@ -73,6 +74,7 @@ pub use events::{
 pub use generation::InitialConfiguration;
 pub use layers::{Layers, MAX_LAYERS, Placement};
 pub use ledger::{Alteration, AlteredCarbonFlows, CarbonateFlows, MarbleFlows, MassLedger};
+pub use lithosphere::LithosphereParams;
 pub use mantle::{MantleParams, Plume};
 pub use matching::{MatchingParams, MatchingStatistics};
 pub use sheet::{SheetParams, SheetStatistics};
@@ -83,6 +85,7 @@ pub use weak_zones::{MIN_STRENGTH, combine_strength, fabric_strength, thermal_st
 
 use boundaries::{METASEDIMENT_DENSITY, ResolvedBoundaries, pair_key};
 use generation::*;
+use lithosphere::{Lid, SubductionCriterion};
 
 pub(crate) use crate::hash::{HashMap, HashSet};
 
@@ -267,7 +270,9 @@ pub struct TectonicParams {
     pub max_slab_length: f64,
     /// Speed (cm/yr) at which slab resistance balances full slab pull of reference-age
     /// lithosphere: the fastest that slab pull alone can move a plate towards its trench
-    /// relative to the mantle. Earth's fastest subducting plates move at ~8–10 cm/yr.
+    /// relative to the mantle. Earth's fastest subducting plates move at ~8–10 cm/yr. With the
+    /// scales of the present-day calibration (`lithosphere.bending_scale`,
+    /// `lithosphere.mantle_scale`) other than 1, it is the speed at the unscaled coefficients.
     pub slab_sinking_speed: f64,
     /// A decaying slab shorter than this (m) has broken off: the trench stops acting.
     pub min_slab_length: f64,
@@ -351,6 +356,8 @@ pub struct TectonicParams {
     pub eclogite: EclogiteParams,
     /// Radiogenic heat and the mantle temperature (see [`thermal`], #208 phase 3).
     pub thermal: ThermalParams,
+    /// How the plates respond to the mantle temperature (see [`lithosphere`], #208 step 2).
+    pub lithosphere: LithosphereParams,
     /// How plates are matched to cells.
     pub matching: MatchingParams,
     /// Rifting, subduction initiation and suturing.
@@ -442,6 +449,7 @@ impl Default for TectonicParams {
             volcanism: VolcanismParams::default(),
             eclogite: EclogiteParams::default(),
             thermal: ThermalParams::default(),
+            lithosphere: LithosphereParams::default(),
             matching: MatchingParams::default(),
             events: PlateEventParams::default(),
             polarity_memory: 20.0,
@@ -477,6 +485,9 @@ impl TectonicParams {
         }
         if let Some(name) = name.strip_prefix("thermal.") {
             return self.thermal.set(name, value);
+        }
+        if let Some(name) = name.strip_prefix("lithosphere.") {
+            return self.lithosphere.set(name, value);
         }
         let field = match name {
             "matching.distinct" => {
@@ -1105,7 +1116,7 @@ impl Simulation {
             .collect();
 
         let mantle = mantle::MantleFlow::new(params.mantle.clone());
-        let thermal = thermal::MantleThermal::new(&params.thermal);
+        let thermal = thermal::MantleThermal::new(&params);
         let dynamic_topography = vec![0.0; mesh.len()];
         let mut simulation = Self {
             dynamic_topography,
@@ -2819,7 +2830,8 @@ mod tests {
         let mut simulation = simulation(6);
         simulation.initialize_altered_carbon(1.0e6, 10.0, DEPTH, CATIONS);
         let start = simulation.altered_carbon_inventory();
-        for _ in 0..6 {
+        // 10 steps: with the default drag (#275) this seed's first slab sinks in step 7.
+        for _ in 0..10 {
             simulation.step(1.0);
             simulation.alter_sea_floor(1e18, 10.0, DEPTH, CATIONS);
         }
@@ -3057,7 +3069,10 @@ mod tests {
         // still subducts.
         let ocean = crust(&simulation, oceanic);
         assert!((ocean.sediment - keep).abs() < 1e-6, "{}", ocean.sediment);
-        assert!(!ocean.resists_subduction(), "{ocean:?}");
+        assert!(
+            !ocean.resists_subduction(simulation.criterion()),
+            "{ocean:?}"
+        );
         assert!(simulation.metamorphosed.1 > 0.0);
     }
 
