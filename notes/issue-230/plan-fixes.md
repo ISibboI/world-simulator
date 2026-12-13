@@ -66,7 +66,8 @@ Physics:
   `(h₀/h)²` of `sheet_strength` (hot thick crust), and fast shortening near collisions (where
   the sheet takes up ~40 % of the convergence at ≥ 10⁻¹⁵ s⁻¹) still marks it.
 - The orogeny record and the sheet statistics: the `orogeny` time stamp stays as it is (inside
-  the marked branch); the logged sheet shortening keeps counting all shortening.
+  the marked branch); the logged sheet shortening keeps counting all shortening (the counters
+  move above the rate test).
 
 Alternative considered: a net (time-averaged) shortening criterion. It needs a new per-sample
 state carried with the crust (mixing, splitting), and at the measured coherence it would remove
@@ -79,15 +80,26 @@ Now (`apply_additions_inner`): every continental sample of a collision band that
 ≥ 1 % of its column (`MIN_OROGENIC_STRAIN`) and is thicker than 35 km gets the full deficit 1
 (`mark_orogeny`). The band is ~(N+1) cells wide (600 / 720 / 960 km at 6 / 5 / 4 subdivisions).
 
-Fix (switch `collision_orogeny_strain`, default 1; 0 restores): the deficit grows by the
-thickening strain ε = Δh / h (thickness before the addition), at most to 1, the same law as the
-sheet's own shortening (`orogenic += strain`): a column doubled at the contact is fully
-reworked, a ring that thickens by 2 % gets 0.02. The orogeny time stamp (`orogeny`, the record
-used for marble reheating and the display) is still set under the old conditions (≥ 1 % in a
-band, > 35 km). The 35 km condition is kept for the deficit too (crust thickened to less than
-normal thickness is not an orogen). The lower plate's leading edge (`mark_lower_plate_fronts`,
+Fix (switch `collision_orogeny_strain`, default 1; 0 restores): the same law as the sheet's own
+shortening after (b). Per call of `apply_additions` (one substep of length dt), the crust each
+sample receives from collisions is summed over all additions and band passes; the deficit then
+grows by the thickening strain ε = Δh / h (thickness before the call), at most to 1, **where
+ε / dt ≥ `sheet.orogenic_min_rate`** (10⁻¹⁵ s⁻¹ = 3.2 % per Myr). A column doubled at the
+contact is fully reworked; an outer ring thickening by 1 % per Myr gets nothing (it weakens
+through its thicker crust). The rate test matters: without it, outer rings thickening by
+~2 %/Myr would still saturate against the 200 Myr healing (ε̇τ ≈ 4) in any collision longer
+than ~50 Myr, which is probably why F3 alone did nothing. (F3 also divided by the thickness
+after the addition, so its numbers do not stand for this law.) The old rule's 1 % per addition
+is a rate threshold that depends on the substep length (~3·10⁻¹⁶ s⁻¹ at 1 Myr, lower with
+substeps); the new one does not. The orogeny time stamp (`orogeny`, the record used for marble
+reheating and the display) is still set under the old conditions (≥ 1 % in a band, > 35 km).
+The 35 km condition is dropped for the deficit, as in the sheet's marking (review). Within a
+call, later additions no longer see the deficit of earlier ones in their band weights (one
+substep; no order dependence). The lower plate's leading edge (`mark_lower_plate_fronts`,
 one ring) and sutures keep the full mark: there the lithosphere is bent, thrust and underthrust
-(large strain).
+(large strain). Both are one or two cells wide, so their marked width grows with the cell size
+(review); the diagnostic below measures how much they add before deciding whether to mark
+them by cell average.
 
 Physics: the thermotectonic deficit stands for lithosphere reworked by deformation (thinned,
 heated, delaminated mantle lithosphere, fabrics); strain softening saturates over strains of
@@ -105,8 +117,11 @@ belt); the attribution runs below check this.
 In `deform_plates`, the strain estimate requires at least three neighbours in the plate and a
 well-conditioned normal matrix: det ≥ 0.1·(tr/2)², the test `gradient` already uses (switch
 `sheet.strain_conditioning`, default 1). Samples failing it get no strain rate (like slivers,
-which the code already treats as having "no meaningful strain"). Numerical fix, no physics
-change.
+which the code already treats as having "no meaningful strain"). Two neighbours 60° or 120°
+apart still pass, so no extra neighbour rule is needed. It is a numerical fix, but the spikes
+fed back into the physics (power-law softening of the next step's viscosity, the deficit, the
+heating by stretching and the rift fabric at single samples, the seismicity and the area
+statistics), so it is measured as a variant of its own and (a), (b) against it.
 
 ## 3. Measurement
 
@@ -114,9 +129,15 @@ change.
   snapshot interval (sheet shortening below / above 10⁻¹⁵ s⁻¹, collision band, lower-plate fronts,
   sutures), so the "collision weakening extent" is measured directly. It changes nothing in the
   simulation (state hash checked against main on a short run).
-- 8 seeds × 1000 Myr, barren default start, snapshots every 100 Myr with the cell dump:
-  - s6: main (all switches 0), branch defaults, (a) only, (b) only;
-  - s4 and s5: main and branch defaults (resolution dependence).
+- Barren default start, 1000 Myr, snapshots every 100 Myr with the cell dump:
+  - s6, 16 seeds: main (all switches 0), (c), (c)+(b), all three, and all three with
+    `orogenic_min_rate` 3·10⁻¹⁶ (threshold sensitivity). (a)'s share is all − (c)+(b), since
+    (a) shares (b)'s rate;
+  - s5 and s4, 8 seeds: main and all three (resolution dependence).
+- Primary outcome: the deforming area (≥ 10⁻¹⁶ s⁻¹, of the surface and of the continent) and
+  its overlap with the high-deficit continent; the deficit metrics fall partly by construction.
+- Guards: crust > 50 km (mean and per-seed maximum: #214's plateau failure was one seed),
+  flooded continental crust, the largest continental share deforming per seed (runaways).
 - Metrics ([fixes.py](fixes.py)): area ≥ 10⁻¹⁶ and ≥ 10⁻¹⁵ s⁻¹; continental share ≥ 10⁻¹⁶;
   continental area with deficit ≥ 0.59 and ≥ 0.9, mean deficit; deficit added per source
   (diagnostic); cells ≥ 10⁻¹³ s⁻¹ and the largest strain rate; T_p; continental area; plate
@@ -124,6 +145,17 @@ change.
 - Watch for side effects: fewer weak belts mean a stiffer sheet. Check continental thickness
   (crust > 50 km), flooded continental crust, collision convergence partitioning, breakup
   counts (stronger continents rift less?) and plate speeds.
+
+## 3b. Review
+
+Independent review: [review-plan-fixes.md](review-plan-fixes.md). Folded in: (a) uses (b)'s
+rate and the strain of the whole call, thickness before; 35 km dropped for the deficit;
+statistics count all shortening; (c) measured as its own variant; 16 seeds at s6; threshold
+sensitivity run; guards on thick crust and runaway seeds; diagnostic split into weak and rigid
+samples (rigid edge samples next to weak ones can strain ≥ 10⁻¹⁵ and still be marked). Not
+taken: a log ramp instead of the step at 10⁻¹⁵ (the rift fabric uses the same step; the
+sensitivity run checks the choice); cell-average marks for fronts and sutures (decided after
+the diagnostic).
 
 ## 4. Tests
 

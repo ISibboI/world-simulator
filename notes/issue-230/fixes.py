@@ -17,6 +17,13 @@ Metrics
 - spikes: cells per snapshot with strain rate >= 1e-13 (and the largest strain rate seen);
 - from the log: T_p (C), continental % of the surface, mean plate speed (cm/yr), RMS of plates
   > 1% (cm/yr), continental speed (cm/yr);
+- ovl: % of the deforming continental crust (>= 1e-16) with deficit >= 0.59;
+- c16_max: the largest snapshot value of c16 per seed (runaway seeds);
+- from the log also: flooded continental crust (%), crust > 50 km (% of the continental crust,
+  mean and per-seed maximum), and with the #230 diagnostic build the deficit added per source
+  (% of the surface fully weakened per 100 Myr: sheet weak/rigid samples shortening faster or
+  slower than 1e-15 1/s, collisions by strain above/below the rate, full collision marks,
+  lower-plate fronts, sutures) and the rejected strain estimates per 100 Myr;
 - stability: exit codes and run time.
 """
 import csv
@@ -61,6 +68,9 @@ def dump_metrics(path):
         "oro59": 100 * (cont & (oro >= 0.59)).sum() / nc,
         "oro90": 100 * (cont & (oro >= 0.9)).sum() / nc,
         "oro_mean": oro[cont].mean() if cont.any() else 0.0,
+        # Share of the deforming continental crust (>= 1e-16) with a deficit >= 0.59.
+        "ovl": 100 * (cont & (strain >= 1e-16) & (oro >= 0.59)).sum()
+        / max((cont & (strain >= 1e-16)).sum(), 1),
         "fresh": 100 * (cont & (orogeny > t - 100)).sum() / nc,
         "spikes": float((strain >= SPIKE).sum()),
         "max_strain": float(strain.max()),
@@ -82,6 +92,14 @@ def log_metrics(path):
                 continue
             if t is None:
                 continue
+            m = re.search(r"crust of continental origin\s+" + NUM + r"% of the surface,\s+" + NUM + r"% flooded.*?,\s+" + NUM + r"% > 50 km", line)
+            if m:
+                out[t]["flooded"] = float(m.group(2))
+                out[t]["thick50"] = float(m.group(3))
+            m = re.search(r"deficit added \(#230 diagnostic.*?sheet weak fast " + NUM + " slow " + NUM + " rigid fast " + NUM + " slow " + NUM + r" \| collision strain " + NUM + " below rate " + NUM + " full " + NUM + r" \| fronts " + NUM + " sutures " + NUM + r" \| rejected strain estimates " + NUM, line)
+            if m:
+                for k, g in zip(["d_sw_fast", "d_sw_slow", "d_sr_fast", "d_sr_slow", "d_col", "d_col_slow", "d_col_full", "d_fronts", "d_sutures", "rejected"], m.groups()):
+                    out[t][k] = float(g)
             m = re.search(r"mantle: T_p " + NUM, line)
             if m:
                 out[t]["tp"] = float(m.group(1))
@@ -103,11 +121,17 @@ def seed_metrics(d):
         for k in per[0]:
             vals = [x[k] for x in per]
             res[k] = max(vals) if k == "max_strain" else float(np.mean(vals))
+        res["c16_max"] = max(x["c16"] for x in per)
     logp = os.path.join(d, "log.txt")
     if os.path.exists(logp):
         lm = log_metrics(logp)
         rows = [v for t, v in lm.items() if T_MIN <= t <= T_MAX]
-        for k in ("tp", "cont", "speed", "v_cont", "v_rms"):
+        thick = [r["thick50"] for r in rows if "thick50" in r]
+        if thick:
+            res["thick50_max"] = max(thick)
+        for k in ("tp", "cont", "speed", "v_cont", "v_rms", "flooded", "thick50", "d_sw_fast",
+                  "d_sw_slow", "d_sr_fast", "d_sr_slow", "d_col", "d_col_slow", "d_col_full",
+                  "d_fronts", "d_sutures", "rejected"):
             vals = [r[k] for r in rows if k in r]
             if vals:
                 res[k] = float(np.mean(vals))
@@ -125,8 +149,11 @@ def seed_metrics(d):
     return res
 
 
-KEYS = ["a16", "a15", "c16", "oro59", "oro90", "oro_mean", "fresh", "spikes", "max_strain",
-        "tp", "tp_end", "cont", "speed", "v_cont", "v_rms", "t_end", "exit", "seconds"]
+KEYS = ["a16", "a15", "c16", "c16_max", "ovl", "oro59", "oro90", "oro_mean", "fresh", "spikes",
+        "max_strain", "tp", "tp_end", "cont", "flooded", "thick50", "thick50_max", "speed",
+        "v_cont", "v_rms", "d_sw_fast", "d_sw_slow", "d_sr_fast", "d_sr_slow", "d_col",
+        "d_col_slow", "d_col_full", "d_fronts", "d_sutures", "rejected", "t_end", "exit",
+        "seconds"]
 
 
 def fmt(x):
