@@ -104,6 +104,41 @@ pub(super) struct ForceBalance {
     pub(super) diagnostics: LithosphereDiagnostics,
 }
 
+/// Cell steps from a trench (beyond the overriding plate's first cell) over which the trench
+/// suction is spread (see [`Simulation::trench_suction`]): ~200–300 km at ~110 km cells.
+const SUCTION_RINGS: usize = 2;
+
+/// The trench suction of a trench cell on the overriding plate (see
+/// [`Simulation::trench_suction`]).
+#[derive(Clone, Debug)]
+pub(super) struct Suction {
+    /// The overriding plate's cells it acts on (evenly).
+    pub(super) cells: Vec<u32>,
+    /// Direction towards the trench (unit, tangent at the trench cell).
+    pub(super) towards: DVec3,
+    /// The force (N) in all.
+    pub(super) force: f64,
+    /// The coefficient (N·s/m) in all resisting the cells' motion towards the trench over the
+    /// mantle.
+    pub(super) resistance: f64,
+}
+
+impl Suction {
+    /// Per cell: the cell, the unit direction towards the trench (tangent there), the force
+    /// (N) and the resistance coefficient (N·s/m) on it.
+    pub(super) fn per_cell<'a>(
+        &'a self,
+        mesh: &'a SphereMesh,
+    ) -> impl Iterator<Item = (u32, DVec3, f64, f64)> + 'a {
+        let share = 1.0 / self.cells.len() as f64;
+        self.cells.iter().map(move |&cell| {
+            let r = mesh.vertex(cell);
+            let d = (self.towards - r * self.towards.dot(r)).normalize_or_zero();
+            (cell, d, self.force * share, self.resistance * share)
+        })
+    }
+}
+
 /// Relative tolerance (of the cap) of the megathrust's force in the iteration of the torque
 /// balance.
 const MEGATHRUST_TOLERANCE: f64 = 0.02;
@@ -352,6 +387,20 @@ impl Simulation {
             let r = self.mesh.vertex(boundary.cell);
             let force = self.boundary_force(boundary);
             driving[boundary.plate as usize] += r.cross(force) * radius;
+            // Trench suction on the overriding plate (#273), and its resistance
+            // −k ((v_q − v_mantle) · d) d, as the slab resistance below.
+            if let Some(suction) = self.trench_suction(boundary) {
+                let q = boundary.other as usize;
+                for (cell, d, force, k) in suction.per_cell(&self.mesh) {
+                    let r = self.mesh.vertex(cell);
+                    let m = r.cross(d);
+                    driving[q] += m * (force * radius);
+                    if k > 0.0 {
+                        drag[q] += outer(m, m) * (k * radius * radius);
+                        driving[q] += m * (k * radius * mantle_velocity[cell as usize].dot(d));
+                    }
+                }
+            }
             // Slab resistance −k ((v_p − v_mantle) · n) n at R r gives the torque
             // −k R² m mᵀ ω + k R (v_mantle · n) m with m = r × n.
             let (resistance, _) = self.slab_resistances(boundary);
@@ -786,6 +835,58 @@ impl Simulation {
         }
     }
 
+    /// The trench suction (#273, see [`TectonicParams::trench_suction`]) of a trench boundary
+    /// cell, on the overriding plate (`boundary.other`): `None` elsewhere, for buoyant slabs
+    /// and with the suction off.
+    ///
+    /// The force, `trench_suction × slab pull` of the slab at the cell, pulls the overriding
+    /// plate towards the trench. It is spread evenly over the overriding plate's cells within
+    /// [`SUCTION_RINGS`] cell steps of the trench (from `boundary.neighbor`): the traction of
+    /// the mantle wedge's flow acts on the base of the plate over the wedge, ~100–300 km behind
+    /// the trench, not on its edge. The trenchward motion of the overriding plate over the
+    /// mantle (the hinge's retreat, rollback) is resisted by the same fraction of the slab's
+    /// mantle resistance (see [`Self::slab_resistances`]): the retreating slab has to move
+    /// through the mantle, so the suction alone moves the plate at most as fast as the slab's
+    /// pull alone would move the subducting plate over the mantle.
+    pub(super) fn trench_suction(&self, boundary: &BoundaryCell) -> Option<Suction> {
+        let params = &self.params;
+        if params.trench_suction <= 0.0 {
+            return None;
+        }
+        let BoundaryKind::Trench { slab_age } = boundary.kind else {
+            return None;
+        };
+        let buoyancy = self.trench_slab_buoyancy(boundary, slab_age);
+        if buoyancy <= 0.0 {
+            return None;
+        }
+        let (mantle, _) = self.slab_resistances(boundary);
+        // The cells of the overriding plate within the rings, nearest first.
+        let mut cells = vec![boundary.neighbor];
+        let mut ring = 0..1;
+        for _ in 0..SUCTION_RINGS {
+            let end = cells.len();
+            for index in ring.clone() {
+                for &n in self.mesh.neighbors(cells[index]) {
+                    if self.owners[n as usize].plate == boundary.other && !cells.contains(&n) {
+                        cells.push(n);
+                    }
+                }
+            }
+            ring = end..cells.len();
+        }
+        Some(Suction {
+            cells,
+            // The normal points from the subducting plate towards the overriding one.
+            towards: -boundary.normal,
+            force: params.trench_suction
+                * params.slab_pull
+                * buoyancy
+                * self.boundary_length_per_cell(),
+            resistance: params.trench_suction * mantle,
+        })
+    }
+
     /// Boundary normals (unit, tangent, from the plate towards the other plate) smoothed over a
     /// few rings: the direction between the centroids of the two plates' cells near each
     /// boundary cell. Single mesh edges zig-zag at ±30° or more around the true normal.
@@ -1190,6 +1291,70 @@ impl Simulation {
     }
 }
 
+/// Diagnostics of the trench suction (#273) at the last torque balance, for the log.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SuctionDiagnostics {
+    /// Trench cells with suction.
+    pub cells: usize,
+    /// Mean suction per metre of trench (N/m) over them.
+    pub mean_force: f64,
+    /// Mean speed (cm/yr) of the overriding plates' sucked cells towards their trenches over
+    /// the mantle (the rollback rate), weighted by the force.
+    pub rollback: f64,
+    /// Mean net force per metre of trench (N/m) on the overriding plate towards the trench:
+    /// the suction less its resistance and the megathrust's pair.
+    pub mean_net: f64,
+}
+
+impl Simulation {
+    /// The trench suction's diagnostics at the last torque balance (see
+    /// [`SuctionDiagnostics`]).
+    pub fn suction_diagnostics(&self) -> SuctionDiagnostics {
+        let mut result = SuctionDiagnostics::default();
+        let Some(balance) = self.force_balance.as_ref() else {
+            return result;
+        };
+        let radius = self.params.planet_radius;
+        let length = self.boundary_length_per_cell();
+        let (mut force, mut rollback, mut net) = (0.0, 0.0, 0.0);
+        for (index, boundary) in balance.boundaries.iter().enumerate() {
+            let Some(suction) = self.trench_suction(boundary) else {
+                continue;
+            };
+            result.cells += 1;
+            force += suction.force;
+            let mut cell_net = 0.0;
+            for (cell, d, pull, k) in suction.per_cell(&self.mesh) {
+                let r = self.mesh.vertex(cell);
+                let v = self.plates[boundary.other as usize]
+                    .angular_velocity
+                    .cross(r)
+                    * (radius / SECONDS_PER_MYR);
+                let speed = (v - balance.mantle_velocity[cell as usize]).dot(d);
+                rollback += pull * speed;
+                cell_net += pull - k * speed;
+            }
+            // The megathrust's pair pushes the overriding plate away from the trench.
+            let r = self.mesh.vertex(boundary.cell);
+            let (_, bending) = self.slab_resistances(boundary);
+            let pair = balance.bending_pair.get(index).copied().unwrap_or(bending);
+            let convergence = (self.plates[boundary.plate as usize].angular_velocity
+                - self.plates[boundary.other as usize].angular_velocity)
+                .cross(r)
+                .dot(boundary.normal)
+                * (radius / SECONDS_PER_MYR);
+            net += cell_net - pair * convergence;
+        }
+        if result.cells > 0 {
+            let n = result.cells as f64;
+            result.mean_force = force / n / length;
+            result.mean_net = net / n / length;
+            result.rollback = rollback / force.max(f64::MIN_POSITIVE) * 100.0 * 3.15576e7;
+        }
+        result
+    }
+}
+
 /// Diagnostics of the plates' coupling to the mantle (#208 step 2, #271) for the log.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LithosphereDiagnostics {
@@ -1567,6 +1732,73 @@ mod tests {
             })
             .sum::<f64>()
             / trenches.len() as f64
+    }
+
+    #[test]
+    fn trench_suction_pulls_the_overriding_plate_towards_the_trench() {
+        let mut params = reference_params();
+        let off = one_sided_trench(params.clone());
+        let boundaries = off.boundary_cells();
+        assert!(boundaries.iter().all(|b| off.trench_suction(b).is_none()));
+
+        params.trench_suction = 0.25;
+        let mut on = one_sided_trench(params.clone());
+        let boundaries = on.boundary_cells();
+        let mut trenches = 0;
+        for boundary in &boundaries {
+            let suction = on.trench_suction(boundary);
+            let BoundaryKind::Trench { slab_age } = boundary.kind else {
+                assert!(suction.is_none());
+                continue;
+            };
+            trenches += 1;
+            let suction = suction.expect("a pulling slab sucks");
+            assert_eq!(suction.cells[0], boundary.neighbor);
+            assert!(suction.cells.len() > 1);
+            let mut total = 0.0;
+            for (cell, d, force, k) in suction.per_cell(&on.mesh) {
+                assert_eq!(on.owners[cell as usize].plate, boundary.other);
+                // Towards the trench, i.e. against the normal from the subducting plate.
+                assert!(d.dot(boundary.normal) < -0.8);
+                assert!(k > 0.0);
+                total += force;
+            }
+            let pull = on.boundary_force(boundary).length();
+            let expected = 0.25
+                * params.slab_pull
+                * on.trench_slab_buoyancy(boundary, slab_age)
+                * on.boundary_length_per_cell();
+            assert!((total - expected).abs() <= 1e-9 * expected);
+            assert!((total - 0.25 * pull).abs() <= 1e-9 * pull);
+            assert!(
+                (suction.resistance - 0.25 * on.slab_resistances(boundary).0).abs()
+                    <= 1e-9 * suction.resistance
+            );
+        }
+        assert!(trenches > 0);
+
+        // The overriding plate moves towards the trench.
+        let towards_trench = |simulation: &mut Simulation| {
+            let mantle = vec![DVec3::ZERO; simulation.mesh.len()];
+            simulation.update_plate_velocities(&mantle);
+            let boundaries = simulation.boundary_cells();
+            let trench: Vec<_> = boundaries
+                .iter()
+                .filter(|b| matches!(b.kind, BoundaryKind::Trench { .. }))
+                .collect();
+            trench
+                .iter()
+                .map(|b| {
+                    let r = simulation.mesh.vertex(b.neighbor);
+                    -simulation.plates[1].angular_velocity.cross(r).dot(b.normal)
+                })
+                .sum::<f64>()
+                / trench.len() as f64
+        };
+        let mut off = off;
+        let before = towards_trench(&mut off);
+        let after = towards_trench(&mut on);
+        assert!(after > before, "{before} {after}");
     }
 
     #[test]

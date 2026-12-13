@@ -280,6 +280,19 @@ pub struct TectonicParams {
     pub slab_decay_time: f64,
     /// Ridge push per metre of ridge in N/m.
     pub ridge_push: f64,
+    /// Trench suction (#273): the force on the overriding plate at a trench, towards the
+    /// trench, as a fraction of the slab pull of the slab there (the same net slab buoyancy).
+    /// A sinking slab whose hinge retreats (rollback) pulls the overriding plate after it
+    /// through the low dynamic pressure and corner flow of the mantle wedge (Forsyth & Uyeda
+    /// 1975; Schellart 2004, 2008); a supercontinent ringed by subduction is put under tension
+    /// (Bercovici & Long 2014). [`Self::slab_pull`] is the effective pull: most of the slab's
+    /// weight is held by the mantle, whose flow carries this traction. Slab-induced tractions
+    /// total ~0.84× the slab pull on both plates and over the whole flow (Conrad &
+    /// Lithgow-Bertelloni 2004); the overriding plate takes about half, and the large-scale
+    /// return flow towards the downwellings (see [`super::mantle`], resolved only beyond
+    /// ~640 km from a trench) carries the far part: ~0.25 near the trench, 0.5 if the return
+    /// flow carried none of it. 0 disables it (see `notes/issue-273/`).
+    pub trench_suction: f64,
     /// Factor on the load of the plume swells' potential energy in the deforming plates and
     /// in the breakup analysis (1 = physical, 0 disables it; for ablations, #51; see
     /// `MantleFlow::plume_swell_gradient`).
@@ -430,6 +443,7 @@ impl Default for TectonicParams {
             min_slab_length: 20e3,
             slab_sinking_speed: 10.0,
             ridge_push: 3e12,
+            trench_suction: 0.0,
             swell_load: 1.0,
             magma_weakening: 0.1,
             pervasive_melt_strength: 0.3,
@@ -530,6 +544,7 @@ impl TectonicParams {
             "continental_interior_thickness" => &mut self.continental_interior_thickness,
             "continental_margin_width" => &mut self.continental_margin_width,
             "ridge_push" => &mut self.ridge_push,
+            "trench_suction" => &mut self.trench_suction,
             "swell_load" => &mut self.swell_load,
             "magma_weakening" => &mut self.magma_weakening,
             "pervasive_melt_strength" => &mut self.pervasive_melt_strength,
@@ -1274,8 +1289,7 @@ impl Simulation {
     }
 
     /// The crust of a world cell, mutably.
-    #[cfg(test)]
-    fn surface_crust_mut(&mut self, cell: u32) -> &mut Crust {
+    pub(super) fn surface_crust_mut(&mut self, cell: u32) -> &mut Crust {
         let owner = self.owners[cell as usize];
         self.plates[owner.plate as usize].crust[owner.local as usize]
             .as_mut()

@@ -54,7 +54,7 @@ const SWELL_LITHOSPHERE_THICKNESS: f64 = 100e3;
 /// Dilatation rate (1/s) from which stretching marks the extension fabric ([`Crust::rifted`]):
 /// rifts stretch at 10⁻¹⁵–10⁻¹⁴ s⁻¹ (3–30% per Myr); slower creep of the sheet, which
 /// oscillates in sign, would otherwise add up to a fabric everywhere over the healing time.
-const RIFT_FABRIC_MIN_RATE: f64 = 1e-15;
+pub(super) const RIFT_FABRIC_MIN_RATE: f64 = 1e-15;
 
 /// Gravitational acceleration (m/s²).
 const SWELL_GRAVITY: f64 = 9.81;
@@ -686,6 +686,15 @@ impl Simulation {
             let cell = boundary.cell as usize;
             if boundary.kind != BoundaryKind::Ridge {
                 force[cell] += self.boundary_force(boundary);
+            }
+            // Trench suction on the overriding plate and its resistance (#273).
+            if let Some(suction) = self.trench_suction(boundary) {
+                for (cell, d, pull, k) in suction.per_cell(&self.mesh) {
+                    let r = self.mesh.vertex(cell);
+                    let mantle = balance.mantle_velocity[cell as usize];
+                    let speed = (velocity(boundary.other, r) - mantle).dot(d);
+                    force[cell as usize] += d * (pull - k * speed);
+                }
             }
             let (resistance, bending) = self.slab_resistances(boundary);
             if resistance > 0.0 {
