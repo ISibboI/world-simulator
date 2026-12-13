@@ -1099,6 +1099,7 @@ impl Planet {
         let simulation = &self.tectonics;
         let carbonate = self.carbon.params().carbonate_sediment;
         let altered = self.carbon.params().altered_crust_samples;
+        let element_heat = simulation.layer_heat().is_some();
         add(simulation.time().to_bits());
         let elevation = simulation.surface_elevations();
         let temperature = &self.temperature().annual_mean;
@@ -1127,6 +1128,13 @@ impl Planet {
                 add(felsic.to_bits());
                 add(crust.layers.extracted_of(index).to_bits());
                 add(crust.layers.restite_of(index).to_bits());
+                // The heat-producing elements (#278) only when they carry the heat, so that
+                // off the hash stays that of the model without them.
+                if element_heat {
+                    for element in crust.layers.elements_of(index) {
+                        add(element.to_bits());
+                    }
+                }
             }
             let moho = crust.moho_temperature;
             add(if moho.is_nan() { f64::NAN } else { moho }.to_bits());

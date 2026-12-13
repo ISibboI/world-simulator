@@ -69,6 +69,11 @@ pub struct MassLedger {
     /// The part of [`Self::felsic_melt`] from restite melting again when heated past its
     /// degree of melting (#267 diagnostic).
     pub felsic_melt_restite: f64,
+    /// The heat-producing inventory the felsic melt took along (diagnostic, #278): its element
+    /// inventories weighted by their heat production, in felsic-mass equivalents of new felsic
+    /// crust (kg/m² summed over samples, like [`Self::felsic_melt`]); over the melt's mass, its
+    /// heat production relative to new felsic crust.
+    pub felsic_melt_heat: f64,
     /// Tonalitic melt of foundering eclogite that stayed in the crust as felsic material
     /// (diagnostic, #267): a conversion of mafic into felsic mass; the crust mass ledger books
     /// only the residue that foundered.

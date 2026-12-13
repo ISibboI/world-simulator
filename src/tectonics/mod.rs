@@ -67,7 +67,7 @@ pub use cover::{CohortMasses, CoverBudget, CoverMasses, CoverTerm};
 pub use crust::*;
 pub use deformation::MIN_BAND_STRENGTH;
 pub use display::{BoundaryClass, BoundaryMap};
-pub use eclogite::EclogiteParams;
+pub use eclogite::{EclogiteParams, felsic_heat_by_layer};
 pub use events::{
     EventCounts, PLUME_SPLIT_DISTANCES, PlateEventParams, SplitCause, WEAK_BELT_THRESHOLD,
 };
@@ -1053,7 +1053,7 @@ impl Simulation {
                     sediment: 0.0,
                     // Bulk continental crust (#263): a felsic-dominated upper over a
                     // mafic-dominated lower layer (#267), at its steady Moho temperature.
-                    layers: Layers::continental(),
+                    layers: Layers::continental(params.eclogite.refractory_residue()),
                     moho_temperature: f64::NAN,
                     metasediment: 0.0,
                     orogeny: NO_OROGENY,

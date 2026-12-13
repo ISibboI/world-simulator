@@ -23,7 +23,7 @@
 //!
 //! The mantle temperature is the simulated one (#208 phase 3), read in one place,
 //! [`Simulation::eclogite_mantle_temperature`], and the crust's radiogenic heat decays with the
-//! run time ([`super::thermal`]).
+//! run time, the felsic crust's by its composition and epoch ([`super::thermal`], #268).
 //!
 //! Simplifications: reaction and foundering are one stage, so eclogite that has not foundered
 //! yet still counts at crust density in the isostasy (on Earth eclogitisation first lowers the
@@ -46,7 +46,7 @@
 //!   sinks. See `notes/issue-267/`.
 
 use super::crust::{CONTINENTAL_FELSIC, Crust, MAFIC_DENSITY};
-use super::layers::{MAX_LAYERS, REFRACTORY_DEGREE};
+use super::layers::{ELEMENTS, MAX_LAYERS, REFRACTORY_DEGREE};
 use super::ledger::Term;
 use super::*;
 use crate::isostasy::{MANTLE_DENSITY, SEDIMENT_ROCK_DENSITY};
@@ -138,6 +138,31 @@ pub struct EclogiteParams {
     /// Time (Myr) in which mobile melt segregates and rises into the upper crust (melt
     /// extraction from partially molten crust takes 10⁴–10⁶ yr; Sawyer 1994, Brown 2007).
     pub melt_segregation_time: f64,
+    /// Bulk residue/melt partition coefficients of U, Th and K (#278) in felsic melting below
+    /// [`EclogiteParams::hpe_uht_onset`] (high-temperature, HT) and above
+    /// [`EclogiteParams::hpe_uht_full`] (ultrahigh-temperature, UHT), linear in between (see
+    /// [`partition_at`]). HT: monazite (Th) dissolves too slowly and the melt is saturated in
+    /// it, so Th stays (invariant to ~900 °C in Ivrea metapelites that lost up to 40 vol% melt),
+    /// while zircon releases U (4 → 2 µg/g, D ≈ 0.3; Smye & Kelemen 2025, *Nat. Geosci.*;
+    /// Alessio et al. 2018, *Geology* 46). UHT: biotite breakdown exposes monazite, residua
+    /// keep < 5 of 10–30 µg/g Th (D ≈ 0.1; Smye & Kelemen 2025). K partly stays in residual
+    /// K-feldspar (the lower crust is depleted in U and Th relative to K): 0.5. See
+    /// `notes/issue-278/plan.md`.
+    pub hpe_partition_ht: [f64; ELEMENTS],
+    pub hpe_partition_uht: [f64; ELEMENTS],
+    /// Temperatures (°C) from which felsic melting is UHT-like and at which it is fully so
+    /// (Smye & Kelemen 2025: > 900 °C; biotite gone by ~950 °C).
+    pub hpe_uht_onset: f64,
+    pub hpe_uht_full: f64,
+    /// Latent heat of crustal melt (J/kg, #278): taken at the melting layer and released where
+    /// the melt crystallises, in the top layer (3e5 J/kg for granitic melt; Leitch & Weinberg
+    /// 2002, *EPSL* 200). 0 switches it off (#270's "no net latent heat").
+    pub latent_heat: f64,
+    /// Radiogenic heat production (W/m³) per unit of each element's inventory in the layers
+    /// (#278, see [`super::Layers::elements_of`]) for the step, set by the simulation when the
+    /// layers' element inventories carry the felsic heat (`thermal.crust_heat_layers`); `None`
+    /// for the bulk felsic heat of #263/#268. Not a `--set` parameter.
+    pub layer_heat: Option<[f64; ELEMENTS]>,
 }
 
 /// Mantle potential temperature (°C) that the plate model of the oceanic heat flow (GDH1)
@@ -200,6 +225,12 @@ impl Default for EclogiteParams {
             mafic_melting_range: 150.0,
             mafic_melt_fraction: 0.4,
             melt_segregation_time: 1.0,
+            hpe_partition_ht: [0.3, 1.0, 0.5],
+            hpe_partition_uht: [0.1, 0.1, 0.5],
+            hpe_uht_onset: 900.0,
+            hpe_uht_full: 950.0,
+            latent_heat: 3e5,
+            layer_heat: None,
         }
     }
 }
@@ -230,6 +261,15 @@ impl EclogiteParams {
             "mafic_melting_range" => self.mafic_melting_range = value.max(1.0),
             "mafic_melt_fraction" => self.mafic_melt_fraction = value.clamp(0.0, 1.0),
             "melt_segregation_time" => self.melt_segregation_time = value.max(0.0),
+            "hpe_d_u_ht" => self.hpe_partition_ht[0] = value.max(0.0),
+            "hpe_d_th_ht" => self.hpe_partition_ht[1] = value.max(0.0),
+            "hpe_d_k_ht" => self.hpe_partition_ht[2] = value.max(0.0),
+            "hpe_d_u_uht" => self.hpe_partition_uht[0] = value.max(0.0),
+            "hpe_d_th_uht" => self.hpe_partition_uht[1] = value.max(0.0),
+            "hpe_d_k_uht" => self.hpe_partition_uht[2] = value.max(0.0),
+            "hpe_uht_onset" => self.hpe_uht_onset = value,
+            "hpe_uht_full" => self.hpe_uht_full = value,
+            "latent_heat" => self.latent_heat = value.max(0.0),
             _ => anyhow::bail!("unknown eclogite parameter {name}"),
         }
         Ok(())
@@ -250,6 +290,13 @@ impl EclogiteParams {
         let reference = self.reference_temperature + ZERO_CELSIUS;
         // Capped: far below the reference the process simply stops.
         math::exp((activation / GAS_CONSTANT * (1.0 / t - 1.0 / reference)).min(200.0))
+    }
+
+    /// Share of the source's concentration of U, Th and K that the refractory granulite of
+    /// new crust ([`REFRACTORY_DEGREE`]: the start continents' lower layer, arc cumulates)
+    /// keeps (#278): the residue of melting to that degree, `ρ(g) / (1 − g)`.
+    pub fn refractory_residue(&self) -> [f64; ELEMENTS] {
+        residue_share(self, REFRACTORY_DEGREE).map(|share| share / (1.0 - REFRACTORY_DEGREE))
     }
 
     /// Mantle density (kg/m³) at the mantle temperature `mantle_temperature` (°C): the
@@ -320,7 +367,11 @@ pub fn moho_temperature(
     let age = crust.strength_age(time).max(1.0) * SECONDS_PER_MYR;
     let cooling = excess * (1.0 - math::erfc(h / (2.0 * (THERMAL_DIFFUSIVITY * age).sqrt())));
     let felsic = h * crust.felsic();
-    let radiogenic = (felsic_radiogenic_heating(params.felsic_heat_production, felsic)
+    let felsic_heating = match &params.layer_heat {
+        Some(production) => layered_radiogenic_heating(crust, production),
+        None => felsic_radiogenic_heating(params.felsic_heat_production, felsic),
+    };
+    let radiogenic = (felsic_heating
         + params.mafic_heat_production * (h * h - felsic * felsic) / 2.0)
         / CRUST_CONDUCTIVITY;
     (SURFACE_TEMPERATURE + steady.max(cooling) + radiogenic).min(mantle_temperature)
@@ -346,6 +397,71 @@ fn felsic_radiogenic_heating(production: f64, thickness: f64) -> f64 {
     let x = thickness / decay;
     let surface = production * thickness / (decay * -math::exp_m1(-x));
     surface * decay * decay * (1.0 - math::exp(-x) * (1.0 + x))
+}
+
+/// Mean depth below the top of a layer `thickness` m thick of heat production decaying
+/// exponentially downward over `decay` m: `h_r (1 − e^{−x}(1 + x)) / (1 − e^{−x})`, `x` =
+/// `thickness / decay`; half the thickness for a uniform layer (`decay` → ∞), 0 for `decay`
+/// = 0.
+fn exponential_mean_depth(thickness: f64, decay: f64) -> f64 {
+    if thickness <= 0.0 || decay <= 0.0 {
+        return 0.0;
+    }
+    let x = thickness / decay;
+    if x < 1e-6 {
+        return 0.5 * thickness;
+    }
+    decay * (1.0 - math::exp(-x) * (1.0 + x)) / -math::exp_m1(-x)
+}
+
+/// `∫₀^h A(z) z dz` (W/m) of the felsic heat of `crust` held by its layers (#278): each layer's
+/// heat production from its element inventories (`production` per unit of each,
+/// [`super::Layers::heat_production_of`]), concentrated towards the top within the layer with
+/// the decay length of [`felsic_radiogenic_heating`] (#263's profile over the column's felsic
+/// thickness; for one layer the same value). The layers resolve where melting moved the heat
+/// sources; the exponential stands for the unresolved upward concentration within a layer.
+fn layered_radiogenic_heating(crust: &Crust, production: &[f64; ELEMENTS]) -> f64 {
+    let h = crust.thickness.max(0.0);
+    let decay = RADIOGENIC_DECAY_SHARE * h * crust.felsic();
+    let mut top = 0.0;
+    let mut sum = 0.0;
+    for (index, (share, _)) in crust.layers.iter().enumerate() {
+        let thickness = share * h;
+        let heat = thickness * crust.layers.heat_production_of(index, production);
+        sum += heat * (top + exponential_mean_depth(thickness, decay));
+        top += thickness;
+    }
+    sum
+}
+
+/// Felsic radiogenic heat (W/m²) of each layer of `crust` (top first; diagnostic, #278): from
+/// the layers' element inventories with [`EclogiteParams::layer_heat`], else the part of the
+/// bulk felsic heat of #263 (exponential over the column's felsic thickness) that lies within
+/// each layer's depth interval.
+pub fn felsic_heat_by_layer(params: &EclogiteParams, crust: &Crust) -> [f64; MAX_LAYERS] {
+    let mut heat = [0.0; MAX_LAYERS];
+    let h = crust.thickness.max(0.0);
+    if let Some(production) = &params.layer_heat {
+        for (index, (share, _)) in crust.layers.iter().enumerate() {
+            heat[index] = share * h * crust.layers.heat_production_of(index, production);
+        }
+        return heat;
+    }
+    let felsic = h * crust.felsic();
+    let decay = RADIOGENIC_DECAY_SHARE * felsic;
+    if felsic <= 0.0 || decay <= 0.0 {
+        return heat;
+    }
+    let total = params.felsic_heat_production * felsic;
+    let norm = -math::exp_m1(-felsic / decay);
+    let mut top = 0.0;
+    for (index, (share, _)) in crust.layers.iter().enumerate() {
+        let bottom = top + share * h;
+        let (a, b) = (top.min(felsic), bottom.min(felsic));
+        heat[index] = total * (math::exp(-a / decay) - math::exp(-b / decay)) / norm;
+        top = bottom;
+    }
+    heat
 }
 
 /// Depth (m below the top of the crystalline crust) of the eclogite transition in `crust` at
@@ -418,6 +534,85 @@ pub fn felsic_melt_fraction_at(params: &EclogiteParams, temperature: f64) -> f64
     params.felsic_melt_onset + (largest - params.felsic_melt_onset) * overstep
 }
 
+/// Bulk residue/melt partition coefficients of U, Th and K in felsic melting at
+/// `temperature` (°C, #278): the HT values up to [`EclogiteParams::hpe_uht_onset`], the UHT
+/// values from [`EclogiteParams::hpe_uht_full`], linear in between.
+pub fn partition_at(params: &EclogiteParams, temperature: f64) -> [f64; ELEMENTS] {
+    let range = params.hpe_uht_full - params.hpe_uht_onset;
+    let t = if range > 0.0 {
+        ((temperature - params.hpe_uht_onset) / range).clamp(0.0, 1.0)
+    } else if temperature >= params.hpe_uht_onset {
+        1.0
+    } else {
+        0.0
+    };
+    let mut d = [0.0; ELEMENTS];
+    for (j, d) in d.iter_mut().enumerate() {
+        let (ht, uht) = (params.hpe_partition_ht[j], params.hpe_partition_uht[j]);
+        *d = ht * (1.0 - t) + uht * t;
+    }
+    d
+}
+
+/// Temperature (°C) at which fertile felsic crust melts to the fraction `degree` on the
+/// melt-fraction curve ([`felsic_melt_fraction_at`]): the inverse of the ramp, the solidus
+/// below its onset and the end of the range at its largest fraction (#278).
+pub fn degree_temperature(params: &EclogiteParams, degree: f64) -> f64 {
+    let largest = params.felsic_melt_fraction.max(params.felsic_melt_onset);
+    let span = largest - params.felsic_melt_onset;
+    let t = if span > 0.0 {
+        ((degree - params.felsic_melt_onset) / span).clamp(0.0, 1.0)
+    } else if degree >= largest {
+        1.0
+    } else {
+        0.0
+    };
+    params.felsic_solidus + params.felsic_melting_range * t
+}
+
+/// Share of a source's inventory of U, Th and K that stays in the residue when it has melted
+/// to the degree `degree` by batch melting (#278): `ρ = (1 − g) D / (D + g (1 − D))` with the
+/// partition coefficients `D` ([`partition_at`]) at the temperature of that degree
+/// ([`degree_temperature`]). 1 at `g` = 0; falls with the degree.
+pub fn residue_share(params: &EclogiteParams, degree: f64) -> [f64; ELEMENTS] {
+    let g = degree.clamp(0.0, 1.0);
+    partition_at(params, degree_temperature(params, g)).map(|d| {
+        let denominator = d + g * (1.0 - d);
+        if denominator > 0.0 {
+            ((1.0 - g) * d / denominator).clamp(0.0, 1.0)
+        } else {
+            // D = 0 at g = 0: nothing has melted yet.
+            1.0
+        }
+    })
+}
+
+/// Volumetric heat capacity of the crust (J/(m³ K)) that its conductivity and diffusivity imply
+/// (the conductive lag of [`thermal_time`] uses the same).
+const CRUST_HEAT_CAPACITY: f64 = CRUST_CONDUCTIVITY / THERMAL_DIFFUSIVITY;
+
+/// Change (K) of the lagged Moho temperature of a column `thickness` m thick when the latent
+/// heat `latent` (J/kg) of `mass` kg/m² of melt is taken at the depth `from` and released at the
+/// depth `to` (m; #278): the projection of the two heat pulses onto the slowest conductive mode
+/// `sin(πz/2h)` (the one [`relax_moho_temperature`] follows; fixed surface temperature, heat flow
+/// at the base), `2 L m (φ(to) − φ(from)) / (ρc h)` with `φ(h)` = 1 at the Moho. Negative when
+/// the heat moves up; a release from outside the column passes `from` = `None`.
+pub fn latent_moho_change(
+    latent: f64,
+    mass: f64,
+    from: Option<f64>,
+    to: f64,
+    thickness: f64,
+) -> f64 {
+    if latent <= 0.0 || mass <= 0.0 || thickness <= 0.0 {
+        return 0.0;
+    }
+    let mode =
+        |z: f64| math::sin_cos(std::f64::consts::FRAC_PI_2 * (z / thickness).clamp(0.0, 1.0)).0;
+    let taken = from.map_or(0.0, mode);
+    2.0 * latent * mass * (mode(to) - taken) / (CRUST_HEAT_CAPACITY * thickness)
+}
+
 /// Felsic melting at the base of hot crust (#267) for `dt` Myr: with a linear geotherm from
 /// the surface to the Moho temperature, each layer below the top one melts by the temperature
 /// at its middle (its composition is uniform; judged by its hot base alone it would drain whole
@@ -435,13 +630,15 @@ pub fn felsic_melt_fraction_at(params: &EclogiteParams, temperature: f64) -> f64
 /// hotter). Basalt mixed in and foundering (mafic mass only) change neither the fertile
 /// material nor the restite.
 ///
-/// The melt crystallises in the same column (in the top layer), so the latent heat it took at
-/// depth is released there: the column's heat content and the Moho temperature are not changed
-/// (#267, Sebastian 2026-12-10; the base would cool only transiently, within the thermal time
-/// constant). Returns the felsic mass moved (kg/m²): in total, from layers at the largest melt
-/// fraction (at or above the solidus plus the range), and from restite melting again (both
-/// diagnostics). Mass, felsic mass and mafic mass of the column are unchanged; the layers'
-/// composition changes and restite forms.
+/// The melt takes the heat-producing elements along by their partition (#278,
+/// [`residue_share`]) and crystallises in the same column (in the top layer), where it releases
+/// the latent heat it took at depth: the column's heat content is unchanged, but the heat moves
+/// up, which cools the lagged Moho transiently ([`latent_moho_change`], returned in
+/// [`FelsicMelt::latent`] and applied by [`founder`]). Returns the felsic mass moved (kg/m²):
+/// in total, from layers at the largest melt fraction (at or above the solidus plus the
+/// range), and from restite melting again (both diagnostics), and the elements moved. Mass,
+/// felsic mass and mafic mass of the column are unchanged; the layers' composition changes and
+/// restite forms.
 pub fn melt_felsic(params: &EclogiteParams, crust: &mut Crust, dt: f64) -> FelsicMelt {
     let t = crust.moho_temperature;
     let h = crust.thickness;
@@ -476,15 +673,28 @@ pub fn melt_felsic(params: &EclogiteParams, crust: &mut Crust, dt: f64) -> Felsi
         }
         let temperature = SURFACE_TEMPERATURE + gradient * middle;
         let fraction = felsic_melt_fraction_at(params, temperature);
-        let moved = crust.layers.melt(index, fraction, rise);
+        let moved = crust.layers.melt(index, fraction, rise, &|degree| {
+            residue_share(params, degree)
+        });
         if moved.total <= 0.0 {
             continue;
         }
         melt.total += moved.total * mass;
         melt.from_restite += moved.from_restite * mass;
+        for (sum, element) in melt.elements.iter_mut().zip(moved.elements) {
+            *sum += element * mass;
+        }
         if temperature >= full_temperature {
             melt.full += moved.total * mass;
         }
+        // The latent heat goes from this layer's middle to the top layer's (#278).
+        melt.latent += latent_moho_change(
+            params.latent_heat,
+            moved.total * mass,
+            Some(middle),
+            0.5 * (bounds[0].0 + bounds[0].1),
+            h,
+        );
     }
     melt
 }
@@ -498,6 +708,12 @@ pub struct FelsicMelt {
     pub full: f64,
     /// From restite melting again.
     pub from_restite: f64,
+    /// The inventories of the heat-producing elements it took along (#278; kg/m² of
+    /// felsic-mass equivalents, see [`super::Layers::elements_of`]).
+    pub elements: [f64; ELEMENTS],
+    /// Change (K) of the lagged Moho temperature by its latent heat (#278,
+    /// [`latent_moho_change`]); applied by [`founder`].
+    pub latent: f64,
 }
 
 /// Melt fraction of mafic crust at `temperature` (°C, #267).
@@ -550,8 +766,14 @@ pub(super) fn founder(
     }
     let steady = moho_temperature(params, crust, time, mantle);
     relax_moho_temperature(params, crust, steady, dt);
-    let temperature = crust.moho_temperature;
+    let mut temperature = crust.moho_temperature;
     let felsic_melt = melt_felsic(params, crust, dt);
+    // The latent heat of the melt moved up cools the lagged Moho (#278); without the lag the
+    // column is in its steady state at once and the transient has no effect.
+    if params.thermal_lag && felsic_melt.latent != 0.0 {
+        crust.moho_temperature += felsic_melt.latent;
+        temperature = crust.moho_temperature;
+    }
     let depth = transition_depth(params, crust, temperature);
     let eclogite = mafic_below(crust, depth);
     let total: f64 = eclogite.iter().sum();
@@ -573,9 +795,14 @@ pub(super) fn founder(
     let removed = eclogite.map(|thickness| thickness * fraction);
     let foundered = crust.remove_mafic(&removed, MAFIC_DENSITY.max(crust.density));
     let melt = foundered * mafic_melt_fraction(params, temperature);
-    // The tonalitic melt crystallises in the column too: no net latent heat (see
-    // `melt_felsic`).
     crust.add_felsic_melt(melt, felsic_density());
+    // The tonalitic melt formed in the sinking eclogite (heated by the mantle) and releases its
+    // latent heat where it crystallises, in the top layer (#278).
+    if params.thermal_lag && melt > 0.0 && crust.moho_temperature.is_finite() {
+        let top = 0.5 * crust.layers.share(0) * crust.thickness;
+        crust.moho_temperature +=
+            latent_moho_change(params.latent_heat, melt, None, top, crust.thickness);
+    }
     Foundered {
         mass: before.thickness * before.density - crust.thickness * crust.density,
         altered: before.altered_carbon() - crust.altered_carbon(),
@@ -591,20 +818,37 @@ impl Simulation {
         self.mantle_temperature()
     }
 
+    /// The eclogite parameters with the crust's radiogenic heat of the step: it decays with the
+    /// run time (#208 phase 3), the felsic crust's by its composition and epoch (#268), and with
+    /// the layers' heat (#278) each element's production per unit of inventory.
+    pub fn eclogite_heat_params(&self) -> EclogiteParams {
+        let factors = self.crust_heat_factors();
+        let mut params = self.params.eclogite.clone();
+        params.felsic_heat_production *= factors.felsic;
+        params.mafic_heat_production *= factors.mafic;
+        params.layer_heat = self.layer_heat().map(|heat| heat.production);
+        params
+    }
+
     /// Lets thick mafic crust founder for `dt` Myr (see the module documentation): every
     /// sample, hidden ones included. Records the mass in the ledger and the carbon of the
     /// altered crust with the subducted carbon.
     pub(super) fn founder_eclogite(&mut self, dt: f64) {
+        // The layers' element inventories follow the epoch's enrichment (#278).
+        self.rescale_elements();
         if !self.params.eclogite.enabled || dt <= 0.0 {
             return;
         }
         let time = self.time;
         let mantle = self.eclogite_mantle_temperature();
-        // The crust's radiogenic heat decays with the run time (#208 phase 3).
-        let factor = self.crust_heat_factor();
-        let mut params = self.params.eclogite.clone();
-        params.felsic_heat_production *= factor;
-        params.mafic_heat_production *= factor;
+        let params = self.eclogite_heat_params();
+        let layer_heat = self.layer_heat();
+        // Weights of the elements' heat, for the melt's heat-producing inventory (diagnostic).
+        let weights = layer_heat.map_or_else(
+            || super::thermal::crust_element_factors(time),
+            |heat| heat.production,
+        );
+        let weight: f64 = weights.iter().sum();
         let params = &params;
         let mut total = Foundered::default();
         let mut continental = 0.0;
@@ -625,6 +869,15 @@ impl Simulation {
                 total.felsic_melt.total += foundered.felsic_melt.total;
                 total.felsic_melt.full += foundered.felsic_melt.full;
                 total.felsic_melt.from_restite += foundered.felsic_melt.from_restite;
+                total.felsic_melt.latent += foundered.felsic_melt.latent;
+                for (sum, element) in total
+                    .felsic_melt
+                    .elements
+                    .iter_mut()
+                    .zip(foundered.felsic_melt.elements)
+                {
+                    *sum += element;
+                }
                 total.mafic_melt += foundered.mafic_melt;
                 if origin {
                     continental += foundered.mass;
@@ -638,6 +891,16 @@ impl Simulation {
         self.ledger.felsic_melt += total.felsic_melt.total;
         self.ledger.felsic_melt_full += total.felsic_melt.full;
         self.ledger.felsic_melt_restite += total.felsic_melt.from_restite;
+        if weight > 0.0 {
+            self.ledger.felsic_melt_heat += total
+                .felsic_melt
+                .elements
+                .iter()
+                .zip(weights)
+                .map(|(element, w)| element * w)
+                .sum::<f64>()
+                / weight;
+        }
         self.ledger.mafic_melt += total.mafic_melt;
         self.trench_sediment.altered_foundered += total.altered;
     }
@@ -796,7 +1059,7 @@ mod tests {
     /// Continental crust of the start composition at `thickness` m, old and cold.
     fn continent(thickness: f64, time: f64) -> Crust {
         Crust {
-            layers: Layers::continental(),
+            layers: Layers::continental(EclogiteParams::default().refractory_residue()),
             density: crate::isostasy::CONTINENTAL_DENSITY,
             floor_birth: crate::tectonics::crust::NO_SEA_FLOOR,
             reheated: NO_REHEATING,
@@ -858,7 +1121,7 @@ mod tests {
             &crate::tectonics::crust::AddedCrust {
                 thickness: 30e3,
                 density: crate::isostasy::CONTINENTAL_DENSITY,
-                layers: Layers::continental(),
+                layers: Layers::continental(EclogiteParams::default().refractory_residue()),
                 metasediment: 0.0,
                 carbon: CrustCarbon::NONE,
                 moho_temperature: f64::NAN,
@@ -1146,9 +1409,9 @@ mod tests {
     fn refractory_granulite_does_not_melt() {
         let params = EclogiteParams::default();
         for layers in [
-            Layers::continental(),
-            Layers::differentiated(0.4),
-            Layers::differentiated(0.25),
+            Layers::continental(EclogiteParams::default().refractory_residue()),
+            Layers::differentiated(0.4, EclogiteParams::default().refractory_residue()),
+            Layers::differentiated(0.25, EclogiteParams::default().refractory_residue()),
         ] {
             assert_eq!(layers.count(), 2);
             // Only the lower layer is hot: the upper layer stays where it is.
@@ -1248,5 +1511,136 @@ mod tests {
             ),
             Foundered::default()
         );
+    }
+
+    /// Partition (#278): HT values up to 900 °C, UHT values from 950 °C; the residue's share
+    /// of the source's inventory is 1 before melting and falls with the degree; Th stays
+    /// below 900 °C (share 1 − g), U and Th leave above 950 °C.
+    #[test]
+    fn the_residue_share_follows_the_partition() {
+        let params = EclogiteParams::default();
+        assert_eq!(partition_at(&params, 850.0), params.hpe_partition_ht);
+        assert_eq!(partition_at(&params, 1000.0), params.hpe_partition_uht);
+        let mid = partition_at(&params, 925.0);
+        assert!((mid[1] - 0.55).abs() < 1e-12 && (mid[0] - 0.2).abs() < 1e-12);
+        assert_eq!(degree_temperature(&params, 0.1), 800.0);
+        assert_eq!(degree_temperature(&params, 0.5), 950.0);
+        assert!((degree_temperature(&params, 0.3) - 875.0).abs() < 1e-9);
+        assert_eq!(degree_temperature(&params, 0.0), 800.0);
+        assert_eq!(residue_share(&params, 0.0), [1.0; ELEMENTS]);
+        let ht = residue_share(&params, 0.3);
+        assert!((ht[1] - 0.7).abs() < 1e-12);
+        let mut last = [1.0; ELEMENTS];
+        for step in 1..=100 {
+            let share = residue_share(&params, f64::from(step) / 100.0);
+            for j in 0..ELEMENTS {
+                assert!(share[j] <= last[j] + 1e-15, "{step} {share:?}");
+                assert!((0.0..=1.0).contains(&share[j]));
+            }
+            last = share;
+        }
+        let uht = residue_share(&params, 0.5);
+        assert!((uht[0] - 0.5 * 0.1 / 0.55).abs() < 1e-12 && uht[0] == uht[1]);
+    }
+
+    /// The layers' heat (#278): for one felsic layer the same as #263's profile; moving the heat
+    /// sources up into the top layer cools the Moho; a depleted base is cooler than a
+    /// fertile one.
+    #[test]
+    fn the_layers_heat_cools_the_moho_when_it_moves_up() {
+        let time = 100.0;
+        let mantle = 1500.0;
+        let mut params = EclogiteParams::default();
+        let production = [0.5e-6, 0.4e-6, 0.4e-6];
+        let total: f64 = production.iter().sum();
+        let felsic = Crust {
+            layers: Layers::uniform(1.0),
+            density: 2700.0,
+            reheated: NO_REHEATING,
+            birth: -1000.0,
+            ..mafic_column(35e3, time)
+        };
+        params.felsic_heat_production = total;
+        let bulk = moho_temperature(&params, &felsic, time, mantle);
+        params.layer_heat = Some(production);
+        let layered = moho_temperature(&params, &felsic, time, mantle);
+        assert!((bulk - layered).abs() < 1e-9, "{bulk} {layered}");
+        // A continent: melting its lower crust at UHT moves U and Th up and cools the Moho.
+        let mut crust = continent(45e3, time);
+        crust.layers = Layers::from_parts(&[(0.5, 0.9), (0.5, 0.6)]);
+        let before = moho_temperature(&params, &crust, time, mantle);
+        let mut melted = crust;
+        melted
+            .layers
+            .melt(1, 0.5, 1.0, &|g| residue_share(&params, g));
+        let after = moho_temperature(&params, &melted, time, mantle);
+        assert!(after < before - 5.0, "{before} {after}");
+        // The same melting without partition (D = 1) moves less heat.
+        let mut inert = crust;
+        inert.layers.melt(1, 0.5, 1.0, &|g| [1.0 - g; ELEMENTS]);
+        let inert = moho_temperature(&params, &inert, time, mantle);
+        assert!(after < inert && inert < before, "{before} {inert} {after}");
+        // The diagnostic per layer sums to the column's heat.
+        let heat = felsic_heat_by_layer(&params, &melted);
+        let column: f64 = (0..melted.layers.count())
+            .map(|i| {
+                melted.layers.share(i)
+                    * melted.thickness
+                    * melted.layers.heat_production_of(i, &production)
+            })
+            .sum();
+        assert!((heat.iter().sum::<f64>() - column).abs() < 1e-12 * column);
+        // Without the layers' heat, the bulk profile's parts sum to the felsic heat.
+        params.layer_heat = None;
+        let heat = felsic_heat_by_layer(&params, &melted);
+        let bulk = total * melted.thickness * melted.felsic();
+        assert!((heat.iter().sum::<f64>() - bulk).abs() < 1e-9 * bulk);
+        assert!(heat[0] > heat[1]);
+    }
+
+    /// Latent heat (#278): melt that moves up cools the lagged Moho by the projection onto the
+    /// slowest mode, nothing when it stays at its depth, and a release from below the crust
+    /// warms it; without the lag the step's steady value wins.
+    #[test]
+    fn latent_heat_moves_up_with_the_melt() {
+        let h = 35e3;
+        assert_eq!(latent_moho_change(3e5, 100.0, Some(20e3), 20e3, h), 0.0);
+        let up = latent_moho_change(3e5, 1e5, Some(25e3), 5e3, h);
+        assert!(up < 0.0);
+        // Energy: ρc h ΔT / 2 = L m (φ(top) − φ(source)).
+        let phi = |z: f64| math::sin_cos(std::f64::consts::FRAC_PI_2 * z / h).0;
+        let expected = 3e5 * 1e5 * (phi(5e3) - phi(25e3));
+        assert!((CRUST_HEAT_CAPACITY * h * up / 2.0 - expected).abs() < 1e-6 * expected.abs());
+        assert!(latent_moho_change(3e5, 1e5, None, 5e3, h) > 0.0);
+        assert_eq!(latent_moho_change(0.0, 1e5, Some(25e3), 5e3, h), 0.0);
+        // In a hot column the melt's latent heat cools the Moho against no latent heat.
+        let time = 100.0;
+        let mut params = EclogiteParams {
+            enabled: true,
+            ..EclogiteParams::default()
+        };
+        let mut hot = continent(60e3, time);
+        hot.layers = Layers::from_parts(&[(0.4, 0.9), (0.3, 0.7), (0.3, 0.7)]);
+        hot.moho_temperature = 1000.0;
+        let mut with = hot;
+        let melt = founder(&params, &mut with, time, 1.0, 1500.0);
+        assert!(melt.felsic_melt.total > 0.0 && melt.felsic_melt.latent < 0.0);
+        params.latent_heat = 0.0;
+        let mut without = hot;
+        founder(&params, &mut without, time, 1.0, 1500.0);
+        assert!(
+            with.moho_temperature < without.moho_temperature - 1.0,
+            "{} {}",
+            with.moho_temperature,
+            without.moho_temperature
+        );
+        // Without the lag the transient has no effect on the state.
+        params.latent_heat = 3e5;
+        params.thermal_lag = false;
+        let (mut a, mut b) = (hot, hot);
+        founder(&params, &mut a, time, 1.0, 1500.0);
+        params.latent_heat = 0.0;
+        founder(&params, &mut b, time, 1.0, 1500.0);
+        assert_eq!(a.moho_temperature, b.moho_temperature);
     }
 }
