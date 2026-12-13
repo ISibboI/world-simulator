@@ -318,7 +318,7 @@ impl Simulation {
     /// without plume melt and magma, in sliding (closing: times [`BreakupParams::compression`])
     /// and in opening (see [`Strength`]).
     fn cell_strength(&self, crust: &Crust, r: DVec3) -> (f64, f64, f64) {
-        let s = lithosphere_strength(crust, self.time);
+        let s = lithosphere_strength(crust, self.time, self.coupling().lid);
         // A plume head's pervasive melt weakens all modes (#216), never below a ridge axis.
         let melted = (s * self.melt_strength_at(crust, r)).max(MIN_STRENGTH.min(s));
         // Magma-assisted opening (dykes), at most as strong as in sliding.
@@ -561,7 +561,7 @@ impl Simulation {
             let r = self.mesh.vertex(cell);
             let crust = self.surface_crust(cell);
             let c = cell as usize;
-            drag[c] = self.params.basal_drag
+            drag[c] = self.basal_drag()
                 * if crust.is_continental() {
                     self.params.continental_drag_factor
                 } else {
@@ -1675,8 +1675,12 @@ mod tests {
     /// less than its magma does in opening, and only around the head's arrival.
     #[test]
     fn plume_head_melt_weakens_sliding_and_closing() {
-        let mut simulation =
-            Simulation::new(SphereMesh::icosphere(3), 4, TectonicParams::default(), 1);
+        // Today's mantle (1350 °C, fixed): the lid factor of #208 step 2 is 1 there, so old
+        // sea floor is at full strength.
+        let mut params = TectonicParams::default();
+        params.thermal.start_temperature = 1350.0;
+        params.thermal.evolve = false;
+        let mut simulation = Simulation::new(SphereMesh::icosphere(3), 4, params, 1);
         let ocean = crate::tectonics::crust::new_oceanic_crust(-250.0);
         let centre = DVec3::Z;
         let strength = |simulation: &Simulation| simulation.cell_strength(&ocean, centre);
