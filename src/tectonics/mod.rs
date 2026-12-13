@@ -72,7 +72,7 @@ pub use events::{
     EventCounts, PLUME_SPLIT_DISTANCES, PlateEventParams, SplitCause, WEAK_BELT_THRESHOLD,
 };
 pub use generation::InitialConfiguration;
-pub use layers::{Layers, MAX_LAYERS, Placement};
+pub use layers::{Layers, MAX_LAYERS, Merging, Placement, take_merge_counts};
 pub use ledger::{Alteration, AlteredCarbonFlows, CarbonateFlows, MarbleFlows, MassLedger};
 pub use lithosphere::LithosphereParams;
 pub use mantle::{MantleParams, Plume};
@@ -2211,7 +2211,7 @@ impl Simulation {
         let before = self.felsic_and_sediment();
         let keep = crate::isostasy::sediment_for_bulk_thickness(self.params.metamorphic_depth);
         let max_thickness = self.params.max_crust_thickness;
-        let layers = self.params.crust_layers;
+        let layers = self.layer_merging();
         // On crust of continental origin, and on other crust (basins, fans).
         let mut converted = [0.0; 2];
         let decarbonation = self.params.metamorphic_decarbonation;

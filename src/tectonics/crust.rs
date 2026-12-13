@@ -8,7 +8,7 @@ use crate::isostasy::{
 use crate::math;
 
 use super::eclogite::REFERENCE_MANTLE_TEMPERATURE;
-use super::layers::{HeatMix, Layers, MAX_LAYERS, Placement};
+use super::layers::{HeatMix, Layers, MAX_LAYERS, Merging, Placement};
 use super::lithosphere::SubductionCriterion;
 
 /// Oceanic crust is thinner than this (m); thicker crust is transitional or continental.
@@ -822,10 +822,15 @@ impl Crust {
     }
 
     /// Adds the crust `added` where its [`AddedCrust::placement`] puts it, mixing the density
-    /// and the column's tracers by mass and keeping at most `k` layers (#267). Crust that would
+    /// and the column's tracers by mass and merging the layers by `merging` (#267, #284). Crust that would
     /// take the column beyond `max_thickness` is removed from below (with the bottom layer's
     /// composition); a column already thicker keeps its crust (#263).
-    pub(super) fn add_crust_with(&mut self, added: &AddedCrust, max_thickness: f64, k: usize) {
+    pub(super) fn add_crust_with(
+        &mut self,
+        added: &AddedCrust,
+        max_thickness: f64,
+        merging: impl Into<Merging>,
+    ) {
         let before = self.thickness;
         let total = self.thickness + added.thickness.max(0.0);
         let (mass, added_mass) = (
@@ -852,7 +857,7 @@ impl Crust {
                 self.moho_temperature = heat.temperature();
             }
             self.layers
-                .add(mass, added_mass, &added.layers, added.placement, k);
+                .add(mass, added_mass, &added.layers, added.placement, merging);
         }
         if total > 0.0 {
             self.density = (mass + added_mass) / total;
