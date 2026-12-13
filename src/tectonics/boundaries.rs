@@ -8,7 +8,7 @@ use glam::{DQuat, DVec3};
 use crate::isostasy::{ARC_DENSITY, SEDIMENT_ROCK_DENSITY};
 
 use super::deformation;
-use super::layers::{HeatMix, LayerMix};
+use super::layers::{ELEMENTS, HeatMix, LayerMix};
 use super::ledger::Term;
 use super::matching;
 use super::*;
@@ -40,9 +40,10 @@ fn erode_overriding_samples(
     ledger: &mut MassLedger,
     cover_budget: &mut CoverBudget,
     rates: &mut SharedSampleRates,
-) -> (f64, f64, f64) {
+) -> (f64, f64, f64, [f64; ELEMENTS]) {
+    let mut elements = [0.0; ELEMENTS];
     if eroded.is_empty() {
-        return (0.0, 0.0, 0.0);
+        return (0.0, 0.0, 0.0, elements);
     }
     // Per eroded sample, in the order of its first event: (sample, events, cells showing it).
     let mut slots: HashMap<Ownership, usize> = HashMap::default();
@@ -113,6 +114,10 @@ fn erode_overriding_samples(
         let from_sediment = amount.min(crust.sediment);
         // Its carbonate goes down with the slab (#200).
         carbonate += crust.cohort.carbonate * from_sediment * SEDIMENT_ROCK_DENSITY;
+        // And its heat-producing elements (#285; zero without their state).
+        for (sum, element) in elements.iter_mut().zip(crust.cohort.elements) {
+            *sum += element * from_sediment * SEDIMENT_ROCK_DENSITY;
+        }
         crust.remove_sediment_to(crust.sediment - from_sediment);
         amount -= from_sediment;
         let (carbon, marble_before) = (crust.altered_carbon(), crust.marble_carbon());
@@ -130,7 +135,7 @@ fn erode_overriding_samples(
         ledger.record(Term::SubductionErosion, crust.mass() - before);
         cover_budget.record_change(CoverTerm::SubductionErosion, &column, crust);
     }
-    (carbonate, altered, marble)
+    (carbonate, altered, marble, elements)
 }
 
 impl Simulation {
@@ -401,6 +406,8 @@ impl Simulation {
             ..
         } = self;
         let time = *time;
+        // Sediment carries its heat-producing elements into the crust it becomes (#285).
+        let elements_active = params.thermal.sediment_elements_active();
         // New sea floor melts from the mantle of the step (#208 phase 3).
         let mantle_excess = thermal.excess();
         // The subduct-or-resist decision at the step's mantle (#271).
@@ -638,11 +645,22 @@ impl Simulation {
                 }
                 let mafic_sediment =
                     loser_crust.sediment * SEDIMENT_ROCK_DENSITY * loser_crust.cohort.mafic;
+                // Its heat-producing elements go into the metasediment (#285).
+                let sediment_elements = loser_crust.sediment_elements();
+                add_elements(&mut trench_sediment.elements_stacked, sediment_elements);
                 if sediment_mass > 0.0 {
+                    let felsic = 1.0 - mafic_sediment / sediment_mass;
                     layers.add(
                         (crystalline - co2_marble).max(0.0),
                         sediment_mass,
-                        &Layers::uniform(1.0 - mafic_sediment / sediment_mass),
+                        &if elements_active {
+                            Layers::uniform_with_elements(
+                                felsic,
+                                sediment_elements.map(|element| element / sediment_mass),
+                            )
+                        } else {
+                            Layers::uniform(felsic)
+                        },
                         Placement::Top,
                         MAX_LAYERS,
                     );
@@ -787,6 +805,21 @@ impl Simulation {
                     fraction * accreted_sediment * SEDIMENT_ROCK_DENSITY;
                 trench_sediment.carbonate_subducted +=
                     fraction * (loser_crust.sediment - accreted_sediment) * SEDIMENT_ROCK_DENSITY;
+                // The heat-producing elements likewise (#285): the wedge's into its crust, the
+                // rest to the mantle with the slab.
+                let accreted_elements = loser_crust
+                    .cohort
+                    .elements
+                    .map(|element| element * accreted_sediment * SEDIMENT_ROCK_DENSITY);
+                add_elements(&mut trench_sediment.elements_accreted, accreted_elements);
+                add_elements(
+                    &mut trench_sediment.elements_subducted,
+                    loser_crust.cohort.elements.map(|element| {
+                        element
+                            * (loser_crust.sediment - accreted_sediment).max(0.0)
+                            * SEDIMENT_ROCK_DENSITY
+                    }),
+                );
                 trench_sediment.record(
                     &loser_crust,
                     accreted_sediment * SEDIMENT_ROCK_DENSITY,
@@ -824,10 +857,28 @@ impl Simulation {
                         thickness: accreted_mass / METASEDIMENT_DENSITY,
                         density: METASEDIMENT_DENSITY,
                         // Metasediment (felsic) and sediment with its mafic part, on top.
-                        layers: Layers::uniform(
-                            1.0 - accreted_sediment * loser_crust.cohort.mafic
-                                / accreted_column.max(1e-12),
-                        ),
+                        layers: {
+                            let felsic = 1.0
+                                - accreted_sediment * loser_crust.cohort.mafic
+                                    / accreted_column.max(1e-12);
+                            if elements_active {
+                                // The sediment brings its elements (#285), and the
+                                // metasediment scraped off the top of the lower plate's crust
+                                // those of its top layer (per unit of mass).
+                                let metasediment = (accreted_column - accreted_sediment).max(0.0)
+                                    * SEDIMENT_ROCK_DENSITY;
+                                let top = loser_crust.layers.elements_of(0);
+                                Layers::uniform_with_elements(
+                                    felsic,
+                                    std::array::from_fn(|j| {
+                                        (accreted_elements[j] + metasediment * top[j])
+                                            / accreted_mass
+                                    }),
+                                )
+                            } else {
+                                Layers::uniform(felsic)
+                            }
+                        },
                         placement: Placement::Top,
                         moho_temperature: f64::NAN,
                         metasediment: 0.0,
@@ -1102,7 +1153,7 @@ impl Simulation {
         // overriding plate and carries it into the mantle, sediment first. On Earth this and
         // sediment subduction recycle about as much crust as arcs produce. It works on the
         // samples the cells finally show (see `erode_overriding_samples`).
-        let (carbonate, altered, marble) = erode_overriding_samples(
+        let (carbonate, altered, marble, elements) = erode_overriding_samples(
             mesh,
             plates,
             owners,
@@ -1115,6 +1166,7 @@ impl Simulation {
         trench_sediment.carbonate_subducted += carbonate;
         trench_sediment.altered_eroded += altered;
         trench_sediment.marble_eroded += marble;
+        add_elements(&mut trench_sediment.elements_subduction_eroded, elements);
         mark_lower_plate_fronts(mesh, plates, owners, &collision_fronts);
         ResolvedBoundaries {
             additions,
@@ -1323,6 +1375,14 @@ impl Simulation {
             let total_weight: f64 = weights.iter().sum();
             if total_weight <= 0.0 {
                 self.ledger.additions_unplaced_events += 1;
+                // Its sediment's heat-producing elements are lost with it (#285).
+                add_elements(
+                    &mut self.trench_sediment.elements_lost,
+                    addition
+                        .cohort
+                        .elements
+                        .map(|element| element * addition.sediment * SEDIMENT_ROCK_DENSITY),
+                );
                 continue;
             }
             // Distribute by the weights; in a band, what did not fit is distributed again by
@@ -1554,6 +1614,23 @@ pub struct TrenchSediment {
     pub marble_decarbonated: f64,
     pub marble_subducted: f64,
     pub marble_eroded: f64,
+    /// The heat-producing elements of the sediment (#285, felsic-mass equivalents in kg/m²
+    /// summed over cells, see [`Cohort::elements`]): stacked into orogens as metasediment,
+    /// scraped off into accretionary wedges, subducted with the slab and removed from the
+    /// forearc by subduction erosion (both to the mantle).
+    pub elements_stacked: [f64; ELEMENTS],
+    pub elements_accreted: [f64; ELEMENTS],
+    pub elements_subducted: [f64; ELEMENTS],
+    pub elements_subduction_eroded: [f64; ELEMENTS],
+    /// Of shortening additions that found no crust of their plate and were dropped (#285).
+    pub elements_lost: [f64; ELEMENTS],
+}
+
+/// Adds the element inventories `added` to `sum` (#285).
+pub(super) fn add_elements(sum: &mut [f64; ELEMENTS], added: [f64; ELEMENTS]) {
+    for (sum, added) in sum.iter_mut().zip(added) {
+        *sum += added;
+    }
 }
 
 impl TrenchSediment {
@@ -1816,6 +1893,7 @@ fn stretch_rift_marking(
     let (mut composition, mut heat) = (LayerMix::default(), HeatMix::default());
     let (mut metasediment, mut cohort) = (0.0, [0.0; 2]);
     let (mut carbonate, mut mafic) = (0.0, 0.0);
+    let mut sediment_elements = [0.0; super::layers::ELEMENTS];
     let mut carbon = CrustCarbon::NONE;
     // Mass-weighted thickness and thermal fraction of the donors after stretching (repeated
     // stretching compounds in the donors).
@@ -1856,6 +1934,9 @@ fn stretch_rift_marking(
         cohort[1] += given_cohort[1];
         carbonate += crust.cohort.carbonate_amount(crust.sediment * share);
         mafic += crust.sediment * share * crust.cohort.mafic;
+        for (sum, element) in sediment_elements.iter_mut().zip(crust.cohort.elements) {
+            *sum += crust.sediment * share * element;
+        }
         crust.thickness -= given;
         crust.sediment -= crust.sediment * share;
         // The stretching leaves an extension fabric (#54).
@@ -1885,6 +1966,7 @@ fn stretch_rift_marking(
             lifo: cohort[1] / sediment.max(1e-9),
             carbonate: (carbonate / sediment.max(1e-9)).clamp(0.0, 1.0),
             mafic: (mafic / sediment.max(1e-9)).clamp(0.0, 1.0),
+            elements: sediment_elements.map(|sum| sum / sediment.max(1e-9)),
         },
     };
     crust.mix_orogeny(
@@ -1954,6 +2036,7 @@ fn heal_gap(
     let (mut composition, mut heat) = (LayerMix::default(), HeatMix::default());
     let (mut metasediment, mut cohort) = (0.0, [0.0; 2]);
     let (mut carbonate, mut mafic) = (0.0, 0.0);
+    let mut sediment_elements = [0.0; super::layers::ELEMENTS];
     let mut carbon = CrustCarbon::NONE;
     let mut birth = f64::NEG_INFINITY;
     let (mut orogeny, mut orogenic, mut rifted) = (NO_OROGENY, 0.0, 0.0);
@@ -1984,6 +2067,9 @@ fn heal_gap(
         cohort[1] += given_cohort[1];
         carbonate += crust.cohort.carbonate_amount(crust.sediment * share);
         mafic += crust.sediment * share * crust.cohort.mafic;
+        for (sum, element) in sediment_elements.iter_mut().zip(crust.cohort.elements) {
+            *sum += crust.sediment * share * element;
+        }
         crust.thickness -= given;
         crust.sediment -= crust.sediment * share;
     }
@@ -2008,6 +2094,7 @@ fn heal_gap(
             lifo: cohort[1] / sediment.max(1e-9),
             carbonate: (carbonate / sediment.max(1e-9)).clamp(0.0, 1.0),
             mafic: (mafic / sediment.max(1e-9)).clamp(0.0, 1.0),
+            elements: sediment_elements.map(|sum| sum / sediment.max(1e-9)),
         },
     };
     crust.mix_orogeny(

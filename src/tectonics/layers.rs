@@ -134,6 +134,15 @@ impl Layers {
         layers
     }
 
+    /// One layer of the felsic fraction `felsic`, all of it fertile, holding the inventories
+    /// `elements` of the heat-producing elements per unit of its mass (#285: crust made from
+    /// sediment, which brings its own).
+    pub fn uniform_with_elements(felsic: f64, elements: [f64; ELEMENTS]) -> Self {
+        let mut layers = Self::uniform(felsic);
+        layers.elements[0] = elements.map(|element| element.max(0.0));
+        layers
+    }
+
     /// Bulk continental crust (#267): a felsic-dominated upper layer
     /// ([`CONTINENTAL_UPPER_SHARE`] of the mass, [`UPPER_FELSIC`], fertile) over a
     /// mafic-dominated lower layer ([`LOWER_FELSIC`], its felsic part refractory granulite, see

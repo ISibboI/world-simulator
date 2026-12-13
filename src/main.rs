@@ -1347,6 +1347,7 @@ fn snapshot(
             mean(other) * 1e3,
         );
         log_layer_heat(simulation);
+        log_sediment_elements(simulation, &flow);
         let lithosphere = simulation.lithosphere_diagnostics();
         info!(
             "    lithosphere: viscosity ×{:.3} | strength ×{:.2} | slab resistance ×{:.2} (20 \
@@ -2628,7 +2629,7 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
              lon,t_annual,t_jan,t_jul,evap,p_jan,p_jul,orogeny,dyn,orogenic,rifted,strength_age,strength,ocean,strain,dil,u_east,u_north,lake,lake_evap,lake_air,sample,drain,ice,\
              regolith,bare,production,bed_erosion,carbonate,carb_dep,floor_age,top_felsic,bottom_felsic,\
              upper_share,layers,moho_t,sed_mafic,bottom_share,bottom_depl,bottom_restite,layer_parts,\
-             craton,heat_flow,excess_melt,layer_heat"
+             craton,heat_flow,excess_melt,layer_heat,sed_hp"
     )?;
     for cell in 0..cell_count {
         let crust = simulation.surface_crust(cell);
@@ -2656,7 +2657,7 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
             "{cell},{:.3},{e:.1},{:.1},{:.1},{:.1},{:.1},{:.3},{:.1},{class},{},{:.1},{},{},{:.4},{:.4e},\
              {:.3},{:.2},{:.2},{:.2},{:.4},{:.4},{:.4},{},{:.1},{:.3},{:.3},{:.1},{:.3},{},{:.3e},{:.3e},\
              {:.3},{:.3},{:.1},{:.4},{:.4},{},{:.1},{:.3},{:.3},{:.3},{:.3e},{:.3e},{:.4},{:.3},{},\
-             {:.4},{:.4},{:.4},{},{:.1},{:.4},{:.4},{:.4},{:.4},{},{:.3},{:.4},{:.4},{}",
+             {:.4},{:.4},{:.4},{},{:.1},{:.4},{:.4},{:.4},{:.4},{},{:.3},{:.4},{:.4},{},{:.4}",
             math::asin(mesh.vertex(cell).z).to_degrees(),
             crust.sediment,
             isostasy::sediment_bulk_thickness(crust.sediment),
@@ -2736,6 +2737,14 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
             heat_flow[cell as usize],
             crust.excess_melt,
             layer_heat(&heat_params, &crust),
+            // The sediment's heat production (#285, µW/m³ of compacted sediment at the grain
+            // density; 0 without its element state).
+            if crust.sediment > 0.0 {
+                simulation.sediment_heat(&crust) * 1e6 * isostasy::SEDIMENT_GRAIN_DENSITY
+                    / (crust.sediment * isostasy::SEDIMENT_ROCK_DENSITY)
+            } else {
+                0.0
+            },
         )?;
     }
     file.flush()?;
@@ -2792,6 +2801,61 @@ fn log_layer_heat(simulation: &tectonics::Simulation) {
         ratio(temperature, temperature_weight),
         ratio(top, top_felsic * fresh),
         ratio(all, felsic * fresh),
+    );
+}
+
+/// Logs the heat-producing elements of the sediment (#285): its heat (TW), that of the
+/// continental cells' sediment per volume of compacted sediment (µW/m³, at the grain density)
+/// and per felsic mass relative to new felsic crust of the epoch, the mantle's complement held
+/// for the sediment and the transit, the felsic sediment mass, and the books (cumulative,
+/// as heat at the step's production, TW) with each element's residual relative to what erosion
+/// brought in. Only with the sediment's element state.
+fn log_sediment_elements(simulation: &tectonics::Simulation, flow: &tectonics::HeatFlow) {
+    if !simulation.params().thermal.sediment_elements_active() {
+        return;
+    }
+    let fresh = simulation.eclogite_heat_params().felsic_heat_production;
+    let area = simulation.cell_area();
+    let (mut heat, mut grains, mut felsic) = (0.0, 0.0, 0.0);
+    let mut felsic_all = 0.0;
+    for cell in 0..simulation.mesh().len() as u32 {
+        let crust = simulation.surface_crust(cell);
+        felsic_all += crust.felsic_sediment_mass();
+        if !crust.is_continental_origin() {
+            continue;
+        }
+        heat += simulation.sediment_heat(&crust);
+        grains +=
+            crust.sediment * isostasy::SEDIMENT_ROCK_DENSITY / isostasy::SEDIMENT_GRAIN_DENSITY;
+        felsic += crust.felsic_sediment_mass();
+    }
+    let ratio = |a: f64, b: f64| if b > 0.0 { a / b } else { f64::NAN };
+    let books = simulation.sediment_element_budget();
+    let tw = |values: [f64; 3]| simulation.element_heat(values) / 1e12;
+    let residual: Vec<String> = (0..3)
+        .map(|j| format!("{:.2e}", ratio(books.residual[j], books.eroded[j])))
+        .collect();
+    info!(
+        "    sediment elements (#285): sediment heat {:.3} TW | continental sediment {:.3} \
+         µW/m³, heat per felsic mass vs new crust {:.3} | withheld for sediment {:.3} TW | felsic \
+         sediment {:.3}e9 Gt | books (TW as heat): inventory {:.4}, transit {:.4}, eroded {:.4}, \
+         buried {:.4}, stacked {:.4}, accreted {:.4}, subducted {:.4}, subduction-eroded {:.4}, \
+         lost {:.4} | residual of eroded U/Th/K {}",
+        flow.sediment / 1e12,
+        ratio(heat, grains) * 1e6,
+        ratio(heat * tectonics::SEDIMENT_HEAT_DENSITY, felsic * fresh),
+        flow.withheld_sediment / 1e12,
+        felsic_all * area / 1e21,
+        tw(books.inventory),
+        tw(books.transit),
+        tw(books.eroded),
+        tw(books.buried),
+        tw(books.stacked),
+        tw(books.accreted),
+        tw(books.subducted),
+        tw(books.subduction_eroded),
+        tw(books.lost),
+        residual.join("/"),
     );
 }
 

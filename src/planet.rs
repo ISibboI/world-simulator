@@ -1100,6 +1100,7 @@ impl Planet {
         let carbonate = self.carbon.params().carbonate_sediment;
         let altered = self.carbon.params().altered_crust_samples;
         let element_heat = simulation.layer_heat().is_some();
+        let sediment_elements = simulation.params().thermal.sediment_elements_active();
         add(simulation.time().to_bits());
         let elevation = simulation.surface_elevations();
         let temperature = &self.temperature().annual_mean;
@@ -1139,6 +1140,12 @@ impl Planet {
             let moho = crust.moho_temperature;
             add(if moho.is_nan() { f64::NAN } else { moho }.to_bits());
             add(crust.cohort.mafic.to_bits());
+            // The sediment's heat-producing elements (#285) only when it carries them.
+            if sediment_elements {
+                for element in crust.cohort.elements {
+                    add(element.to_bits());
+                }
+            }
             // The carbonate (#200) only when it is on, so that off the hash stays that of the
             // model without it.
             if carbonate {
@@ -2643,6 +2650,49 @@ mod tests {
                 "{enabled}: {stats:?}"
             );
         }
+    }
+
+    /// The sediment's heat-producing elements close their books over a few steps of the whole
+    /// planet (#285): what erosion brought in is in the sediment and transit or left by a
+    /// counted path, per element; erosion brings in, and the sediment produces heat. Off, no
+    /// sediment carries any.
+    #[test]
+    fn sediment_elements_close_their_books() {
+        let mut planet = carbonate_planet(CarbonParams::default(), false);
+        for _ in 0..8 {
+            planet.step(1.0);
+        }
+        let books = planet.tectonics.sediment_element_budget();
+        for j in 0..3 {
+            assert!(books.eroded[j] > 0.0, "{books:?}");
+            assert!(books.inventory[j] > 0.0, "{books:?}");
+            assert!(
+                books.residual[j].abs() <= 1e-3 * books.eroded[j],
+                "element {j}: {books:?}"
+            );
+        }
+        assert!(planet.tectonics.heat_flow().sediment > 0.0);
+        let mut params = TectonicParams::default();
+        params.thermal.sediment_elements = false;
+        let simulation = Simulation::new(SphereMesh::icosphere(4), 8, params, 5);
+        let mut planet = Planet::new(
+            simulation,
+            ClimateParams::default(),
+            TemperatureParams::default(),
+            CarbonParams::default(),
+            EscapeParams::default(),
+            Some(ErosionParams {
+                planet_radius: RADIUS,
+                ..ErosionParams::default()
+            }),
+            RADIUS,
+        );
+        for _ in 0..4 {
+            planet.step(1.0);
+        }
+        let books = planet.tectonics.sediment_element_budget();
+        assert_eq!(books.inventory, [0.0; 3]);
+        assert_eq!(planet.tectonics.heat_flow().sediment, 0.0);
     }
 
     /// Switched off, no sediment carries carbonate and nothing precipitates.
