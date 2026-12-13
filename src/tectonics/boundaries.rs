@@ -1389,7 +1389,6 @@ impl Simulation {
                             });
                             thickened[index].1 += fitting;
                         } else if belt {
-                            super::deficit_diag(6, 1.0 - crust.orogenic);
                             crust.mark_orogeny(time);
                         }
                     }
@@ -1460,14 +1459,6 @@ impl Simulation {
                 .as_mut()
                 .expect("owners always point to existing crust");
             let strain = added / before.max(1.0);
-            let room = (1.0 - crust.orogenic).clamp(0.0, 1.0);
-            if crust.is_continental_origin() {
-                if strain >= RIFT_RATE * seconds {
-                    super::deficit_diag(4, strain.min(room));
-                } else {
-                    super::deficit_diag(5, strain.min(room));
-                }
-            }
             if crust.is_continental_origin() && strain >= min_rate * seconds {
                 crust.orogenic = (crust.orogenic + strain).min(1.0);
             }
@@ -1507,15 +1498,11 @@ fn mark_lower_plate_fronts(
             if let Some(crust) = plates[plate as usize].crust[owner.local as usize].as_mut()
                 && crust.is_continental_origin()
             {
-                deficit_diag(7, 1.0 - crust.orogenic);
                 crust.mark_reworked();
             }
         }
     }
 }
-
-/// Diagnostic (#230): the default rate.
-const RIFT_RATE: f64 = 1e-15;
 
 /// Passes of the weighted distribution of a collision over its band before the rest spills.
 const BAND_PASSES: usize = 3;
