@@ -173,8 +173,12 @@ pub(super) const UNBREAKABLE: f64 = 1e12;
 /// This is the strength of the lithosphere's carried state, without the melt of a plume head
 /// below it now ([`melt_strength`], #216), which depends on the position:
 /// [`Simulation::lithosphere_strength`] and the breakup include it.
-pub(super) fn lithosphere_strength(crust: &Crust, time: f64) -> f64 {
-    let terms = StrengthTerms::of(crust, time);
+///
+/// `lid` is the lithosphere's thickness relative to that over today's mantle (#208 step 2): a
+/// hotter mantle thins the thermal lid and thickens the stiff dehydrated one (see [`Lid`]); it
+/// scales the thermal term (see [`lid_strength`]).
+pub(super) fn lithosphere_strength(crust: &Crust, time: f64, lid: Lid) -> f64 {
+    let terms = StrengthTerms::of(crust, time, lid);
     combine_strength(terms.thermal, terms.continental, crust.rifted, terms.melt)
 }
 
@@ -195,14 +199,14 @@ pub struct StrengthTerms {
 
 impl StrengthTerms {
     /// The terms without melt (see [`Simulation::lithosphere_strength_terms`] for those with).
-    fn of(crust: &Crust, time: f64) -> Self {
+    fn of(crust: &Crust, time: f64, lid: Lid) -> Self {
         let continental = if crust.is_continental_origin() {
             continental_strength(crust.orogenic, crust.craton, crust.thickness)
         } else {
             1.0
         };
         Self {
-            thermal: thermal_strength(crust.strength_age(time)),
+            thermal: lid_strength(crust.strength_age(time), lid, crust.is_continental_origin()),
             continental,
             melt: 1.0,
         }
@@ -213,6 +217,18 @@ impl StrengthTerms {
 /// `√(age / FULL_STRENGTH_AGE)`, at most 1.
 pub fn thermal_strength(age: f64) -> f64 {
     (age.max(0.0) / FULL_STRENGTH_AGE).sqrt().min(1.0)
+}
+
+/// [`thermal_strength`] over a mantle whose lithosphere is `lid` times as thick as over
+/// today's (see [`Lid::strength_factor`]), at most 1; `continental` for continental-origin
+/// lithosphere (see [`Lid::strength_factor_for`]).
+pub(super) fn lid_strength(age: f64, lid: Lid, continental: bool) -> f64 {
+    let strength = thermal_strength(age);
+    if lid == Lid::REFERENCE {
+        strength
+    } else {
+        (strength * lid.strength_factor_for(continental)).min(1.0)
+    }
 }
 
 /// Effective elastic thickness (m) of lithosphere with a thermal thickness `lithosphere` (m) and
@@ -533,7 +549,7 @@ impl Simulation {
         let crust = self.surface_crust(cell);
         StrengthTerms {
             melt: self.melt_strength_at(&crust, self.mesh.vertex(cell)),
-            ..StrengthTerms::of(&crust, self.time)
+            ..StrengthTerms::of(&crust, self.time, self.coupling().lid)
         }
     }
 }
@@ -806,13 +822,21 @@ impl Simulation {
 
 #[cfg(test)]
 mod tests {
+    /// Today's mantle (1350 °C, fixed): these tests check the present-day mechanics, which
+    /// the mantle coupling of #208 step 2 leaves unchanged there.
+    fn reference_params() -> TectonicParams {
+        let mut params = TectonicParams::default();
+        params.thermal.start_temperature = 1350.0;
+        params.thermal.evolve = false;
+        params
+    }
+
     use super::*;
 
     /// Plate 0 of old ocean with a young band along the meridian at azimuth `band` (radians)
     /// and its antipode, plate 1 a cap around −z (so that plate 0 has a boundary).
     fn banded_ocean(band: f64) -> Simulation {
-        let mut simulation =
-            Simulation::new(SphereMesh::icosphere(4), 1, TectonicParams::default(), 0);
+        let mut simulation = Simulation::new(SphereMesh::icosphere(4), 1, reference_params(), 0);
         let band_normal = DVec3::new(-math::sin(band), math::cos(band), 0.0);
         for (local, crust) in simulation.plates[0].crust.iter_mut().enumerate() {
             let r = simulation.mesh.vertex(local as u32);
@@ -1034,16 +1058,16 @@ mod tests {
             excess_melt: 0.0,
             ..craton
         };
-        assert_eq!(lithosphere_strength(&old_ocean, 0.0), 1.0);
-        assert_eq!(lithosphere_strength(&craton, 0.0), 1.0);
-        assert!(lithosphere_strength(&young_ocean, 0.0) < 0.25);
-        assert!(lithosphere_strength(&rifted, 0.0) < 0.25);
+        assert_eq!(lithosphere_strength(&old_ocean, 0.0, Lid::REFERENCE), 1.0);
+        assert_eq!(lithosphere_strength(&craton, 0.0, Lid::REFERENCE), 1.0);
+        assert!(lithosphere_strength(&young_ocean, 0.0, Lid::REFERENCE) < 0.25);
+        assert!(lithosphere_strength(&rifted, 0.0, Lid::REFERENCE) < 0.25);
         // Thin crust is not weak once its lithosphere has cooled.
         let margin = Crust {
             thickness: 22e3,
             ..craton
         };
-        assert_eq!(lithosphere_strength(&margin, 0.0), 1.0);
+        assert_eq!(lithosphere_strength(&margin, 0.0, Lid::REFERENCE), 1.0);
         // Fresh sutures have no competent mantle lid: as weak as ~10 Myr old sea floor, even
         // on a craton.
         let suture = Crust {
@@ -1052,7 +1076,7 @@ mod tests {
             thickness: 35e3,
             ..craton
         };
-        let fresh = lithosphere_strength(&suture, 0.0);
+        let fresh = lithosphere_strength(&suture, 0.0, Lid::REFERENCE);
         assert!((0.28..0.34).contains(&fresh), "{fresh}");
         // Fertile lithosphere without a keel heals only to the strength of the plate
         // thickness: weaker than old sea floor.
@@ -1060,14 +1084,14 @@ mod tests {
             craton: 0.0,
             ..craton
         };
-        let healed = lithosphere_strength(&fertile, 0.0);
+        let healed = lithosphere_strength(&fertile, 0.0, Lid::REFERENCE);
         assert!((0.55..0.7).contains(&healed), "{healed}");
         // Thick crust is weaker.
         let thick = Crust {
             thickness: 50e3,
             ..fertile
         };
-        assert!(lithosphere_strength(&thick, 0.0) < 0.5 * healed);
+        assert!(lithosphere_strength(&thick, 0.0, Lid::REFERENCE) < 0.5 * healed);
     }
 
     #[test]
@@ -1090,7 +1114,7 @@ mod tests {
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
         };
-        let strength = |orogenic: f64| lithosphere_strength(&craton(orogenic), 0.0);
+        let strength = |orogenic: f64| lithosphere_strength(&craton(orogenic), 0.0, Lid::REFERENCE);
         assert_eq!(strength(0.0), 1.0);
         assert!(strength(1.0) < 0.35);
         // The strength grows monotonically as the belt heals; a sample that received a tenth
@@ -1138,19 +1162,19 @@ mod tests {
         // become stronger, and a reset is never undone by a weaker heating.
         let mut old_ocean = new_oceanic_crust(-250.0);
         old_ocean.reheat(0.0, PLUME_HEAD_THERMAL_AGE);
-        assert!((lithosphere_strength(&old_ocean, 0.0) - 0.5).abs() < 1e-9);
+        assert!((lithosphere_strength(&old_ocean, 0.0, Lid::REFERENCE) - 0.5).abs() < 1e-9);
         old_ocean.reheat(0.0, 80.0);
-        assert!((lithosphere_strength(&old_ocean, 0.0) - 0.5).abs() < 1e-9);
+        assert!((lithosphere_strength(&old_ocean, 0.0, Lid::REFERENCE) - 0.5).abs() < 1e-9);
         let young_ocean = new_oceanic_crust(-4.0);
         let mut heated = young_ocean;
         heated.reheat(0.0, PLUME_HEAD_THERMAL_AGE);
         assert_eq!(
-            lithosphere_strength(&heated, 0.0),
-            lithosphere_strength(&young_ocean, 0.0)
+            lithosphere_strength(&heated, 0.0, Lid::REFERENCE),
+            lithosphere_strength(&young_ocean, 0.0, Lid::REFERENCE)
         );
         // The heated lithosphere cools again: full strength 75 Myr later.
-        assert!(lithosphere_strength(&old_ocean, 40.0) < 1.0);
-        assert_eq!(lithosphere_strength(&old_ocean, 75.0), 1.0);
+        assert!(lithosphere_strength(&old_ocean, 40.0, Lid::REFERENCE) < 1.0);
+        assert_eq!(lithosphere_strength(&old_ocean, 75.0, Lid::REFERENCE), 1.0);
     }
 
     #[test]
@@ -1296,7 +1320,10 @@ mod tests {
         assert!((rift.rifted - 0.4).abs() < 1e-12);
         rift.mark_extension(2.0);
         assert_eq!(rift.rifted, 1.0);
-        assert_eq!(lithosphere_strength(&rift, 0.0), RIFT_FABRIC_WEAKENING);
+        assert_eq!(
+            lithosphere_strength(&rift, 0.0, Lid::REFERENCE),
+            RIFT_FABRIC_WEAKENING
+        );
         // Oceanic crust carries none.
         let mut ocean = new_oceanic_crust(-50.0);
         ocean.mark_extension(1.0);
@@ -1310,14 +1337,13 @@ mod tests {
         // Heals with the orogenic weakening.
         rift.heal_orogenic(math::exp(-1.0f64));
         assert!((rift.rifted - math::exp(-1.0f64)).abs() < 1e-12);
-        let healed = lithosphere_strength(&rift, 0.0);
+        let healed = lithosphere_strength(&rift, 0.0, Lid::REFERENCE);
         assert!(healed > RIFT_FABRIC_WEAKENING && healed < 1.0, "{healed}");
     }
 
     #[test]
     fn orogenic_weakening_heals_and_commutes_with_mixing() {
-        let mut simulation =
-            Simulation::new(SphereMesh::icosphere(3), 1, TectonicParams::default(), 0);
+        let mut simulation = Simulation::new(SphereMesh::icosphere(3), 1, reference_params(), 0);
         for crust in simulation.plates[0].crust.iter_mut().flatten() {
             crust.orogenic = 1.0;
         }
@@ -1347,7 +1373,7 @@ mod tests {
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
         };
-        let healed = lithosphere_strength(&belt, 0.0);
+        let healed = lithosphere_strength(&belt, 0.0, Lid::REFERENCE);
         assert!(healed > 0.45 && healed < 0.55, "{healed}");
         let cratonic = lithosphere_strength(
             &Crust {
@@ -1355,6 +1381,7 @@ mod tests {
                 ..belt
             },
             0.0,
+            Lid::REFERENCE,
         );
         assert_eq!(cratonic, 1.0);
         // The decay is linear, so the orogenic mass decays exactly: the mixing by mass
@@ -1401,7 +1428,7 @@ mod tests {
 
     #[test]
     fn steps_carry_plume_heating_with_the_plate() {
-        let mut params = TectonicParams::default();
+        let mut params = reference_params();
         // No new plumes, so that every reset after the plume died was carried by the crust.
         params.mantle.plume_interval = 1e12;
         let mut simulation = Simulation::new(SphereMesh::icosphere(4), 4, params, 1);
