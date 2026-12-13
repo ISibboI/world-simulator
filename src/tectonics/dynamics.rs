@@ -1737,6 +1737,7 @@ mod tests {
     #[test]
     fn trench_suction_pulls_the_overriding_plate_towards_the_trench() {
         let mut params = reference_params();
+        params.trench_suction = 0.0;
         let off = one_sided_trench(params.clone());
         let boundaries = off.boundary_cells();
         assert!(boundaries.iter().all(|b| off.trench_suction(b).is_none()));
@@ -1812,6 +1813,9 @@ mod tests {
         params.lithosphere.bending_convergence = false;
         params.lithosphere.bending_scale = 1.0;
         params.lithosphere.mantle_scale = 1.0;
+        // Without trench suction (#273), which would add the overriding plate's rollback to
+        // the convergence.
+        params.trench_suction = 0.0;
         let sinking_speed = params.slab_sinking_speed;
         let mut simulation = one_sided_trench(params.clone());
         let mantle = vec![DVec3::ZERO; simulation.mesh.len()];

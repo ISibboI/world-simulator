@@ -54,7 +54,10 @@ def seed_stats(seed_dir, t0, t1, cache):
     p1 = [s["P1"] for _, s in snaps]
     step = snaps[1][0] - snaps[0][0] if len(snaps) > 1 else 0
     out["above50"] = 100 * sum(x > 50 for x in p1) / len(p1)
-    run = best = 0
+    out["P1max"] = max(p1)
+    out["P1min"] = min(p1)
+    out["series"] = [(t, s["P1"], s["P2"]) for t, s in snaps]
+    run = best = 0  # tenure: longest run of consecutive snapshots with P1 > 50 %
     for x in p1:
         run = run + 1 if x > 50 else 0
         best = max(best, run)
@@ -112,7 +115,7 @@ def main():
             s = seed_stats(sd, t0, t1, cache)
             if s:
                 runs[label][int(sd.name.split("-")[1])] = s
-    keys = ["P1", "P2", "above50", "tenure", "dispersals", "plates", "big_breaks", "deep", "thick", "flooded"]
+    keys = ["P1", "P1max", "P1min", "P2", "above50", "tenure", "dispersals", "plates", "big_breaks", "deep", "thick", "flooded"]
     print(f"means over {t0:.0f}-{t1:.0f} Myr; per-seed values in brackets")
     for label, seeds in runs.items():
         print(f"\n== {label} ({len(seeds)} seeds)")
@@ -125,6 +128,12 @@ def main():
                 if diffs:
                     line += f"  diff {statistics.mean(diffs):+.2f} p {signflip(diffs):.4f}"
             print(line)
+    with open("plates-series.csv", "w") as f:
+        f.write("label,seed,time,P1,P2\n")
+        for label, seeds in runs.items():
+            for seed in sorted(seeds):
+                for t, a, b in seeds[seed]["series"]:
+                    f.write(f"{label},{seed},{t},{a:.2f},{b:.2f}\n")
     if base:
         print("\nHolm over P1, P2 per variant:")
         for label, seeds in runs.items():

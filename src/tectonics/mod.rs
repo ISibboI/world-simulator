@@ -289,9 +289,10 @@ pub struct TectonicParams {
     /// weight is held by the mantle, whose flow carries this traction. Slab-induced tractions
     /// total ~0.84× the slab pull on both plates and over the whole flow (Conrad &
     /// Lithgow-Bertelloni 2004); the overriding plate takes about half, and the large-scale
-    /// return flow towards the downwellings (see [`super::mantle`], resolved only beyond
+    /// return flow towards the downwellings (see [`mantle`], resolved only beyond
     /// ~640 km from a trench) carries the far part: ~0.25 near the trench, 0.5 if the return
-    /// flow carried none of it. 0 disables it (see `notes/issue-273/`).
+    /// flow carried none of it. Default 0.25; 0 disables it and reproduces the model before
+    /// #273 (see `notes/issue-273/`).
     pub trench_suction: f64,
     /// Factor on the load of the plume swells' potential energy in the deforming plates and
     /// in the breakup analysis (1 = physical, 0 disables it; for ablations, #51; see
@@ -443,7 +444,7 @@ impl Default for TectonicParams {
             min_slab_length: 20e3,
             slab_sinking_speed: 10.0,
             ridge_push: 3e12,
-            trench_suction: 0.0,
+            trench_suction: 0.25,
             swell_load: 1.0,
             magma_weakening: 0.1,
             pervasive_melt_strength: 0.3,

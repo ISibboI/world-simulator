@@ -207,6 +207,7 @@ Changes made before any run:
   not candidates.
 - Tenure is defined exactly in `plates.py`: the longest run of consecutive 25 Myr snapshots with
   P1 > 50 %.
+- Default check: with the new default (`trench_suction = 0.25`) and no `--set`, seed 0 reproduces run A's state hash at 25 Myr (`8518c5b13a91fedc`).
 - Off-switch regression: both switches off reproduce main's state hashes over 60 Myr
   (`e47fc9e0a7b86413` at 60 Myr, main 327ed3e and the branch).
 - Not done: a per-breakup rim/depth probe like #214's (heavy). Mechanism metrics are the
