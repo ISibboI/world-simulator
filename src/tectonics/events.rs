@@ -1287,6 +1287,7 @@ impl Simulation {
                 self.plates[owner.plate as usize].crust[owner.local as usize].as_mut()
                 && crust.is_continental_origin()
             {
+                super::deficit_diag(8, 1.0 - crust.orogenic);
                 crust.mark_orogeny(time);
             }
         }
