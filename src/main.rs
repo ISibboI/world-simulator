@@ -6,6 +6,7 @@ mod aerosol;
 mod carbon;
 mod carbonate;
 mod climate;
+mod deep_ocean;
 #[cfg(any(target_arch = "wasm32", test))]
 mod device;
 mod erosion;
@@ -22,6 +23,7 @@ mod presets;
 mod query;
 mod reduced;
 mod render;
+mod rotation;
 mod sea;
 mod sparse;
 mod sphere;
@@ -206,11 +208,11 @@ struct Cli {
     lake_climate_contrast: bool,
 
     /// CO₂ relative to the pre-industrial 280 ppm at the start, instead of the start's exogenic
-    /// carbon inventory (2.02e21 mol, 10 bar of CO₂ by the real laws, ~7.3 bar as the model
+    /// carbon inventory (1.884e21 mol, 10 bar of CO₂ by the real laws, ~7.2 bar as the model
     /// counts it; `--set carbon.start_carbon=` changes it); the greenhouse forcing becomes
     /// 5.35 ln(ratio) W/m²,
     /// plus 0.39 ln²(ratio) above 1 (at least −30 W/m², no CO₂). The planet is barren and starts
-    /// right after its oceans rained out (1.5 times today's ocean, no sediment, unaltered sea
+    /// right after its oceans rained out (1.25 times today's ocean, no sediment, unaltered sea
     /// floor); see `presets`.
     #[arg(long)]
     co2: Option<f64>,
@@ -858,6 +860,119 @@ impl Run {
     }
 }
 
+/// Logs the composition of the crust (#263): the felsic mass fraction of the crust of
+/// continental origin and of the other non-oceanic crust (visible cells, mass-weighted), and the
+/// eclogite foundering from continental crust since the last snapshot.
+fn log_composition(
+    simulation: &tectonics::Simulation,
+    statistics: &tectonics::Statistics,
+    previous: &MassLedger,
+    cell_area: f64,
+    years: f64,
+) {
+    // (felsic mass, mass) of continental-origin and of transitional crust.
+    let (mut continental, mut transitional) = ((0.0, 0.0), (0.0, 0.0));
+    for cell in 0..simulation.mesh().len() as u32 {
+        let crust = simulation.surface_crust(cell);
+        let part = if crust.is_continental_origin() {
+            &mut continental
+        } else if !crust.is_oceanic() {
+            &mut transitional
+        } else {
+            continue;
+        };
+        part.0 += crust.felsic_mass();
+        part.1 += crust.thickness * crust.density;
+    }
+    let fraction = |(felsic, mass): (f64, f64)| felsic / f64::max(mass, 1e-9);
+    info!(
+        "    composition: felsic fraction of continental crust {:.3}, of transitional crust \
+         {:.3} | eclogite foundering from continental crust {:.2} Gt/yr | arc cumulates \
+         foundered (implied) {:.2} Gt/yr | continental crust {:.4e} Gt",
+        fraction(continental),
+        fraction(transitional),
+        (statistics.ledger.foundered_continental - previous.foundered_continental) * cell_area
+            / 1e12
+            / years,
+        (statistics.ledger.arc_cumulates - previous.arc_cumulates) * cell_area / 1e12 / years,
+        continental.1 * cell_area / 1e12,
+    );
+    // The layers of continental crust (#267): mass-weighted felsic fraction of the top and
+    // bottom layers and the top layer's share, the mean Moho temperature, and the melt and
+    // foundering since the last snapshot.
+    let (mut top, mut bottom, mut share, mut moho, mut mass) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    let (mut bottom_mass, mut depletion, mut restite, mut source) = (0.0, 0.0, 0.0, 0.0);
+    let mut thick_moho = (0.0, 0.0);
+    for cell in 0..simulation.mesh().len() as u32 {
+        let crust = simulation.surface_crust(cell);
+        if !crust.is_continental_origin() {
+            continue;
+        }
+        let m = crust.thickness * crust.density;
+        let layers = &crust.layers;
+        let upper = layers.share(0);
+        top += m * upper * layers.top_felsic();
+        share += m * upper;
+        let lower = if layers.count() > 1 {
+            layers.share(layers.count() - 1)
+        } else {
+            0.0
+        };
+        bottom += m * lower * layers.bottom_felsic();
+        bottom_mass += m * lower;
+        let index = layers.count() - 1;
+        restite += m * lower * layers.restite_of(index);
+        // The degree of the bottom layers' restite as a whole: melt given up over the source.
+        depletion += m * lower * layers.extracted_of(index);
+        source += m * lower * (layers.restite_of(index) + layers.extracted_of(index));
+        mass += m;
+        if crust.moho_temperature.is_finite() {
+            moho += m * crust.moho_temperature;
+            if crust.thickness > 50e3 {
+                thick_moho.0 += crust.moho_temperature;
+                thick_moho.1 += 1.0;
+            }
+        }
+    }
+    let rate = |now: f64, before: f64| (now - before) * cell_area / 1e12 / years;
+    let ledger = &statistics.ledger;
+    let bins: Vec<String> = ledger
+        .foundered_by_thickness
+        .iter()
+        .zip(previous.foundered_by_thickness)
+        .map(|(now, before)| format!("{:.2}", rate(*now, before)))
+        .collect();
+    // The mean Moho temperature of continental crust thicker than 50 km, or "none" when there
+    // is no such crust (it printed 0 °C before).
+    let thick_moho = if thick_moho.1 > 0.0 {
+        format!(
+            "{:.0} °C ({} cells)",
+            thick_moho.0 / thick_moho.1,
+            thick_moho.1
+        )
+    } else {
+        "none".to_string()
+    };
+    info!(
+        "    layers: continental top layer felsic {:.3} ({:.2} of the mass), bottom layer felsic \
+         {:.3}, restite {:.3}, depletion {:.3} | Moho {:.0} °C, > 50 km {} | felsic melt up {:.2} Gt/yr \
+         ({:.2} at the largest melt fraction, {:.2} from restite), mafic melt {:.2} Gt/yr | foundered by column thickness < 40/40–45/45–50/50–55/55–65/> 65 km: {} \
+         Gt/yr",
+        top / f64::max(share, 1e-9),
+        share / f64::max(mass, 1e-9),
+        bottom / f64::max(bottom_mass, 1e-9),
+        restite / f64::max(bottom_mass, 1e-9),
+        depletion / f64::max(source, 1e-30),
+        moho / f64::max(mass, 1e-9),
+        thick_moho,
+        rate(ledger.felsic_melt, previous.felsic_melt),
+        rate(ledger.felsic_melt_full, previous.felsic_melt_full),
+        rate(ledger.felsic_melt_restite, previous.felsic_melt_restite),
+        rate(ledger.mafic_melt, previous.mafic_melt),
+        bins.join("/"),
+    );
+}
+
 /// Logs the magmatic volume rates by source since the last snapshot (#106): new sea floor at
 /// ridges, arc crust, LIPs and plume tails (km³/yr of crust, gross), and the LIPs emplaced.
 fn log_magmatism(
@@ -1155,6 +1270,85 @@ fn snapshot(
             oceanic.0 / oceanic.1.max(1) as f64,
         );
     }
+    {
+        // The mantle's thermal state (#208 phase 3) and the sea floor it makes.
+        let flow = simulation.heat_flow();
+        let time = simulation.time();
+        let (mut oceanic, mut young, mut ridge, mut old) =
+            ((0.0, 0usize), (0.0, 0usize), (0.0, 0usize), (0.0, 0usize));
+        for cell in 0..simulation.mesh().len() as u32 {
+            let crust = simulation.surface_crust(cell);
+            if !crust.is_oceanic() {
+                continue;
+            }
+            let age = crust.age(time);
+            let depth = simulation.surface_elevation(cell);
+            oceanic.0 += crust.thickness;
+            oceanic.1 += 1;
+            if age < 10.0 {
+                young.0 += crust.thickness;
+                young.1 += 1;
+            }
+            if age < 5.0 {
+                ridge.0 += depth;
+                ridge.1 += 1;
+            } else if age >= 100.0 {
+                old.0 += depth;
+                old.1 += 1;
+            }
+        }
+        let mean = |(sum, count): (f64, usize)| sum / count.max(1) as f64;
+        info!(
+            "    mantle: T_p {:.1} °C | radiogenic heat mantle {:.1} TW, crust {:.1} TW (×{:.2} \
+             today's), core {:.1} TW | loss oceanic {:.1} TW, continental {:.1} TW, Urey ratio \
+             {:.2} | surface heat flow {:.1} TW, {:.1} mW/m² | oceanic crust {:.2} km (< 10 Myr \
+             {:.2} km), depth < 5 Myr {:.0} m, ≥ 100 Myr {:.0} m",
+            simulation.mantle_temperature(),
+            flow.mantle_production / 1e12,
+            flow.crust / 1e12,
+            tectonics::radiogenic_factor(time),
+            flow.core / 1e12,
+            flow.oceanic / 1e12,
+            flow.continental / 1e12,
+            flow.urey_ratio(),
+            flow.surface() / 1e12,
+            flow.mean_surface() * 1e3,
+            mean(oceanic) / 1e3,
+            mean(young) / 1e3,
+            mean(ridge),
+            mean(old),
+        );
+        let lithosphere = simulation.lithosphere_diagnostics();
+        info!(
+            "    lithosphere: viscosity ×{:.3} | strength ×{:.2} | slab resistance ×{:.2} (20 \
+             Myr), ×{:.2} (80 Myr) [mantle ×{:.3}, bending ×{:.2}, ×{:.2}, drag ×{:.3}] | \
+             thermal pull ×{:.3} | unreacted slab ×{:.2} | arc melt ×{:.2} | trenches {} cells, buoyant {:.1}%, mean slab buoyancy {:.3} | lower-plate \
+             cells {}, resisting {:.1}%, absolute {:.1}% | megathrust capped {:.1}% of the \
+             bending trench cells, pair {:.1}% of the bending | bending {:.1}% of the resisting \
+             power | net rotation {:.2} cm/yr",
+            lithosphere.viscosity,
+            lithosphere.lid_strength,
+            lithosphere.bending_young,
+            lithosphere.bending_old,
+            lithosphere.slab_mantle,
+            lithosphere.bend_young,
+            lithosphere.bend_old,
+            lithosphere.drag,
+            lithosphere.thermal,
+            lithosphere.unreacted,
+            lithosphere.arc_melt,
+            lithosphere.trenches,
+            100.0 * lithosphere.buoyant_trenches,
+            lithosphere.mean_slab_buoyancy,
+            lithosphere.lower_plate_cells,
+            100.0 * lithosphere.resisting,
+            100.0 * lithosphere.resisting_absolute,
+            100.0 * lithosphere.megathrust_capped,
+            100.0 * lithosphere.megathrust_pair,
+            100.0 * lithosphere.bending_power_share,
+            lithosphere.net_rotation,
+        );
+    }
     // Crust mass budget since the last snapshot, in Gt/yr.
     let cell_area =
         4.0 * std::f64::consts::PI * EARTH_RADIUS * EARTH_RADIUS / simulation.mesh().len() as f64;
@@ -1310,6 +1504,15 @@ fn snapshot(
             .map(|(name, rate)| format!("{name} {rate:+.2}"))
             .collect();
         info!("    crust mass budget (Gt/yr): {}", rates.join(", "));
+        info!(
+            "    thickness cap: {} additions did not fit below it since the last snapshot, {} \
+             so far | {} additions without receiving crust, {} so far",
+            statistics.ledger.additions_lost_events - previous.additions_lost_events,
+            statistics.ledger.additions_lost_events,
+            statistics.ledger.additions_unplaced_events - previous.additions_unplaced_events,
+            statistics.ledger.additions_unplaced_events,
+        );
+        log_composition(simulation, statistics, previous, cell_area, years);
         log_magmatism(statistics, previous, *previous_time, cell_area, years);
         let trench = &statistics.trench_sediment;
         let arrived: f64 = trench.by_thickness.iter().sum::<f64>()
@@ -1471,9 +1674,15 @@ fn snapshot(
         statistics.matching.distinct_seconds,
     );
     info!(
-        "    gaps filled: {} new sea floor, {} stretched, {} revealed, {} filled holes, {} shared ({} inside \
-         plates), {} holes, {} freed",
+        "    gaps filled: {} new sea floor (so far: mean thickness {:.2} km, {:.2}% thinner than 5 km, \
+         {:.3}% thinner than 2 km), {} stretched, {} revealed, {} filled holes, {} shared ({} \
+         inside plates), {} holes, {} freed",
         statistics.gaps.new_crust_cells,
+        statistics.gaps.new_sea_floor_thickness / statistics.gaps.new_sea_floor_area.max(1.0) / 1e3,
+        100.0 * statistics.gaps.new_sea_floor_below_5km
+            / statistics.gaps.new_sea_floor_area.max(1.0),
+        100.0 * statistics.gaps.new_sea_floor_below_2km
+            / statistics.gaps.new_sea_floor_area.max(1.0),
         statistics.gaps.stretched_cells,
         statistics.gaps.revealed_cells,
         statistics.gaps.enclosed_fills,
@@ -1620,7 +1829,7 @@ fn snapshot(
         "    temperature global {:5.1} °C, equator {:5.1} °C, poles {:6.1} °C | \
          land seasonal range {:4.1} K | permanently frozen {:4.1}% | planetary albedo {:.4} | heat \
          transport {:+.1}/{:+.1} PW (ocean at 20°N {:+.1}, 20°S {:+.1}) | gyres {:.0} Sv | solar \
-         constant {:.1} W/m²",
+         constant {:.1} W/m² | day {:.2} h",
         planet_statistics.global_temperature,
         planet_statistics.equatorial_temperature,
         planet_statistics.polar_temperature,
@@ -1633,6 +1842,20 @@ fn snapshot(
         planet_statistics.heat_transport[3],
         planet_statistics.gyre_transport,
         planet_statistics.solar_constant,
+        planet_statistics.day_length,
+    );
+    let deep = &planet_statistics.deep_ocean;
+    info!(
+        "    deep ocean: bottom water {:.2} °C | overturning {:.1} Sv (north {:.1}, south {:.1}) \
+         | formation {:.2} / {:.2} °C, low latitudes {:.2} °C | thermocline {:.0} m",
+        deep.temperature,
+        deep.total_overturning(),
+        deep.overturning[0],
+        deep.overturning[1],
+        deep.formation[0],
+        deep.formation[1],
+        deep.low_latitudes,
+        deep.thermocline,
     );
     let snow = &planet_statistics.snow;
     info!(
@@ -1964,28 +2187,30 @@ fn log_material_budget(
     cell_area: f64,
     years: f64,
 ) {
-    let rate = |now: (f64, f64), before: (f64, f64)| {
+    let rate = |now: (f64, f64, f64), before: (f64, f64, f64)| {
         (
             (now.0 - before.0) * cell_area / 1e12 / years,
             (now.1 - before.1) * cell_area / 1e12 / years,
+            (now.2 - before.2) * cell_area / 1e12 / years,
         )
     };
     let phases = [
         ("substeps", rate(budget.substeps, previous_budget.substeps)),
         ("flow", rate(budget.flow, previous_budget.flow)),
         ("events", rate(budget.events, previous_budget.events)),
+        ("deep", rate(budget.deep, previous_budget.deep)),
         ("surface", rate(budget.surface, previous_budget.surface)),
         (
             "metamorphism",
             rate(budget.metamorphism, previous_budget.metamorphism),
         ),
     ];
-    let total = phases
-        .iter()
-        .fold((0.0, 0.0), |sum, (_, (f, s))| (sum.0 + f, sum.1 + s));
+    let total = phases.iter().fold((0.0, 0.0, 0.0), |sum, (_, (f, s, fs))| {
+        (sum.0 + f, sum.1 + s, sum.2 + fs)
+    });
     let parts: Vec<String> = phases
         .iter()
-        .map(|(name, (f, s))| format!("{name} {f:+.1}/{s:+.1}"))
+        .map(|(name, (f, s, _))| format!("{name} {f:+.1}/{s:+.1}"))
         .collect();
     info!(
         "    felsic crust/sediment (Gt/yr): {} | net {:+.1}/{:+.1}, together {:+.1}",
@@ -1993,6 +2218,18 @@ fn log_material_budget(
         total.0,
         total.1,
         total.0 + total.1,
+    );
+    // Felsic crust plus felsic sediment (#267): changes only where mafic material turns felsic
+    // or the reverse.
+    let conversion: Vec<String> = phases
+        .iter()
+        .map(|(name, (f, _, fs))| format!("{name} {:+.2}", f + fs))
+        .collect();
+    info!(
+        "    felsic crust + felsic sediment (Gt/yr): {} | net {:+.2}; in transit {:.3e} Gt",
+        conversion.join(", "),
+        total.0 + total.2,
+        budget.transit * cell_area / 1e12,
     );
 }
 
@@ -2347,7 +2584,8 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
             .map_or(0.0, |p| p[cell as usize])
     };
     let regolith = planet.regolith();
-    let activity = simulation.activity(&simulation.boundary_map());
+    // Surface heat flow (W/m², #208 phase 3) over a 1 Myr window.
+    let heat_flow = simulation.surface_heat_flows(1.0);
     let mut shown = hash::HashMap::default();
     for cell in 0..cell_count {
         *shown.entry(simulation.owner(cell)).or_insert(0u32) += 1;
@@ -2357,8 +2595,9 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
         file,
         "cell,lat,elev,sed,bulk,thick,dens,felsic,meta,cls,plate,age,dup,coast,precip,discharge,\
              lon,t_annual,t_jan,t_jul,evap,p_jan,p_jul,orogeny,dyn,orogenic,rifted,strength_age,strength,ocean,strain,dil,u_east,u_north,lake,lake_evap,lake_air,sample,drain,ice,\
-             regolith,bare,production,bed_erosion,carbonate,carb_dep,floor_age,\
-             visc,d_time,d_dil,d_absdil,d_strain,d_thick,seis,seis_src"
+             regolith,bare,production,bed_erosion,carbonate,carb_dep,floor_age,top_felsic,bottom_felsic,\
+             upper_share,layers,moho_t,sed_mafic,bottom_share,bottom_depl,bottom_restite,layer_parts,\
+             craton,heat_flow,excess_melt"
     )?;
     for cell in 0..cell_count {
         let crust = simulation.surface_crust(cell);
@@ -2381,19 +2620,18 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
         let north = r.cross(east);
         let u = simulation.deformation_velocity(cell) * (EARTH_RADIUS * 100.0 / 1e6);
         let (strain, dilatation) = simulation.strain_rate(cell);
-        let diag = simulation.sheet_diagnostics(cell);
         writeln!(
             file,
             "{cell},{:.3},{e:.1},{:.1},{:.1},{:.1},{:.1},{:.3},{:.1},{class},{},{:.1},{},{},{:.4},{:.4e},\
              {:.3},{:.2},{:.2},{:.2},{:.4},{:.4},{:.4},{},{:.1},{:.3},{:.3},{:.1},{:.3},{},{:.3e},{:.3e},\
              {:.3},{:.3},{:.1},{:.4},{:.4},{},{:.1},{:.3},{:.3},{:.3},{:.3e},{:.3e},{:.4},{:.3},{},\
-             {:.3e},{:.1},{:.4e},{:.4e},{:.4e},{:.1},{:.4e},{}",
+             {:.4},{:.4},{:.4},{},{:.1},{:.4},{:.4},{:.4},{:.4},{},{:.3},{:.4},{:.4}",
             math::asin(mesh.vertex(cell).z).to_degrees(),
             crust.sediment,
             isostasy::sediment_bulk_thickness(crust.sediment),
             crust.thickness,
             crust.density,
-            crust.felsic,
+            crust.felsic(),
             crust.metasediment_thickness(),
             simulation.owner(cell).plate,
             crust.age(simulation.time()),
@@ -2453,18 +2691,40 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
             crust
                 .sea_floor_age(simulation.time())
                 .map_or(String::new(), |age| format!("{age:.1}")),
-            diag.0,
-            diag.1[0],
-            diag.1[1],
-            diag.1[2],
-            diag.1[3],
-            diag.1[4],
-            activity.seismicity[cell as usize],
-            activity.seismic_source[cell as usize].map_or(0, |s| s as u8),
+            crust.layers.top_felsic(),
+            crust.layers.bottom_felsic(),
+            crust.layers.share(0),
+            crust.layers.count(),
+            crust.moho_temperature,
+            crust.cohort.mafic,
+            crust.layers.share(crust.layers.count() - 1),
+            crust.layers.bottom_depletion(),
+            crust.layers.bottom_restite(),
+            layer_parts(&crust.layers),
+            crust.craton,
+            heat_flow[cell as usize],
+            crust.excess_melt,
         )?;
     }
     file.flush()?;
     Ok(())
+}
+
+/// The layers of a column for the cell dump (#267): per layer, top first,
+/// `share:felsic:restite:extracted`, separated by `;`.
+fn layer_parts(layers: &tectonics::Layers) -> String {
+    (0..layers.count())
+        .map(|i| {
+            format!(
+                "{:.4}:{:.4}:{:.4}:{:.4}",
+                layers.share(i),
+                layers.felsic_of(i),
+                layers.restite_of(i),
+                layers.extracted_of(i)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(";")
 }
 
 /// Logs the regolith of the last step (#197): thickness and bare fraction on eroding and
@@ -2661,15 +2921,18 @@ fn log_sediment_reservoirs(statistics: &PlanetStatistics) {
 }
 
 /// Test-only overrides for a start with land at t = 0 (#245): today's ocean instead of the
-/// start's 1.5 times as much, under which the continents start mostly flooded, on an altered sea
+/// start's 1.25 times as much, under which the continents start mostly flooded, on an altered sea
 /// floor, with the CO₂ of the forcing that offsets the faint Sun (+61.8 W/m², ~0.5 bar) instead
 /// of the start's inventory, as the removed `--present-day-start` gave (without its generated
-/// sediment cover). For tests of the view that need land or lakes at once; not a start of the
-/// simulation.
+/// sediment cover), and today's mantle (1350 °C, #208 phase 3: the start's hot mantle makes thick
+/// sea floor that stands higher and floods the continents). For tests of the view that need land
+/// or lakes at once; not a start of the simulation.
 #[cfg(test)]
-pub(crate) const TODAY_LIKE_START: [&str; 8] = [
+pub(crate) const TODAY_LIKE_START: [&str; 10] = [
     "--set",
     "ocean_volume=1.335e18",
+    "--set",
+    "thermal.start_temperature=1350",
     "--set",
     "carbon.start_carbon=0",
     "--set",
@@ -2703,8 +2966,8 @@ mod tests {
         assert_eq!(long.run_duration(), 5904.0);
     }
 
-    /// The start has 1.5 times today's ocean (#208), 40% continental crust and its exogenic
-    /// carbon (2.02e21 mol); `--continental-fraction` and `--set` override them, e.g. the
+    /// The start has 1.25 times today's ocean (#208), 40% continental crust and its exogenic
+    /// carbon (1.884e21 mol); `--continental-fraction` and `--set` override them, e.g. the
     /// test-only start with today's ocean ([`TODAY_LIKE_START`]).
     #[test]
     fn the_start_and_its_overrides() {
@@ -2718,7 +2981,7 @@ mod tests {
         };
         let close =
             |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() < 1e-12 && (b - d).abs() < 1e-12;
-        assert!(close(start(&[]), (0.4, 1.5)));
+        assert!(close(start(&[]), (0.4, 1.25)));
         let (parameters, _) = Cli::parse_from(["world-simulator"]).parameters().unwrap();
         assert_eq!(parameters.carbon.start_carbon, presets::START_CARBON);
         assert!(parameters.carbon.unaltered_start);
@@ -2727,7 +2990,10 @@ mod tests {
         let (parameters, _) = today_like.parameters().unwrap();
         assert!(!parameters.carbon.unaltered_start);
         assert_eq!(parameters.carbon.start_carbon, 0.0);
-        assert!(close(start(&["--continental-fraction", "0.3"]), (0.3, 1.5)));
+        assert!(close(
+            start(&["--continental-fraction", "0.3"]),
+            (0.3, 1.25)
+        ));
         assert!(close(
             start(&["--set", "ocean_volume=1.335e18"]),
             (0.4, 1.0)

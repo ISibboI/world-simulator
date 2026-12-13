@@ -35,9 +35,9 @@ pub(super) const REFERENCE_THICKNESS: f64 = 35e3;
 pub(super) const PLATEAU_THICKNESS: f64 = 70e3;
 
 /// Lowest strength used for distributed deformation (≤ 8× softness contrast).
-/// [`lithosphere_strength`] goes down to 0.25 in fresh orogenic belts and 0.05 at ridge axes
-/// and fresh rifts: a proxy built for choosing where plates break, not an integrated viscous
-/// strength of continental lithosphere. With a lower floor, the s⁻³ weights make the band
+/// [`lithosphere_strength`] goes down to ~0.3 in fresh mobile belts (less with thick crust) and
+/// 0.05 at ridge axes and fresh rifts, against ~0.63 for fertile continental lithosphere and 1
+/// for cratons. With a lower floor, the s⁻³ weights make the band
 /// localise in the belt its own collision has just marked (37× at 0.3 with fresh belts at
 /// 0.25), and the belt gets narrower than with no band at all (test
 /// `a_collision_band_spreads_the_belt_and_conserves_mass`).
@@ -48,8 +48,8 @@ const GRAVITY: f64 = 9.81;
 
 /// Relative strength (0.5–1) of the lithosphere under `crust` for distributed deformation.
 /// The single place where this module reads the state of the lithosphere.
-pub(super) fn band_strength(crust: &Crust, time: f64) -> f64 {
-    lithosphere_strength(crust, time).max(MIN_BAND_STRENGTH)
+pub(super) fn band_strength(crust: &Crust, time: f64, lid: Lid) -> f64 {
+    lithosphere_strength(crust, time, lid).max(MIN_BAND_STRENGTH)
 }
 
 /// Excess gravitational potential energy (N/m) of continental crust `thickness` (m) thick over
@@ -86,12 +86,12 @@ pub(super) fn thickening_room(thickness: f64, limit: f64) -> f64 {
 /// lithosphere (strain rate at the same stress), times its room to thicken below
 /// [`PLATEAU_THICKNESS`]. Zero for crust that is not of continental origin (oceanic
 /// lithosphere is not part of an orogen).
-pub(super) fn band_weight(crust: &Crust, time: f64, ring: usize, rings: usize) -> f64 {
+pub(super) fn band_weight(crust: &Crust, time: f64, ring: usize, rings: usize, lid: Lid) -> f64 {
     if ring > rings || !crust.is_continental_origin_column() {
         return 0.0;
     }
     let taper = 1.0 - ring as f64 / (rings + 1) as f64;
-    let softness = band_strength(crust, time).powi(-DEFORMATION_EXPONENT);
+    let softness = band_strength(crust, time, lid).powi(-DEFORMATION_EXPONENT);
     taper * softness * thickening_room(crust.thickness, PLATEAU_THICKNESS)
 }
 
@@ -151,11 +151,14 @@ mod tests {
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
-            felsic: 1.0,
+            layers: Layers::uniform(1.0),
+            moho_temperature: f64::NAN,
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -185,17 +188,21 @@ mod tests {
 
     #[test]
     fn weak_lithosphere_takes_up_more_shortening() {
-        let old = continental(35e3);
+        // A craton.
+        let old = Crust {
+            craton: 1.0,
+            ..continental(35e3)
+        };
         let mut belt = old;
-        belt.mix_orogeny(-500.0, 1.0, 0.0);
-        let strong = band_weight(&old, 0.0, 0, 4);
-        let weak = band_weight(&belt, 0.0, 0, 4);
-        // A fresh belt (strength 0.25) is bounded at 0.5 → softness 2³.
+        belt.mix_orogeny(-500.0, 1.0, 0.0, 1.0);
+        let strong = band_weight(&old, 0.0, 0, 4, Lid::REFERENCE);
+        let weak = band_weight(&belt, 0.0, 0, 4, Lid::REFERENCE);
+        // A fresh belt (strength ~0.31) is bounded at 0.5 → softness 2³.
         assert!((weak / strong - 8.0).abs() < 1e-9, "{weak} / {strong}");
         // Fresh, thin lithosphere is bounded at the band's floor.
         let mut fresh = continental(20e3);
         fresh.birth = 0.0;
-        let freshest = band_weight(&fresh, 0.0, 0, 4);
+        let freshest = band_weight(&fresh, 0.0, 0, 4, Lid::REFERENCE);
         assert!((freshest / strong - MIN_BAND_STRENGTH.powi(-3)).abs() < 1e-9);
     }
 
@@ -203,7 +210,7 @@ mod tests {
     fn the_band_tapers_and_ends() {
         let crust = continental(35e3);
         let weights: Vec<f64> = (0..6)
-            .map(|ring| band_weight(&crust, 0.0, ring, 4))
+            .map(|ring| band_weight(&crust, 0.0, ring, 4, Lid::REFERENCE))
             .collect();
         assert!(
             weights.windows(2).take(4).all(|w| w[0] > w[1]),
@@ -216,7 +223,7 @@ mod tests {
     #[test]
     fn oceanic_crust_is_not_part_of_the_band() {
         let ocean = new_oceanic_crust(-50.0);
-        assert_eq!(band_weight(&ocean, 0.0, 0, 4), 0.0);
+        assert_eq!(band_weight(&ocean, 0.0, 0, 4, Lid::REFERENCE), 0.0);
     }
 
     #[test]

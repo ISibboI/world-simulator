@@ -43,15 +43,19 @@ mod crust;
 mod deformation;
 mod display;
 mod dynamics;
+mod eclogite;
 mod events;
 mod generation;
 mod kernels;
+mod layers;
 mod ledger;
+mod lithosphere;
 mod mantle;
 mod matching;
 mod polarity;
 mod sheet;
 mod statistics;
+mod thermal;
 mod topology;
 mod volcanism;
 mod weak_zones;
@@ -63,22 +67,25 @@ pub use cover::{CohortMasses, CoverBudget, CoverMasses, CoverTerm};
 pub use crust::*;
 pub use deformation::MIN_BAND_STRENGTH;
 pub use display::{BoundaryClass, BoundaryMap};
+pub use eclogite::EclogiteParams;
 pub use events::{
     EventCounts, PLUME_SPLIT_DISTANCES, PlateEventParams, SplitCause, WEAK_BELT_THRESHOLD,
 };
 pub use generation::InitialConfiguration;
+pub use layers::{Layers, MAX_LAYERS, Placement};
 pub use ledger::{Alteration, AlteredCarbonFlows, CarbonateFlows, MarbleFlows, MassLedger};
+pub use lithosphere::LithosphereParams;
 pub use mantle::{MantleParams, Plume};
 pub use matching::{MatchingParams, MatchingStatistics};
 pub use sheet::{SheetParams, SheetStatistics};
 pub use statistics::*;
+pub use thermal::{ThermalParams, radiogenic_factor};
 pub use volcanism::{PLUME_CRUST_DENSITY, VolcanismParams, VolcanismRecord};
-pub use weak_zones::{
-    MIN_STRENGTH, combine_strength, fabric_strength, orogenic_strength, thermal_strength,
-};
+pub use weak_zones::{MIN_STRENGTH, combine_strength, fabric_strength, thermal_strength};
 
 use boundaries::{METASEDIMENT_DENSITY, ResolvedBoundaries, pair_key};
 use generation::*;
+use lithosphere::{Lid, SubductionCriterion};
 
 pub(crate) use crate::hash::{HashMap, HashSet};
 
@@ -138,11 +145,22 @@ pub struct TectonicParams {
     /// Thickness of crust (and sediment) removed from the overriding plate at the trench per
     /// subducted crust sample (subduction erosion), as a thickness over one cell.
     pub subduction_erosion: f64,
-    /// Felsic fraction (see [`Crust::felsic`]) of arc crust built on normal oceanic crust:
-    /// young intra-oceanic arcs are basaltic to andesitic (Izu–Bonin–Mariana, Tonga). Arcs on
-    /// thickened arc or continental crust are fully felsic, so intra-oceanic arcs mature into
-    /// continental crust once they have thickened.
+    /// Felsic mass fraction (see [`Crust::felsic`]) of arc crust built on normal oceanic
+    /// crust: young intra-oceanic arcs are basaltic andesite in bulk (Izu–Bonin–Mariana ~52–55
+    /// wt% SiO₂; Tatsumi et al. 2008), 0.25 with the end members of
+    /// [`crust::CONTINENTAL_FELSIC`]; their crust is too thin for its cumulate root to turn to
+    /// eclogite. Arcs on thickened arc or continental crust add bulk continental crust
+    /// ([`crust::CONTINENTAL_FELSIC`], #263): the andesitic crust that stays once the
+    /// cumulate root, about twice its mass, has foundered from the hot base of the arc during
+    /// its activity (Jagoutz & Schmidt 2013; see `ARC_CUMULATE_RATIO`). So intra-oceanic arcs
+    /// mature into continental crust once they have thickened.
     pub oceanic_arc_felsic: f64,
+    /// Most layers of the crust a sample keeps (#267, 1 to [`MAX_LAYERS`]; see
+    /// [`Layers`]; default 4, Sebastian 2026-12-10): continents start with 2, a
+    /// felsic-dominated upper over a mafic-dominated lower layer, and stacks grow up to this
+    /// many as material is added on top and at the base. With 1 the crust is one well-mixed column (as before #267, except that
+    /// erosion took its mean composition then too).
+    pub crust_layers: usize,
     /// Sediment buried deeper than this (bulk thickness, m) metamorphoses into felsic crust (greenschist facies, ~250–300 °C at 10–12 km under
     /// sediment-blanketed margins).
     pub metamorphic_depth: f64,
@@ -252,7 +270,9 @@ pub struct TectonicParams {
     pub max_slab_length: f64,
     /// Speed (cm/yr) at which slab resistance balances full slab pull of reference-age
     /// lithosphere: the fastest that slab pull alone can move a plate towards its trench
-    /// relative to the mantle. Earth's fastest subducting plates move at ~8–10 cm/yr.
+    /// relative to the mantle. Earth's fastest subducting plates move at ~8–10 cm/yr. With the
+    /// scales of the present-day calibration (`lithosphere.bending_scale`,
+    /// `lithosphere.mantle_scale`) other than 1, it is the speed at the unscaled coefficients.
     pub slab_sinking_speed: f64,
     /// A decaying slab shorter than this (m) has broken off: the trench stops acting.
     pub min_slab_length: f64,
@@ -270,6 +290,19 @@ pub struct TectonicParams {
     /// lithosphere (Buck 2004, 2006; Bialas, Buck & Qin 2010). 1 disables it (for ablations;
     /// see `weak_zones::magma_weakening`, #51).
     pub magma_weakening: f64,
+    /// Depth-integrated strength in sliding and closing of lithosphere pervaded by plume melt
+    /// at the melt connectivity transition (~7 % melt), relative to its strength without: the
+    /// strength of partially molten rock falls by ~60–80 % once its melt is interconnected
+    /// (Rosenberg & Handy 2005; olivine `exp(−αφ)`, α ≈ 25–45, gives less: Mei et al. 2002,
+    /// Hirth & Kohlstedt 2003); those data are for hot, near-solidus rock, and the brittle core
+    /// weakens by the melt pressure in its fractures (Gerya et al. 2015), so the value is
+    /// uncertain within ~0.05–0.5. Only plume heads pervade the lithosphere with melt (#216; see
+    /// `weak_zones::melt_supply`). 1 disables it (for ablations).
+    pub pervasive_melt_strength: f64,
+    /// Time constant (Myr) of the pulse of pervasive melt of a plume head around its arrival
+    /// (age 10 Myr, when its large igneous province erupts): the main pulses of large igneous
+    /// provinces last 1–5 Myr (Courtillot & Renne 2003; Bryan & Ernst 2008).
+    pub head_melt_time: f64,
     /// Factor on the extension fabric that stretching marks (1 = physical, 0: no fabric; for
     /// ablations; see [`Crust::rifted`], #54).
     pub rift_fabric: f64,
@@ -319,6 +352,12 @@ pub struct TectonicParams {
     pub mantle: MantleParams,
     /// Volcanism of the mantle plumes (see [`volcanism`]).
     pub volcanism: VolcanismParams,
+    /// Eclogitisation and foundering of thick mafic crust (see [`eclogite`], #228).
+    pub eclogite: EclogiteParams,
+    /// Radiogenic heat and the mantle temperature (see [`thermal`], #208 phase 3).
+    pub thermal: ThermalParams,
+    /// How the plates respond to the mantle temperature (see [`lithosphere`], #208 step 2).
+    pub lithosphere: LithosphereParams,
     /// How plates are matched to cells.
     pub matching: MatchingParams,
     /// Rifting, subduction initiation and suturing.
@@ -357,7 +396,8 @@ impl Default for TectonicParams {
             trench_fill_time: 10.0,
             arc_crust_per_subduction: 500.0,
             subduction_erosion: 300.0,
-            oceanic_arc_felsic: 0.4,
+            oceanic_arc_felsic: 0.25,
+            crust_layers: 4,
             metamorphic_depth: 11_000.0,
             metamorphic_decarbonation: 0.5,
             arc_profile: vec![0.0, 1.0, 0.5],
@@ -392,6 +432,8 @@ impl Default for TectonicParams {
             ridge_push: 3e12,
             swell_load: 1.0,
             magma_weakening: 0.1,
+            pervasive_melt_strength: 0.3,
+            head_melt_time: 3.0,
             rift_fabric: 1.0,
             ridge_age: 20.0,
             basal_drag: 1e15,
@@ -405,6 +447,9 @@ impl Default for TectonicParams {
             min_sea_fraction: crate::sea::NO_SIZE_RULE,
             mantle: MantleParams::default(),
             volcanism: VolcanismParams::default(),
+            eclogite: EclogiteParams::default(),
+            thermal: ThermalParams::default(),
+            lithosphere: LithosphereParams::default(),
             matching: MatchingParams::default(),
             events: PlateEventParams::default(),
             polarity_memory: 20.0,
@@ -430,6 +475,19 @@ impl TectonicParams {
         }
         if let Some(name) = name.strip_prefix("volcanism.") {
             return self.volcanism.set(name, value);
+        }
+        if let Some(name) = name.strip_prefix("eclogite.") {
+            return self.eclogite.set(name, value);
+        }
+        if name == "crust_layers" {
+            self.crust_layers = (value.round().max(1.0) as usize).min(MAX_LAYERS);
+            return Ok(());
+        }
+        if let Some(name) = name.strip_prefix("thermal.") {
+            return self.thermal.set(name, value);
+        }
+        if let Some(name) = name.strip_prefix("lithosphere.") {
+            return self.lithosphere.set(name, value);
         }
         let field = match name {
             "matching.distinct" => {
@@ -474,6 +532,8 @@ impl TectonicParams {
             "ridge_push" => &mut self.ridge_push,
             "swell_load" => &mut self.swell_load,
             "magma_weakening" => &mut self.magma_weakening,
+            "pervasive_melt_strength" => &mut self.pervasive_melt_strength,
+            "head_melt_time" => &mut self.head_melt_time,
             "rift_fabric" => &mut self.rift_fabric,
             "arc_crust_per_subduction" => &mut self.arc_crust_per_subduction,
             "subduction_erosion" => &mut self.subduction_erosion,
@@ -565,20 +625,27 @@ fn triangular_ages(distance: &[f64], is_continental: &[bool]) -> Vec<f64> {
     ages
 }
 
-/// Changes of the felsic crust and sediment masses per phase of the step (areal masses summed
-/// over cells, kg/m²·cells): `(felsic, sediment)` each.
+/// Changes of the felsic crust, sediment and felsic sediment masses per phase of the step
+/// (areal masses summed over cells, kg/m²·cells): `(felsic, sediment, felsic sediment)` each.
+/// Felsic crust plus felsic sediment changes only where mafic material becomes felsic or the
+/// reverse (#267): arcs, subduction, basal melting, dissolution.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MaterialBudget {
     /// Substeps: subduction, collision stacking, arcs, accretion, subduction erosion, gaps.
-    pub substeps: (f64, f64),
+    pub substeps: (f64, f64, f64),
     /// Crustal flow and removal of dead plates.
-    pub flow: (f64, f64),
+    pub flow: (f64, f64, f64),
     /// Plate events: sutures, captures, rifts, initiations, breakups.
-    pub events: (f64, f64),
+    pub events: (f64, f64, f64),
     /// Surface processes (erosion, deposition).
-    pub surface: (f64, f64),
+    pub surface: (f64, f64, f64),
     /// Metamorphism of deeply buried sediment.
-    pub metamorphism: (f64, f64),
+    pub metamorphism: (f64, f64, f64),
+    /// Volcanism (plume crust) and the deep crust: foundering and basal melting (#267).
+    pub deep: (f64, f64, f64),
+    /// Felsic mass eroded but not yet deposited (kg/m²·cells, #267; see
+    /// `Simulation::apply_surface_changes`): part of the felsic sediment's budget.
+    pub transit: f64,
 }
 
 /// How the surface changes of crust samples shown at several cells were shared so far (Gt;
@@ -726,6 +793,7 @@ fn apply_surface_change(
     sediment: f64,
     cover: &mut CoverBudget,
     carbonate: &mut [f64; 3],
+    eroded: &mut Eroded,
 ) -> (f64, f64) {
     let column = *crust;
     let before = crust.mass();
@@ -736,13 +804,24 @@ fn apply_surface_change(
         new_thickness += new_sediment * SEDIMENT_ROCK_DENSITY / crust.density;
     }
     if sediment > 0.0 {
-        // New deposits are new rock: they do not belong to the cover cohort.
+        // New deposits are new rock: they do not belong to the cover cohort. Their composition
+        // is set once the step's eroded material is known (#267).
         crust.add_sediment(sediment, Cohort::NONE);
+        eroded.deposited = sediment;
     } else {
         crust.remove_sediment_to(new_sediment.max(0.0));
+        eroded.deposited = 0.0;
     }
-    // Erosion removes crust from the top; deposition never adds crystalline crust.
-    crust.thin_from_top(new_thickness.max(0.0));
+    // Erosion removes crust from the top (the top layers' composition, #267); deposition
+    // never adds crystalline crust.
+    let felsic = crust.thin_from_top(new_thickness.max(0.0));
+    let bedrock = column.thickness * column.density - crust.thickness * crust.density;
+    let sediment_mafic =
+        (column.sediment * column.cohort.mafic - crust.sediment * crust.cohort.mafic).max(0.0)
+            * SEDIMENT_ROCK_DENSITY;
+    let sediment_removed = (column.sediment - crust.sediment).max(0.0) * SEDIMENT_ROCK_DENSITY;
+    eroded.mafic += (bedrock - felsic).max(0.0) + sediment_mafic;
+    eroded.felsic += felsic + sediment_removed - sediment_mafic;
     cover.record_change(CoverTerm::Surface, &column, crust);
     // The carbonate removed with the sediment (#200; deposits carry none).
     carbonate[0] += (crust.carbonate() - column.carbonate()) * SEDIMENT_ROCK_DENSITY;
@@ -751,6 +830,16 @@ fn apply_surface_change(
     // And the marble (#233).
     carbonate[2] += crust.marble_carbon() - column.marble_carbon();
     (crust.mass() - before, expected)
+}
+
+/// The composition of the material the surface processes of a step removed (#267): felsic
+/// and mafic mass (kg/m² summed over samples), and the sediment the last
+/// [`apply_surface_change`] deposited (rock-equivalent m).
+#[derive(Clone, Copy, Debug, Default)]
+struct Eroded {
+    felsic: f64,
+    mafic: f64,
+    deposited: f64,
 }
 
 impl Plate {
@@ -837,6 +926,10 @@ pub struct Simulation {
     sea_level_budget: SeaLevelBudget,
     /// How surface changes of samples shown at several cells were shared so far.
     surface_sharing: SurfaceSharing,
+    /// Felsic and mafic mass (kg/m²·cells) eroded but not deposited so far (#267; see
+    /// [`Simulation::apply_surface_changes`]).
+    sediment_transit: f64,
+    sediment_transit_mafic: f64,
     /// How duplicated samples damped crustal flow and subduction erosion so far.
     shared_rates: SharedSampleRates,
     /// Simulated time in Myr.
@@ -852,6 +945,8 @@ pub struct Simulation {
     section_records: Vec<SectionRecord>,
     /// When the sections were last analysed (NaN: never).
     last_section_analysis: f64,
+    /// The mantle's temperature and heat flows (see [`thermal`], #208 phase 3).
+    thermal: thermal::MantleThermal,
 }
 
 /// A tectonic step in progress (see [`Simulation::begin_step`]).
@@ -861,7 +956,7 @@ pub struct TectonicStep {
     substeps: usize,
     done: usize,
     /// Felsic crust and sediment at the start, for the material budget.
-    start: (f64, f64),
+    start: (f64, f64, f64),
 }
 
 impl TectonicStep {
@@ -878,11 +973,14 @@ impl Simulation {
         assert!(plate_count >= 1, "there must be at least one plate");
         assert!(plate_count <= mesh.len(), "more plates than cells");
         let cell_count = mesh.len();
+        // The sea floor of the start formed over the start's mantle (#208 phase 3).
+        let start_excess =
+            params.thermal.start_temperature - eclogite::REFERENCE_MANTLE_TEMPERATURE;
 
         // Place the continents.
         let continental_cells =
             (params.continental_fraction.clamp(0.0, 1.0) * cell_count as f64).round() as usize;
-        let is_continental = continents(
+        let (is_continental, craton_term) = continents(
             &mesh,
             continental_cells,
             params.continent_count,
@@ -941,17 +1039,22 @@ impl Simulation {
                     density: CONTINENTAL_DENSITY,
                     birth: -1000.0,
                     floor_birth: NO_SEA_FLOOR,
+                    excess_melt: 0.0,
                     sediment: 0.0,
-                    felsic: 1.0,
+                    // Bulk continental crust (#263): a felsic-dominated upper over a
+                    // mafic-dominated lower layer (#267), at its steady Moho temperature.
+                    layers: Layers::continental(),
+                    moho_temperature: f64::NAN,
                     metasediment: 0.0,
                     orogeny: NO_OROGENY,
-                    orogenic: 0.0,
+                    orogenic: weak_zones::initial_thermotectonic_deficit(craton_term[cell]),
+                    craton: craton_term[cell],
                     rifted: 0.0,
                     reheated: NO_REHEATING,
                     cohort: Cohort::NONE,
                 }
             } else {
-                new_oceanic_crust(-ocean_age[cell])
+                new_normal_ridge_crust(-ocean_age[cell], start_excess)
             };
             plates[plate_of_cell[cell] as usize].crust[cell] = Some(crust);
         }
@@ -996,7 +1099,8 @@ impl Simulation {
         let ocean_age = triangular_ages(&ridge_distance, &is_continental);
         for (cell, &age) in ocean_age.iter().enumerate() {
             if !is_continental[cell] {
-                plates[plate_of_cell[cell] as usize].crust[cell] = Some(new_oceanic_crust(-age));
+                plates[plate_of_cell[cell] as usize].crust[cell] =
+                    Some(new_normal_ridge_crust(-age, start_excess));
             }
         }
 
@@ -1012,6 +1116,7 @@ impl Simulation {
             .collect();
 
         let mantle = mantle::MantleFlow::new(params.mantle.clone());
+        let thermal = thermal::MantleThermal::new(&params);
         let dynamic_topography = vec![0.0; mesh.len()];
         let mut simulation = Self {
             dynamic_topography,
@@ -1046,6 +1151,8 @@ impl Simulation {
             initial_sea_level: 0.0,
             sea_level_budget: SeaLevelBudget::default(),
             surface_sharing: SurfaceSharing::default(),
+            sediment_transit: 0.0,
+            sediment_transit_mafic: 0.0,
             shared_rates: SharedSampleRates::default(),
             time: 0.0,
             next_plate_id: plate_count as u32,
@@ -1055,6 +1162,7 @@ impl Simulation {
             breakup_statistics: BreakupStatistics::default(),
             section_records: Vec::new(),
             last_section_analysis: f64::NAN,
+            thermal,
         };
         simulation.sheet_geometry = sheet::SheetGeometry::new(&simulation.mesh);
         simulation.ledger = MassLedger::new(simulation.total_mass());
@@ -1067,6 +1175,7 @@ impl Simulation {
         for (pair, overriding) in initial_subduction {
             simulation.seed_subduction(pair, overriding, max_slab_length);
         }
+        simulation.start_thermal();
         simulation
     }
 
@@ -1078,18 +1187,19 @@ impl Simulation {
 
     /// Areal masses (kg/m², summed over all samples including hidden ones) of the felsic part of
     /// the crystalline crust (see [`Crust::felsic`]) and of sediment.
-    pub(super) fn felsic_and_sediment(&self) -> (f64, f64) {
-        let (mut felsic, mut sediment) = (0.0, 0.0);
+    pub(super) fn felsic_and_sediment(&self) -> (f64, f64, f64) {
+        let (mut felsic, mut sediment, mut felsic_sediment) = (0.0, 0.0, self.sediment_transit);
         if !self.params.track_material_budget {
-            return (felsic, sediment);
+            return (felsic, sediment, felsic_sediment);
         }
         for plate in &self.plates {
             for crust in plate.crust.iter().flatten() {
                 felsic += crust.felsic_mass();
                 sediment += crust.sediment * SEDIMENT_ROCK_DENSITY;
+                felsic_sediment += crust.felsic_sediment_mass();
             }
         }
-        (felsic, sediment)
+        (felsic, sediment, felsic_sediment)
     }
 
     /// The material budget so far, if it is tracked.
@@ -1264,6 +1374,7 @@ impl Simulation {
         ] {
             phase.0 += after.0 - before.0;
             phase.1 += after.1 - before.1;
+            phase.2 += after.2 - before.2;
         }
         // The boundaries only change if plates were split, merged or removed, or subduction was
         // induced.
@@ -1314,8 +1425,20 @@ impl Simulation {
             // The first solve's trenches fill the mantle's memory (#213).
             self.mantle.prime(dt, &subduction, &slabs, &mut self.rng);
         }
+        let before_deep = self.felsic_and_sediment();
         // The plumes' crust: LIPs of the heads that arrived, tails of the older plumes.
         self.volcanism_step(dt);
+        // Thick mafic lower crust turns to eclogite and founders (#228); the Moho temperature
+        // follows its steady value with a lag, and hot bases melt (#267).
+        self.founder_eclogite(dt);
+        let after_deep = self.felsic_and_sediment();
+        let deep = &mut self.material_budget.deep;
+        deep.0 += after_deep.0 - before_deep.0;
+        deep.1 += after_deep.1 - before_deep.1;
+        deep.2 += after_deep.2 - before_deep.2;
+        self.material_budget.transit = self.sediment_transit;
+        // The mantle's heat loss of the step, and its temperature (#208 phase 3).
+        self.evolve_mantle(dt);
 
         let sea_level = self.solve_sea_level();
         self.sea_level_budget.tectonics += sea_level - self.sea_level;
@@ -1382,15 +1505,15 @@ impl Simulation {
         self.sea_level = sea_level;
     }
 
-    /// The new oceanic crust made so far (kg) by full spreading rate, in 1 cm/yr bins (the last
-    /// holds all faster rates; see [`GapStatistics::new_crust_by_rate`]), for the serpentinization
-    /// of slow ridges (#202). Cheap.
+    /// The new sea floor made at ridges so far (m²) by full spreading rate, in 1 cm/yr bins (the
+    /// last holds all faster rates; see [`GapStatistics::new_crust_by_rate`]), for the
+    /// serpentinization of slow ridges (#202). Cheap.
     pub fn new_crust_by_rate(&self) -> [f64; SPREADING_RATE_BINS] {
         let radius = self.params.planet_radius;
         let cell_area = 4.0 * std::f64::consts::PI * radius * radius / self.mesh.len() as f64;
         self.gap_statistics
             .new_crust_by_rate
-            .map(|mass| mass * cell_area)
+            .map(|area| area * cell_area)
     }
 
     /// The active mantle plumes.
@@ -1407,8 +1530,11 @@ impl Simulation {
         let ledger = &self.ledger;
         crate::carbon::TectonicDrivers {
             new_sea_floor: ledger.new_sea_floor * cell_area,
+            new_sea_floor_area: self.gap_statistics.new_sea_floor_area * cell_area,
             subducted_crust: -(ledger.subducted_oceanic + ledger.subducted_transitional)
                 * cell_area,
+            ridge_melt_extra: self.thermal.ridge_carbon_extra * cell_area,
+            wedge_extra: -self.trench_sediment.excess_melt_subducted * cell_area,
             subducted_sediment: -ledger.subducted_sediment * cell_area,
             metamorphic_sediment: (self.metamorphosed.0 + self.metamorphosed.1) * 1e12
                 + self.trench_sediment.stacked * cell_area,
@@ -1436,7 +1562,8 @@ impl Simulation {
                     * cell_area
             },
             subducted_altered: (self.trench_sediment.altered_subducted
-                + self.trench_sediment.altered_eroded)
+                + self.trench_sediment.altered_eroded
+                + self.trench_sediment.altered_foundered)
                 * cell_area,
         }
     }
@@ -1467,7 +1594,7 @@ impl Simulation {
                 deposited: flows.deposited * area,
                 eroded: flows.eroded * area,
             },
-            (trench.altered_subducted + trench.altered_eroded) * area,
+            (trench.altered_subducted + trench.altered_eroded + trench.altered_foundered) * area,
             trench.altered_stacked * area,
         )
     }
@@ -1690,6 +1817,45 @@ impl Simulation {
         outcome
     }
 
+    /// Gives the deposits of a surface step (`deposits`: sample, rock-equivalent m) the mean
+    /// composition of what the step eroded (`eroded`) and of the material still in transit
+    /// (#267): the sediment carries the composition of its source. The erosion model routes
+    /// masses, not compositions, so this is one mean over the planet per step. What the
+    /// deposits do not take (more eroded than deposited, or the reverse) stays in transit
+    /// (counted with the felsic sediment), so felsic and mafic mass are conserved exactly.
+    fn compose_deposits(&mut self, eroded: Eroded, deposits: &[(Ownership, f64)]) {
+        let (felsic, mafic) = (
+            self.sediment_transit + eroded.felsic,
+            self.sediment_transit_mafic + eroded.mafic,
+        );
+        let deposited: f64 =
+            deposits.iter().map(|(_, amount)| amount).sum::<f64>() * SEDIMENT_ROCK_DENSITY;
+        let fraction = if deposited > 0.0 && felsic + mafic > 0.0 {
+            (mafic / deposited)
+                .min(mafic / (felsic + mafic))
+                .clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let mut given = 0.0;
+        for &(owner, amount) in deposits {
+            let Some(crust) =
+                self.plates[owner.plate as usize].crust[owner.local as usize].as_mut()
+            else {
+                continue;
+            };
+            if crust.sediment <= 0.0 {
+                continue;
+            }
+            let before = crust.sediment * crust.cohort.mafic;
+            let wanted = before + amount * fraction;
+            crust.cohort.mafic = (wanted / crust.sediment).clamp(0.0, 1.0 - crust.cohort.carbonate);
+            given += (crust.sediment * crust.cohort.mafic - before) * SEDIMENT_ROCK_DENSITY;
+        }
+        self.sediment_transit_mafic = mafic - given;
+        self.sediment_transit = felsic - (deposited - given);
+    }
+
     /// Carbonate (kg) in the sediment of all samples, hidden ones included (#200).
     pub fn carbonate_inventory(&self) -> f64 {
         ledger::plates_carbonate(&self.plates) * self.cell_area()
@@ -1751,6 +1917,7 @@ impl Simulation {
         let after = self.felsic_and_sediment();
         self.material_budget.surface.0 += after.0 - before.0;
         self.material_budget.surface.1 += after.1 - before.1;
+        self.material_budget.surface.2 += after.2 - before.2;
         let sea_level = self.solve_sea_level();
         self.sea_level_budget.carbonate += sea_level - self.sea_level;
         self.sea_level = sea_level;
@@ -2044,6 +2211,7 @@ impl Simulation {
         let before = self.felsic_and_sediment();
         let keep = crate::isostasy::sediment_for_bulk_thickness(self.params.metamorphic_depth);
         let max_thickness = self.params.max_crust_thickness;
+        let layers = self.params.crust_layers;
         // On crust of continental origin, and on other crust (basins, fans).
         let mut converted = [0.0; 2];
         let decarbonation = self.params.metamorphic_decarbonation;
@@ -2091,12 +2259,26 @@ impl Simulation {
                 } else {
                     CrustCarbon::NONE
                 };
-                crust.add_crust_with_carbon(
-                    (mass - co2) / METASEDIMENT_DENSITY,
-                    METASEDIMENT_DENSITY,
-                    (1.0, tracked),
-                    carbon,
+                // The new crust lies on top (#267) with the sediment's composition: its mafic
+                // (clastic) part is mafic, the rest felsic; only the felsic part counts as
+                // metasediment.
+                let felsic = if mass - co2 > 0.0 {
+                    (1.0 - crust.cohort.mafic * mass / (mass - co2)).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                crust.add_crust_with(
+                    &AddedCrust {
+                        thickness: (mass - co2) / METASEDIMENT_DENSITY,
+                        density: METASEDIMENT_DENSITY,
+                        layers: Layers::uniform(felsic),
+                        metasediment: felsic * tracked,
+                        carbon,
+                        moho_temperature: f64::NAN,
+                        placement: Placement::Top,
+                    },
                     max_thickness,
+                    layers,
                 );
                 self.cover_budget
                     .record_change(CoverTerm::Metamorphism, &before, crust);
@@ -2116,6 +2298,7 @@ impl Simulation {
         let after = self.felsic_and_sediment();
         self.material_budget.metamorphism.0 += after.0 - before.0;
         self.material_budget.metamorphism.1 += after.1 - before.1;
+        self.material_budget.metamorphism.2 += after.2 - before.2;
     }
 
     /// Area of one cell in m² (every crust sample counts as one cell of area).
@@ -2160,6 +2343,9 @@ impl Simulation {
     ) {
         let before = self.felsic_and_sediment();
         let mut carbonate_change = [0.0; 3];
+        let mut eroded = Eroded::default();
+        // The samples that received deposits, and how much (rock-equivalent m).
+        let mut deposits: Vec<(Ownership, f64)> = Vec::new();
         let cell_count = self.mesh.len();
         // Per shown sample: owner, cells showing it, one of them, summed thickness and sediment
         // changes.
@@ -2223,7 +2409,11 @@ impl Simulation {
                 sediment,
                 &mut self.cover_budget,
                 &mut carbonate_change,
+                &mut eroded,
             );
+            if eroded.deposited > 0.0 {
+                deposits.push((sample.owner, eroded.deposited));
+            }
             change += applied;
             clamped += (expected - applied).abs();
         }
@@ -2341,7 +2531,17 @@ impl Simulation {
                         (parts[1] * share[1] + parts[2] * share[2]) / SEDIMENT_ROCK_DENSITY,
                         &mut self.cover_budget,
                         &mut carbonate_change,
+                        &mut eroded,
                     );
+                    if eroded.deposited > 0.0 {
+                        deposits.push((
+                            Ownership {
+                                plate: plate as u32,
+                                local,
+                            },
+                            eroded.deposited,
+                        ));
+                    }
                     change += applied;
                     clamped += (expected - applied).abs();
                 }
@@ -2370,12 +2570,17 @@ impl Simulation {
                         sediment_mass * sediment_keep / SEDIMENT_ROCK_DENSITY,
                         &mut self.cover_budget,
                         &mut carbonate_change,
+                        &mut eroded,
                     );
+                    if eroded.deposited > 0.0 {
+                        deposits.push((sample.owner, eroded.deposited));
+                    }
                     change += applied;
                     clamped += (expected - applied).abs();
                 }
             }
         }
+        self.compose_deposits(eroded, &deposits);
         let to_gt = self.cell_area() / 1e12;
         let sharing = &mut self.surface_sharing;
         sharing.gross += gross * to_gt;
@@ -2398,6 +2603,7 @@ impl Simulation {
         let after = self.felsic_and_sediment();
         self.material_budget.surface.0 += after.0 - before.0;
         self.material_budget.surface.1 += after.1 - before.1;
+        self.material_budget.surface.2 += after.2 - before.2;
 
         // Sediment displaces water and eroded land no longer holds it back.
         let sea_level = self.solve_sea_level();
@@ -2624,7 +2830,8 @@ mod tests {
         let mut simulation = simulation(6);
         simulation.initialize_altered_carbon(1.0e6, 10.0, DEPTH, CATIONS);
         let start = simulation.altered_carbon_inventory();
-        for _ in 0..6 {
+        // 10 steps: with the default drag (#275) this seed's first slab sinks in step 7.
+        for _ in 0..10 {
             simulation.step(1.0);
             simulation.alter_sea_floor(1e18, 10.0, DEPTH, CATIONS);
         }
@@ -2649,7 +2856,19 @@ mod tests {
             altered: 0.02,
             marble: 0.0,
         };
-        crust.add_crust_with_carbon(3000.0, 2900.0, (0.0, 0.0), carbon, 75_000.0);
+        crust.add_crust_with(
+            &AddedCrust {
+                thickness: 3000.0,
+                density: 2900.0,
+                layers: Layers::uniform(0.0),
+                metasediment: 0.0,
+                carbon,
+                moho_temperature: f64::NAN,
+                placement: Placement::Top,
+            },
+            75_000.0,
+            2,
+        );
         let expected = before + 3000.0 * 2900.0 * 0.02;
         assert!((crust.altered_carbon() / expected - 1.0).abs() < 1e-12);
         let concentration = crust.carbon.altered;
@@ -2850,7 +3069,10 @@ mod tests {
         // still subducts.
         let ocean = crust(&simulation, oceanic);
         assert!((ocean.sediment - keep).abs() < 1e-6, "{}", ocean.sediment);
-        assert!(!ocean.resists_subduction(), "{ocean:?}");
+        assert!(
+            !ocean.resists_subduction(simulation.criterion()),
+            "{ocean:?}"
+        );
         assert!(simulation.metamorphosed.1 > 0.0);
     }
 
@@ -2941,11 +3163,14 @@ mod tests {
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
-            felsic: 1.0,
+            layers: Layers::uniform(1.0),
+            moho_temperature: f64::NAN,
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -2971,11 +3196,14 @@ mod tests {
                         density,
                         birth: -age,
                         floor_birth: -age,
+                        excess_melt: 0.0,
                         sediment: 0.0,
-                        felsic: 1.0,
+                        layers: Layers::uniform(1.0),
+                        moho_temperature: f64::NAN,
                         metasediment: 0.0,
                         orogeny: NO_OROGENY,
                         orogenic: 0.0,
+                        craton: 0.0,
                         rifted: 0.0,
                         reheated: NO_REHEATING,
                         cohort: Cohort::NONE,
@@ -3005,11 +3233,14 @@ mod tests {
                     density: ARC_DENSITY,
                     birth: -age,
                     floor_birth: -age,
+                    excess_melt: 0.0,
                     sediment: 0.0,
-                    felsic: 1.0,
+                    layers: Layers::uniform(1.0),
+                    moho_temperature: f64::NAN,
                     metasediment: 0.0,
                     orogeny: NO_OROGENY,
                     orogenic: 0.0,
+                    craton: 0.0,
                     rifted: 0.0,
                     reheated: NO_REHEATING,
                     cohort: Cohort::NONE,
@@ -3027,11 +3258,14 @@ mod tests {
             density: CONTINENTAL_DENSITY,
             birth: -age,
             floor_birth: -age,
+            excess_melt: 0.0,
             sediment: 0.0,
-            felsic: 1.0,
+            layers: Layers::uniform(1.0),
+            moho_temperature: f64::NAN,
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -3053,11 +3287,14 @@ mod tests {
                 density: CONTINENTAL_DENSITY,
                 birth: -1000.0,
                 floor_birth: NO_SEA_FLOOR,
+                excess_melt: 0.0,
                 sediment: 0.0,
-                felsic: 1.0,
+                layers: Layers::uniform(1.0),
+                moho_temperature: f64::NAN,
                 metasediment: 0.0,
                 orogeny: NO_OROGENY,
                 orogenic: 0.0,
+                craton: 0.0,
                 rifted: 0.0,
                 reheated: NO_REHEATING,
                 cohort: Cohort::NONE,
@@ -3088,11 +3325,14 @@ mod tests {
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
-            felsic: 1.0,
+            layers: Layers::uniform(1.0),
+            moho_temperature: f64::NAN,
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -3107,7 +3347,7 @@ mod tests {
         let mut crust = new_oceanic_crust(-80.0);
         let mut became_continental_at = None;
         for _ in 0..100 {
-            crust.add_crust(500.0, ARC_DENSITY, (1.0, 0.0), 75_000.0);
+            crust.add_crust(500.0, ARC_DENSITY, (CONTINENTAL_FELSIC, 0.0), 75_000.0);
             if crust.is_continental() && became_continental_at.is_none() {
                 became_continental_at = Some(crust.thickness);
             }
@@ -3117,12 +3357,16 @@ mod tests {
         // A mature arc emerges above sea level.
         assert!(crust.surface_elevation(0.0, 0.0) > 0.0);
 
-        // Intra-oceanic arcs start basaltic to andesitic and become of continental origin once
+        // Intra-oceanic arcs start basaltic-andesitic and become of continental origin once
         // the arc crust has thickened.
         let felsic = TectonicParams::default().oceanic_arc_felsic;
         let mut crust = new_oceanic_crust(-80.0);
         for _ in 0..100 {
-            let added = if crust.is_oceanic() { felsic } else { 1.0 };
+            let added = if crust.is_oceanic() {
+                felsic
+            } else {
+                CONTINENTAL_FELSIC
+            };
             crust.add_crust(500.0, ARC_DENSITY, (added, 0.0), 75_000.0);
         }
         assert!(crust.is_continental_origin(), "{crust:?}");
@@ -3234,6 +3478,71 @@ mod tests {
         let ledger = simulation.ledger.checked(simulation.total_mass());
         assert!(ledger.new_sea_floor > 0.0);
         assert!(ledger.subducted_oceanic < 0.0);
+    }
+
+    /// Erosion takes the top layers and the sediment carries the eroded composition (#267):
+    /// felsic and mafic mass of crust, sediment and the transit pool are conserved by the
+    /// surface processes and by burial metamorphism (no mafic material turns felsic), and
+    /// continental erosion makes nearly felsic sediment.
+    #[test]
+    fn erosion_and_metamorphism_conserve_the_felsic_mass() {
+        let mut simulation = simulation(3);
+        simulation.params.track_material_budget = true;
+        simulation.step(1.0);
+        let cells = simulation.mesh.len();
+        let total = |simulation: &Simulation| {
+            let (felsic, _, felsic_sediment) = simulation.felsic_and_sediment();
+            felsic + felsic_sediment
+        };
+        let mafic = |simulation: &Simulation| -> f64 {
+            simulation
+                .plates
+                .iter()
+                .flat_map(|plate| plate.crust.iter().flatten())
+                .map(|crust| {
+                    crust.thickness * crust.density - crust.felsic_mass()
+                        + crust.sediment * SEDIMENT_ROCK_DENSITY * crust.cohort.mafic
+                })
+                .sum::<f64>()
+                + simulation.sediment_transit_mafic
+        };
+        for step in 0..10 {
+            let thickness: Vec<f64> = (0..cells).map(|c| -((c % 7) as f64) * 20.0).collect();
+            let sediment: Vec<f64> = (0..cells)
+                .map(|c| match c % 9 {
+                    0 => 4000.0,
+                    1..=4 => -30.0 * (c % 5) as f64,
+                    _ => 25.0,
+                })
+                .collect();
+            let (felsic, mafic_before) = (total(&simulation), mafic(&simulation));
+            simulation.apply_surface_changes(&thickness, &sediment, SurfaceSeaLevel::default());
+            assert!(
+                (total(&simulation) - felsic).abs() < 1e-9 * felsic,
+                "step {step}: felsic {felsic} → {}",
+                total(&simulation)
+            );
+            assert!((mafic(&simulation) - mafic_before).abs() < 1e-9 * mafic_before);
+        }
+        // Deposits carry some mafic sediment (oceanic and arc crust erodes too), but far less
+        // than the column mean of continental crust (0.37) since continents erode their felsic
+        // upper layer.
+        let (mut sediment, mut mafic_sediment) = (0.0, 0.0);
+        for crust in simulation
+            .plates
+            .iter()
+            .flat_map(|p| p.crust.iter().flatten())
+        {
+            if crust.is_continental_origin() {
+                sediment += crust.sediment;
+                mafic_sediment += crust.sediment * crust.cohort.mafic;
+            }
+        }
+        assert!(
+            mafic_sediment / sediment < 0.3,
+            "{}",
+            mafic_sediment / sediment
+        );
     }
 
     /// The cover budget's recorded terms account for the whole change of the cover and of

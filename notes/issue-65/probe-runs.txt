@@ -1,0 +1,80 @@
+seed 0 forcing 67.19 volcanic 1.30 dust 1.34
+test temperature::probe::coupling_probe ... PROBE dumped-model: tropical sea 0.01, tropical lowland 0.08, mid land 0.20 | sea spread along 5° bands: dumped 2.77, model 2.77 | |Jul-Jan| lowland 10-25° < 300 m 11.73
+PROBE k=0 dumped gap -11.11 | gap -11.18 coast -7.93 inland -12.00 | range trop 12.98 sub 20.28 mid 28.22 | annual sub 21.44 mid 13.72 | land coldest>=18 0.294 coldest<-3 0.038 warmest<10 0.001 | global 24.19 | into land 0.000 residual 0.0e0
+PROBE dumped-model: tropical sea 2.26, tropical lowland -5.72, mid land -0.29 | sea spread along 5° bands: dumped 2.77, model 1.12 | |Jul-Jan| lowland 10-25° < 300 m 7.21
+PROBE k=13 dumped gap -11.11 | gap -3.18 coast -2.51 inland -3.35 | range trop 7.46 sub 17.94 mid 27.67 | annual sub 23.45 mid 14.20 | land coldest>=18 0.555 coldest<-3 0.030 warmest<10 0.001 | global 24.13 | into land 2.761 residual -1.9e-16
+seed 1 forcing 68.8 volcanic 1.40 dust 0.75
+test temperature::probe::coupling_probe ... PROBE dumped-model: tropical sea 0.04, tropical lowland 0.09, mid land 0.43 | sea spread along 5° bands: dumped 2.13, model 2.12 | |Jul-Jan| lowland 10-25° < 300 m 13.44
+PROBE k=0 dumped gap -11.20 | gap -11.23 coast -6.90 inland -12.13 | range trop 14.78 sub 31.78 mid 40.61 | annual sub 19.34 mid 9.21 | land coldest>=18 0.208 coldest<-3 0.512 warmest<10 0.000 | global 25.20 | into land 0.000 residual 0.0e0
+PROBE dumped-model: tropical sea 1.51, tropical lowland -6.69, mid land -0.34 | sea spread along 5° bands: dumped 2.13, model 0.93 | |Jul-Jan| lowland 10-25° < 300 m 7.36
+PROBE k=13 dumped gap -11.20 | gap -2.79 coast -2.05 inland -2.94 | range trop 7.93 sub 28.66 mid 40.54 | annual sub 22.47 mid 9.98 | land coldest>=18 0.306 coldest<-3 0.484 warmest<10 0.000 | global 25.24 | into land 1.868 residual 1.2e-16
+seed 2 forcing 66.85 volcanic 1.33 dust 0.53
+test temperature::probe::coupling_probe ... PROBE dumped-model: tropical sea 0.09, tropical lowland 0.19, mid land 0.18 | sea spread along 5° bands: dumped 1.70, model 1.74 | |Jul-Jan| lowland 10-25° < 300 m 8.19
+PROBE k=0 dumped gap -11.57 | gap -11.67 coast -6.59 inland -13.30 | range trop 8.63 sub 18.36 mid 31.76 | annual sub 23.60 mid 12.76 | land coldest>=18 0.223 coldest<-3 0.370 warmest<10 0.010 | global 25.66 | into land 0.000 residual 0.0e0
+PROBE dumped-model: tropical sea 0.96, tropical lowland -7.35, mid land 0.13 | sea spread along 5° bands: dumped 1.70, model 0.90 | |Jul-Jan| lowland 10-25° < 300 m 4.42
+PROBE k=13 dumped gap -11.57 | gap -3.06 coast -2.39 inland -3.28 | range trop 4.75 sub 17.51 mid 31.64 | annual sub 24.39 mid 12.82 | land coldest>=18 0.359 coldest<-3 0.370 warmest<10 0.010 | global 25.66 | into land 1.233 residual -1.5e-16
+seed 3 forcing 68.72 volcanic 1.63 dust 1.31
+test temperature::probe::coupling_probe ... PROBE dumped-model: tropical sea 0.03, tropical lowland 0.13, mid land 0.14 | sea spread along 5° bands: dumped 2.17, model 2.15 | |Jul-Jan| lowland 10-25° < 300 m 11.35
+PROBE k=0 dumped gap -10.75 | gap -10.87 coast -8.55 inland -12.06 | range trop 11.69 sub 22.65 mid 36.09 | annual sub 22.01 mid 9.61 | land coldest>=18 0.135 coldest<-3 0.405 warmest<10 0.101 | global 23.01 | into land 0.000 residual 0.0e0
+PROBE dumped-model: tropical sea 2.16, tropical lowland -4.13, mid land -0.43 | sea spread along 5° bands: dumped 2.17, model 0.96 | |Jul-Jan| lowland 10-25° < 300 m 8.20
+PROBE k=13 dumped gap -10.75 | gap -3.91 coast -2.97 inland -4.39 | range trop 8.26 sub 20.49 mid 35.53 | annual sub 23.31 mid 10.18 | land coldest>=18 0.288 coldest<-3 0.378 warmest<10 0.086 | global 22.66 | into land 2.501 residual -3.5e-16
+seed 4 forcing 69.38000000000001 volcanic 1.39 dust 1.39
+test temperature::probe::coupling_probe ... PROBE dumped-model: tropical sea 0.05, tropical lowland 0.03, mid land 0.21 | sea spread along 5° bands: dumped 1.99, model 1.99 | |Jul-Jan| lowland 10-25° < 300 m 10.35
+PROBE k=0 dumped gap -14.42 | gap -14.39 coast -9.30 inland -15.29 | range trop 11.87 sub 15.78 mid 23.25 | annual sub 22.62 mid 10.58 | land coldest>=18 0.165 coldest<-3 0.377 warmest<10 0.195 | global 22.57 | into land 0.000 residual 0.0e0
+PROBE dumped-model: tropical sea 3.89, tropical lowland -7.00, mid land -0.22 | sea spread along 5° bands: dumped 1.99, model 0.90 | |Jul-Jan| lowland 10-25° < 300 m 5.60
+PROBE k=13 dumped gap -14.42 | gap -3.59 coast -2.41 inland -3.80 | range trop 6.48 sub 13.42 mid 23.17 | annual sub 24.88 mid 11.01 | land coldest>=18 0.356 coldest<-3 0.361 warmest<10 0.183 | global 21.87 | into land 3.206 residual 1.3e-16
+seed 5 forcing 66.97 volcanic 1.63 dust 0.82
+test temperature::probe::coupling_probe ... PROBE dumped-model: tropical sea 0.02, tropical lowland 0.05, mid land 0.12 | sea spread along 5° bands: dumped 2.63, model 2.62 | |Jul-Jan| lowland 10-25° < 300 m 8.31
+PROBE k=0 dumped gap -11.46 | gap -11.48 coast -8.42 inland -12.42 | range trop 11.07 sub 23.62 mid 29.95 | annual sub 17.96 mid 9.73 | land coldest>=18 0.205 coldest<-3 0.521 warmest<10 0.303 | global 21.95 | into land 0.000 residual 0.0e0
+PROBE dumped-model: tropical sea 1.96, tropical lowland -6.38, mid land -0.51 | sea spread along 5° bands: dumped 2.63, model 1.10 | |Jul-Jan| lowland 10-25° < 300 m 4.79
+PROBE k=13 dumped gap -11.46 | gap -3.08 coast -2.58 inland -3.24 | range trop 6.06 sub 21.04 mid 29.55 | annual sub 20.59 mid 10.36 | land coldest>=18 0.332 coldest<-3 0.487 warmest<10 0.283 | global 21.86 | into land 2.388 residual -2.8e-17
+seed 6 forcing 68.33 volcanic 1.18 dust 2.02
+test temperature::probe::coupling_probe ... PROBE dumped-model: tropical sea 0.01, tropical lowland 0.04, mid land 0.28 | sea spread along 5° bands: dumped 2.10, model 2.09 | |Jul-Jan| lowland 10-25° < 300 m 10.97
+PROBE k=0 dumped gap -14.35 | gap -14.37 coast -10.05 inland -15.03 | range trop 12.09 sub 24.18 mid 32.96 | annual sub 18.86 mid 11.42 | land coldest>=18 0.219 coldest<-3 0.144 warmest<10 0.018 | global 23.37 | into land 0.000 residual 0.0e0
+PROBE dumped-model: tropical sea 4.42, tropical lowland -6.10, mid land -0.58 | sea spread along 5° bands: dumped 2.10, model 0.86 | |Jul-Jan| lowland 10-25° < 300 m 6.58
+PROBE k=13 dumped gap -14.35 | gap -3.69 coast -2.80 inland -3.82 | range trop 7.08 sub 21.31 mid 32.32 | annual sub 21.90 mid 12.28 | land coldest>=18 0.569 coldest<-3 0.103 warmest<10 0.018 | global 23.05 | into land 3.410 residual -8.9e-17
+seed 7 forcing 70.83 volcanic 1.20 dust 2.13
+test temperature::probe::coupling_probe ... PROBE dumped-model: tropical sea -0.00, tropical lowland 0.30, mid land 0.12 | sea spread along 5° bands: dumped 2.01, model 2.02 | |Jul-Jan| lowland 10-25° < 300 m 13.93
+PROBE k=0 dumped gap -14.58 | gap -14.88 coast -6.97 inland -15.77 | range trop 15.15 sub 27.25 mid 38.35 | annual sub 20.02 mid 10.77 | land coldest>=18 0.220 coldest<-3 0.317 warmest<10 0.002 | global 24.07 | into land 0.000 residual 0.0e0
+PROBE dumped-model: tropical sea 4.09, tropical lowland -7.37, mid land -1.13 | sea spread along 5° bands: dumped 2.01, model 0.88 | |Jul-Jan| lowland 10-25° < 300 m 7.82
+PROBE k=13 dumped gap -14.58 | gap -3.17 coast -2.09 inland -3.29 | range trop 8.16 sub 23.32 mid 37.79 | annual sub 23.54 mid 12.02 | land coldest>=18 0.489 coldest<-3 0.246 warmest<10 0.002 | global 24.20 | into land 3.611 residual -4.4e-16
+seed 0 forcing 74.50999999999999 volcanic 1.62 dust 1.97
+test temperature::probe::coupling_probe ... PROBE dumped-model: tropical sea 0.06, tropical lowland -0.54, mid land 0.13 | sea spread along 5° bands: dumped 1.91, model 2.00 | |Jul-Jan| lowland 10-25° < 300 m 13.51
+PROBE k=0 dumped gap -15.50 | gap -14.89 coast -9.88 inland -15.29 | range trop 13.91 sub 17.98 mid 29.70 | annual sub 19.75 mid 10.29 | land coldest>=18 0.232 coldest<-3 0.190 warmest<10 0.027 | global 22.96 | into land 0.000 residual 0.0e0
+PROBE dumped-model: tropical sea 3.79, tropical lowland -8.10, mid land -0.79 | sea spread along 5° bands: dumped 1.91, model 0.87 | |Jul-Jan| lowland 10-25° < 300 m 7.25
+PROBE k=13 dumped gap -15.50 | gap -3.70 coast -2.73 inland -3.77 | range trop 7.32 sub 15.55 mid 29.35 | annual sub 22.44 mid 11.21 | land coldest>=18 0.568 coldest<-3 0.140 warmest<10 0.012 | global 23.05 | into land 3.201 residual 1.2e-17
+seed 1 forcing 71.96 volcanic 1.45 dust 1.72
+test temperature::probe::coupling_probe ... PROBE dumped-model: tropical sea 0.04, tropical lowland 0.06, mid land 0.27 | sea spread along 5° bands: dumped 3.03, model 3.06 | |Jul-Jan| lowland 10-25° < 300 m 10.86
+PROBE k=0 dumped gap -12.40 | gap -12.42 coast -8.38 inland -13.21 | range trop 11.67 sub 22.01 mid 33.14 | annual sub 17.95 mid 9.57 | land coldest>=18 0.324 coldest<-3 0.231 warmest<10 0.075 | global 21.73 | into land 0.000 residual 0.0e0
+PROBE dumped-model: tropical sea 3.25, tropical lowland -5.81, mid land -0.27 | sea spread along 5° bands: dumped 3.03, model 1.09 | |Jul-Jan| lowland 10-25° < 300 m 6.32
+PROBE k=13 dumped gap -12.40 | gap -3.39 coast -2.52 inland -3.56 | range trop 6.69 sub 19.74 mid 32.72 | annual sub 20.36 mid 10.12 | land coldest>=18 0.600 coldest<-3 0.215 warmest<10 0.073 | global 21.74 | into land 3.067 residual -3.8e-17
+seed 2 forcing 74.0 volcanic 1.57 dust 1.96
+test temperature::probe::coupling_probe ... PROBE dumped-model: tropical sea 0.01, tropical lowland 0.30, mid land 0.43 | sea spread along 5° bands: dumped 2.32, model 2.51 | |Jul-Jan| lowland 10-25° < 300 m 12.92
+PROBE k=0 dumped gap -13.66 | gap -13.94 coast -8.86 inland -14.38 | range trop 13.28 sub 23.30 mid 32.96 | annual sub 18.41 mid 11.15 | land coldest>=18 0.346 coldest<-3 0.084 warmest<10 0.004 | global 22.91 | into land 0.000 residual 0.0e0
+PROBE dumped-model: tropical sea 4.11, tropical lowland -6.41, mid land -0.24 | sea spread along 5° bands: dumped 2.32, model 1.03 | |Jul-Jan| lowland 10-25° < 300 m 7.23
+PROBE k=13 dumped gap -13.66 | gap -3.19 coast -2.75 inland -3.23 | range trop 7.42 sub 19.94 mid 32.42 | annual sub 21.76 mid 11.83 | land coldest>=18 0.668 coldest<-3 0.071 warmest<10 0.004 | global 22.82 | into land 3.373 residual -3.2e-16
+seed 3 forcing 71.10000000000001 volcanic 1.62 dust 0.21
+test temperature::probe::coupling_probe ... PROBE dumped-model: tropical sea -0.04, tropical lowland 0.08, mid land 0.18 | sea spread along 5° bands: dumped 1.19, model 1.20 | |Jul-Jan| lowland 10-25° < 300 m 8.77
+PROBE k=0 dumped gap -6.46 | gap -6.57 coast -4.67 inland -8.10 | range trop 9.13 sub 16.47 mid 27.92 | annual sub 23.59 mid 11.70 | land coldest>=18 0.167 coldest<-3 0.563 warmest<10 0.179 | global 25.02 | into land 0.000 residual 0.0e0
+PROBE dumped-model: tropical sea 0.10, tropical lowland -3.37, mid land 0.06 | sea spread along 5° bands: dumped 1.19, model 0.86 | |Jul-Jan| lowland 10-25° < 300 m 5.32
+PROBE k=13 dumped gap -6.46 | gap -2.94 coast -2.36 inland -3.41 | range trop 5.56 sub 15.42 mid 27.89 | annual sub 24.70 mid 11.82 | land coldest>=18 0.209 coldest<-3 0.561 warmest<10 0.179 | global 25.03 | into land 0.455 residual -7.8e-18
+seed 4 forcing 72.64 volcanic 1.83 dust 0.76
+test temperature::probe::coupling_probe ... PROBE dumped-model: tropical sea -0.03, tropical lowland 0.09, mid land 0.33 | sea spread along 5° bands: dumped 2.26, model 2.31 | |Jul-Jan| lowland 10-25° < 300 m 11.55
+PROBE k=0 dumped gap -9.85 | gap -9.99 coast -7.05 inland -11.50 | range trop 12.97 sub 24.93 mid 31.39 | annual sub 19.99 mid 11.06 | land coldest>=18 0.295 coldest<-3 0.229 warmest<10 0.040 | global 24.27 | into land 0.000 residual 0.0e0
+PROBE dumped-model: tropical sea 1.07, tropical lowland -5.11, mid land -0.24 | sea spread along 5° bands: dumped 2.26, model 0.96 | |Jul-Jan| lowland 10-25° < 300 m 7.03
+PROBE k=13 dumped gap -9.85 | gap -3.27 coast -2.36 inland -3.73 | range trop 7.49 sub 22.19 mid 31.01 | annual sub 22.28 mid 11.64 | land coldest>=18 0.463 coldest<-3 0.209 warmest<10 0.040 | global 24.30 | into land 1.832 residual 1.3e-16
+seed 5 forcing 72.02 volcanic 1.53 dust 0.71
+test temperature::probe::coupling_probe ... PROBE dumped-model: tropical sea 0.02, tropical lowland 0.15, mid land -0.07 | sea spread along 5° bands: dumped 2.19, model 2.24 | |Jul-Jan| lowland 10-25° < 300 m 9.34
+PROBE k=0 dumped gap -9.94 | gap -10.07 coast -7.41 inland -10.91 | range trop 9.68 sub 13.01 mid 19.84 | annual sub 23.10 mid 14.76 | land coldest>=18 0.398 coldest<-3 0.061 warmest<10 0.034 | global 24.31 | into land 0.000 residual 0.0e0
+PROBE dumped-model: tropical sea 1.41, tropical lowland -5.65, mid land -0.33 | sea spread along 5° bands: dumped 2.19, model 1.11 | |Jul-Jan| lowland 10-25° < 300 m 5.62
+PROBE k=13 dumped gap -9.94 | gap -2.88 coast -2.50 inland -3.00 | range trop 5.78 sub 11.78 mid 19.68 | annual sub 24.29 mid 15.02 | land coldest>=18 0.618 coldest<-3 0.055 warmest<10 0.034 | global 24.26 | into land 1.864 residual -4.5e-17
+seed 6 forcing 71.8 volcanic 1.78 dust 1.02
+test temperature::probe::coupling_probe ... PROBE dumped-model: tropical sea -0.12, tropical lowland -0.01, mid land 0.33 | sea spread along 5° bands: dumped 2.76, model 2.69 | |Jul-Jan| lowland 10-25° < 300 m 9.87
+PROBE k=0 dumped gap -11.09 | gap -11.20 coast -8.57 inland -12.01 | range trop 10.02 sub 16.77 mid 27.96 | annual sub 20.88 mid 12.15 | land coldest>=18 0.378 coldest<-3 0.105 warmest<10 0.002 | global 23.76 | into land 0.000 residual 0.0e0
+PROBE dumped-model: tropical sea 1.58, tropical lowland -6.35, mid land 0.11 | sea spread along 5° bands: dumped 2.76, model 1.09 | |Jul-Jan| lowland 10-25° < 300 m 5.41
+PROBE k=13 dumped gap -11.09 | gap -3.05 coast -2.62 inland -3.18 | range trop 5.51 sub 15.05 mid 27.84 | annual sub 23.05 mid 12.36 | land coldest>=18 0.605 coldest<-3 0.103 warmest<10 0.002 | global 23.68 | into land 2.105 residual 6.4e-18
+seed 7 forcing 72.24 volcanic 1.09 dust 1.49
+test temperature::probe::coupling_probe ... PROBE dumped-model: tropical sea 0.03, tropical lowland 0.17, mid land 0.28 | sea spread along 5° bands: dumped 2.10, model 2.09 | |Jul-Jan| lowland 10-25° < 300 m 11.15
+PROBE k=0 dumped gap -12.80 | gap -12.94 coast -7.47 inland -14.11 | range trop 11.62 sub 15.24 mid 29.48 | annual sub 21.34 mid 7.45 | land coldest>=18 0.158 coldest<-3 0.249 warmest<10 0.056 | global 22.57 | into land 0.000 residual 0.0e0
+PROBE dumped-model: tropical sea 3.47, tropical lowland -6.37, mid land -0.47 | sea spread along 5° bands: dumped 2.10, model 0.93 | |Jul-Jan| lowland 10-25° < 300 m 6.32
+PROBE k=13 dumped gap -12.80 | gap -3.06 coast -2.12 inland -3.26 | range trop 6.61 sub 13.25 mid 29.31 | annual sub 23.71 mid 8.21 | land coldest>=18 0.318 coldest<-3 0.215 warmest<10 0.036 | global 21.93 | into land 3.067 residual 7.4e-18

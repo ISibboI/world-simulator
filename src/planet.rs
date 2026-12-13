@@ -9,6 +9,7 @@ use tracing::{debug, debug_span, info, warn};
 
 use crate::carbon::{CarbonCycle, CarbonParams, CarbonState, LandCell, StepInput};
 use crate::climate::{Climate, ClimateParams, WaterCycle};
+use crate::deep_ocean::{DeepOcean, OceanCell};
 use crate::erosion::{
     CrustClass, ErosionParams, Hydrology, RegolithStats, Surface, SurfaceWater, WaveErosion, erode,
 };
@@ -22,8 +23,9 @@ use crate::temperature::{TemperatureFields, TemperatureModel, TemperatureParams}
 /// The one warning of a step (#240) when samples of sea floor thinner than the alteration
 /// depth took part in the step's alteration (their capacity is set by their thickness, not by
 /// `depth`): how many, their area, the carbon spilled and the carbon left in the reservoir.
-/// Nothing when there were none. New oceanic crust (7 km) is always thicker than the
-/// alteration (≤ 2 km by default); this guards the assumption.
+/// Nothing when there were none. New oceanic crust is always thicker than the alteration (≤ 2 km
+/// by default): at least ~2.8 km, at the slowest default spreading (#141); only crust thinned later can
+/// be thinner, and this reports it.
 fn warn_thin_alteration(time: f64, depth: f64, alteration: &crate::tectonics::Alteration) {
     if alteration.thin_samples == 0 {
         return;
@@ -64,9 +66,13 @@ pub struct Planet {
     temperature: TemperatureModel,
     /// The carbon cycle, which sets the greenhouse forcing (#154).
     carbon: CarbonCycle,
-    /// Cells poleward of [`CarbonParams::deep_water_latitude`], whose ocean sets the bottom
-    /// water temperature.
+    /// Cells poleward of [`CarbonParams::deep_water_latitude`], whose ocean set the bottom
+    /// water before the box model (#257): the old diagnostic, only logged.
     deep_water_cells: Vec<bool>,
+    /// The deep ocean's box model of the last step (#257), whose deep temperature is the bottom
+    /// water of the carbon cycle, and the old diagnostic (°C) for comparison.
+    deep_ocean: DeepOcean,
+    old_deep_water_temperature: f64,
     /// The loss of water to space (#210).
     escape: Escape,
     /// Cells within [`EscapeParams::tropics_latitude`], whose ocean sets the cold trap.
@@ -522,8 +528,12 @@ pub struct PlanetStatistics {
     pub gyre_transport: f64,
     /// Solar constant of the climate in W/m² (the sun brightens during the run).
     pub solar_constant: f64,
+    /// Day length of the climate in hours (tidal braking, #208).
+    pub day_length: f64,
     /// The carbon cycle after the last step (#154): CO₂, forcing, sources and sinks.
     pub carbon: CarbonState,
+    /// The deep ocean's box model of the last step (#257).
+    pub deep_ocean: DeepOcean,
     /// The escape after the last step (#210); `None` when it is off.
     pub escape: Option<EscapeState>,
     /// Fraction of the surface covered by permanent ice (sea ice, ice sheets, perennial snow).
@@ -733,6 +743,8 @@ impl Planet {
             temperature,
             carbon,
             deep_water_cells,
+            deep_ocean: DeepOcean::default(),
+            old_deep_water_temperature: f64::NAN,
             escape,
             tropical_cells,
             fixed_co2_forcing,
@@ -785,6 +797,11 @@ impl Planet {
         self.carbon.state()
     }
 
+    /// The deep ocean's box model of the last step (#257); NaN before the first.
+    pub fn deep_ocean(&self) -> &DeepOcean {
+        &self.deep_ocean
+    }
+
     /// Whether the carbon cycle runs (else the CO₂ of the start stays).
     pub fn carbon_cycle_enabled(&self) -> bool {
         self.carbon.params().enabled
@@ -806,6 +823,12 @@ impl Planet {
 
     pub fn temperature(&self) -> &TemperatureFields {
         self.temperature.fields()
+    }
+
+    /// The temperature fields of the last step, to set up a test case on a stepped planet.
+    #[cfg(test)]
+    pub fn temperature_mut(&mut self) -> &mut TemperatureFields {
+        self.temperature.fields_mut()
     }
 
     /// The regolith of the last erosion step (#197).
@@ -1088,7 +1111,7 @@ impl Planet {
                 crust.density,
                 crust.birth,
                 crust.sediment,
-                crust.felsic,
+                crust.felsic(),
                 crust.metasediment,
                 self.precipitation[cell],
                 self.discharge[cell],
@@ -1098,6 +1121,16 @@ impl Planet {
                 add(if value.is_nan() { f64::NAN } else { value }.to_bits());
             }
             add(u64::from(owner.plate) << 32 | u64::from(owner.local));
+            // The layers and the thermal state of the crust (#267).
+            for (index, (share, felsic)) in crust.layers.iter().enumerate() {
+                add(share.to_bits());
+                add(felsic.to_bits());
+                add(crust.layers.extracted_of(index).to_bits());
+                add(crust.layers.restite_of(index).to_bits());
+            }
+            let moho = crust.moho_temperature;
+            add(if moho.is_nan() { f64::NAN } else { moho }.to_bits());
+            add(crust.cohort.mafic.to_bits());
             // The carbonate (#200) only when it is on, so that off the hash stays that of the
             // model without it.
             if carbonate {
@@ -1302,7 +1335,7 @@ impl Planet {
                     temperature: &self.temperature.fields().annual_mean,
                     ice: &self.temperature.fields().ice,
                     mafic: &(0..elevation.len() as u32)
-                        .map(|cell| 1.0 - self.tectonics.surface_crust(cell).felsic)
+                        .map(|cell| self.tectonics.surface_crust(cell).exposed_mafic())
                         .collect::<Vec<_>>(),
                     regolith: &self.regolith.thickness,
                 },
@@ -1484,7 +1517,7 @@ impl Planet {
         let land: Vec<LandCell> = (0..elevation.len())
             .filter(|&cell| elevation[cell] >= 0.0)
             .map(|cell| LandCell {
-                mafic: 1.0 - self.tectonics.surface_crust(cell as u32).felsic,
+                mafic: self.tectonics.surface_crust(cell as u32).exposed_mafic(),
                 // Marble (#233) is carbonate, not silicate (zero when off).
                 bedrock_carbonate: self.tectonics.surface_crust(cell as u32).carbon.marble
                     * crate::carbonate::CARBONATE_MOLAR_MASS,
@@ -1507,9 +1540,42 @@ impl Planet {
                 });
             (count > 0).then_some(sum / count as f64)
         };
-        let deep_water_temperature = deep_water(&|cell| self.deep_water_cells[cell])
+        self.old_deep_water_temperature = deep_water(&|cell| self.deep_water_cells[cell])
             .or_else(|| deep_water(&|_| true))
             .unwrap_or(0.0);
+        let mesh = self.tectonics.mesh();
+        let ocean_cells: Vec<OceanCell> = (0..elevation.len())
+            .filter(|&cell| elevation[cell] < 0.0)
+            .map(|cell| OceanCell {
+                latitude: math::asin(mesh.vertex(cell as u32).z.clamp(-1.0, 1.0)).to_degrees(),
+                annual: fields.annual_mean[cell],
+                winter: fields
+                    .monthly
+                    .iter()
+                    .map(|month| month[cell])
+                    .fold(fields.annual_mean[cell], f64::min),
+                // NaN on lakes below sea level: no sea ice.
+                winter_ice: fields
+                    .monthly_sea_ice
+                    .iter()
+                    .map(|month| month[cell])
+                    .filter(|ice| ice.is_finite())
+                    .fold(0.0, f64::max),
+                depth: -elevation[cell],
+            })
+            .collect();
+        self.deep_ocean = DeepOcean::solve(
+            &self.carbon.params().deep_ocean,
+            &ocean_cells,
+            area,
+            &self.temperature.rotation(),
+        )
+        .unwrap_or_default();
+        let deep_water_temperature = if self.deep_ocean.temperature.is_finite() {
+            self.deep_ocean.temperature
+        } else {
+            0.0
+        };
         let params = self.temperature.params();
         let time = self.tectonics.time();
         let sunlight_change = (params.solar_constant(time + dt) - params.solar_constant(time))
@@ -1520,6 +1586,11 @@ impl Planet {
             drivers: self.tectonics.carbon_drivers(),
             land: &land,
             deep_water_temperature,
+            deep_water_sensitivity: if self.deep_ocean.sensitivity.is_finite() {
+                self.deep_ocean.sensitivity
+            } else {
+                1.0
+            },
             ocean_mass: crate::carbon::ocean_mass(self.tectonics.ocean_volume()),
             planet_area: 4.0 * std::f64::consts::PI * self.planet_radius * self.planet_radius,
             sunlight_change,
@@ -1529,13 +1600,40 @@ impl Planet {
             self.temperature.params_mut().greenhouse_forcing = forcing;
         }
         info!(time = %format_args!("{time:.1}"), "{}", self.carbon.state().summary());
+        let deep = &self.deep_ocean;
+        info!(
+            time = %format_args!("{time:.1}"),
+            "deep ocean: bottom water {:.2} °C (old diagnostic, SST poleward of {:.0}°: {:.2} °C) \
+             | overturning {:.1} Sv (north {:.1}, south {:.1}) | formation {:.2} / {:.2} °C on \
+             {:.1} / {:.1}% of the ocean, source {:.2} °C, low latitudes {:.2} °C, their weight \
+             {:.4} | thermocline {:.0} m, mean depth {:.0} m, ocean area {:.3e} m² | sensitivity \
+             {:.3} K/K",
+            deep.temperature,
+            self.carbon.params().deep_water_latitude,
+            self.old_deep_water_temperature,
+            deep.total_overturning(),
+            deep.overturning[0],
+            deep.overturning[1],
+            deep.formation[0],
+            deep.formation[1],
+            100.0 * deep.formation_area[0],
+            100.0 * deep.formation_area[1],
+            deep.source,
+            deep.low_latitudes,
+            deep.profile_weight,
+            deep.thermocline,
+            deep.depth,
+            deep.area,
+            deep.sensitivity,
+        );
         self.alter_sea_floor(dt);
         land
     }
 
     /// Logs the climate of the step every step (#232), for the trajectory between the
     /// snapshots: the global (area) mean temperature and permanent ice that the step's carbon
-    /// cycle saw, and the reduced gases' forcing and the volcanic aerosol source after the step.
+    /// cycle saw, the reduced gases' forcing and the volcanic aerosol source after the step, and
+    /// the heat the tropical band coupling moved into the land (#65).
     fn log_climate(&self) {
         let fields = self.temperature.fields();
         // The cells have nearly equal areas.
@@ -1543,13 +1641,16 @@ impl Planet {
         info!(
             time = %format_args!("{:.1}", self.tectonics.time()),
             "climate: mean {:.2} °C, permanent ice {:.1}% of the surface | forcing of the reduced \
-             gases {:+.2} W/m², volcanic aerosol source {:.2} × Earth",
+             gases {:+.2} W/m², volcanic aerosol source {:.2} × Earth | tropical band coupling \
+             (#65) into land {:.3} W/m², residual {:.1e} W/m²",
             fields.annual_mean.iter().sum::<f64>() / cells,
             100.0 * fields.ice.iter().filter(|&&ice| ice > 0.5).count() as f64 / cells,
             self.escape
                 .gases()
                 .map_or(0.0, |gases| gases.state().forcing()),
             self.temperature.aerosol_sources().volcanic,
+            fields.tropical_land_heating,
+            fields.tropical_coupling_residual,
         );
     }
 
@@ -1863,7 +1964,8 @@ impl Planet {
             planet_radius: self.planet_radius,
             ocean_volume: self.tectonics.ocean_volume(),
             volcanic_degassing: self.carbon.state().arc_plume_mantle_degassing,
-            new_crust: self.carbon.state().new_crust,
+            // Per m² of new sea floor, as kg of crust of normal thickness (#141).
+            new_crust: self.carbon.state().new_sea_floor * crate::carbon::NEW_CRUST_AREAL_MASS,
             new_crust_by_rate: self.tectonics.new_crust_by_rate(),
             land,
         });
@@ -1905,6 +2007,8 @@ impl Planet {
     /// Solves the water cycle on the climate's `elevation`, with the evaporation of the lakes of
     /// the last erosion step as a moisture source (#126).
     fn update_water_cycle(&mut self, elevation: &[f64]) {
+        // The water cycle sees the rotation of the temperature model's update (#208).
+        self.climate.set_rotation(self.temperature.rotation());
         let fields = self.temperature.fields();
         self.climate.update(
             elevation,
@@ -2154,7 +2258,9 @@ impl Planet {
             land_seasonal_range: mean(&mut land.iter().copied(), &|c| fields.seasonal_range(c)),
             gyre_transport: fields.gyre_transport,
             solar_constant: fields.solar_constant,
+            day_length: fields.day_length,
             carbon: *self.carbon.state(),
+            deep_ocean: self.deep_ocean,
             // Once it has taken a step.
             escape: (self.escape.params().enabled && self.escape.state().xuv > 0.0)
                 .then_some(*self.escape.state()),
@@ -2285,7 +2391,8 @@ impl Planet {
         let part = |select: &dyn Fn(&Crust, bool) -> bool| {
             tectonics.sediment_sea_level_of(|cell, c, _| select(c, ocean[cell as usize]), false)
         };
-        let filled_basin = |crust: &Crust| crust.is_continental_origin() && crust.felsic < 0.8;
+        let filled_basin =
+            |crust: &Crust| crust.is_continental_origin() && crust.continental_share() < 0.8;
         let default = ErosionParams::default();
         let wave_base = crate::erosion::wave_bases(
             tectonics.mesh(),

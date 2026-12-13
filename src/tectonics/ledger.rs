@@ -44,9 +44,40 @@ pub struct MassLedger {
     pub shortening_stacked: f64,
     /// Crust removed from the overriding plate at trenches (−).
     pub subduction_erosion: f64,
-    /// Difference between the crust added (arcs, accretion, collisions) and what fitted below
-    /// the maximum thickness (delamination, −).
+    /// Difference between the crust added (arcs, accretion, collisions) and what was placed:
+    /// additions that reached no crust of their plate (−). Crust that finds no room below the
+    /// maximum thickness stays beyond it (#263; it was removed as "delamination" before).
     pub additions_lost: f64,
+    /// Number of additions (arcs, accretion, collisions) of which some crust found no room
+    /// below the maximum thickness and was placed beyond it (diagnostic, #263).
+    pub additions_lost_events: u64,
+    /// Number of additions that found no crust of their plate to go to and were dropped
+    /// whole (diagnostic, #263; also booked as additions lost).
+    pub additions_unplaced_events: u64,
+    /// Of [`MassLedger::eclogite_foundering`], the mass that foundered from crust of
+    /// continental origin (diagnostic, #263; −).
+    pub foundered_continental: f64,
+    /// Cumulate root implied by the arc crust added on thickened crust (diagnostic, #263; not
+    /// a crust term): `ARC_CUMULATE_RATIO` times its mass, foundered at the base of the arc.
+    pub arc_cumulates: f64,
+    /// Felsic melt that rose from the lower layers into the top layer (diagnostic, #267; kg/m²
+    /// summed over samples, a move within the crust, not a crust term).
+    pub felsic_melt: f64,
+    /// The part of [`Self::felsic_melt`] from layers at the largest melt fraction (#267
+    /// diagnostic; before 2026-12-11 from fully mobile layers).
+    pub felsic_melt_full: f64,
+    /// The part of [`Self::felsic_melt`] from restite melting again when heated past its
+    /// degree of melting (#267 diagnostic).
+    pub felsic_melt_restite: f64,
+    /// Tonalitic melt of foundering eclogite that stayed in the crust as felsic material
+    /// (diagnostic, #267): a conversion of mafic into felsic mass; the crust mass ledger books
+    /// only the residue that foundered.
+    pub mafic_melt: f64,
+    /// Of [`MassLedger::eclogite_foundering`], the mass by the thickness of the column before
+    /// (diagnostic, #267; +): < 40, 40–45, 45–50, 50–55, 55–65 and > 65 km.
+    pub foundered_by_thickness: [f64; 6],
+    /// Mafic lower crust turned to eclogite that foundered into the mantle (−, #228).
+    pub eclogite_foundering: f64,
     /// Change caused by lateral crustal flow (should be ~0; the thickness cap removes crust).
     pub crustal_flow: f64,
     /// Change caused by the deformation of the plates (transport and moving edges; should be
@@ -89,6 +120,7 @@ pub(super) enum Term {
     ShorteningStacked,
     SubductionErosion,
     AdditionsLost,
+    EclogiteFoundering,
     CrustalFlow,
     Deformation,
     Merges,
@@ -123,6 +155,7 @@ impl MassLedger {
             Term::ShorteningStacked => &mut self.shortening_stacked,
             Term::SubductionErosion => &mut self.subduction_erosion,
             Term::AdditionsLost => &mut self.additions_lost,
+            Term::EclogiteFoundering => &mut self.eclogite_foundering,
             Term::CrustalFlow => &mut self.crustal_flow,
             Term::Deformation => &mut self.deformation,
             Term::Merges => &mut self.merges,
@@ -151,7 +184,7 @@ impl MassLedger {
     }
 
     /// The terms with their names, for reporting.
-    pub fn terms(&self) -> [(&'static str, f64); 22] {
+    pub fn terms(&self) -> [(&'static str, f64); 23] {
         [
             ("new sea floor", self.new_sea_floor),
             ("arcs", self.arcs),
@@ -167,6 +200,7 @@ impl MassLedger {
             ("shortening stacked", self.shortening_stacked),
             ("subduction erosion", self.subduction_erosion),
             ("additions lost", self.additions_lost),
+            ("eclogite foundering", self.eclogite_foundering),
             ("crustal flow", self.crustal_flow),
             ("merges", self.merges),
             ("splits", self.splits),
