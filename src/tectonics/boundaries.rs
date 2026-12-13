@@ -1153,7 +1153,9 @@ impl Simulation {
     /// no room left there either, it stays on the profile's samples beyond the maximum
     /// thickness (#263; it was removed before). Additions that reach no crust of their plate
     /// are lost.
-    pub(super) fn apply_additions(&mut self, additions: &[CrustAddition]) {
+    /// `dt` (Myr) is the time the additions took (the substep), which sets the thickening rate
+    /// of collisions (see [`TectonicParams::collision_orogeny_strain`]).
+    pub(super) fn apply_additions(&mut self, additions: &[CrustAddition], dt: f64) {
         let mut nominal = 0.0;
         for addition in additions {
             let mass =
@@ -1172,7 +1174,7 @@ impl Simulation {
                 self.ledger.arc_cumulates += ARC_CUMULATE_RATIO * mass;
             }
         }
-        let actual = self.apply_additions_inner(additions);
+        let actual = self.apply_additions_inner(additions, dt);
         self.ledger.record(Term::AdditionsLost, actual - nominal);
     }
 
@@ -1200,8 +1202,12 @@ impl Simulation {
     }
 
     /// Returns the change of mass.
-    fn apply_additions_inner(&mut self, additions: &[CrustAddition]) -> f64 {
-        let proportional_orogeny = self.params.sheet.orogenic_proportional > 0.0;
+    fn apply_additions_inner(&mut self, additions: &[CrustAddition], dt: f64) -> f64 {
+        let orogeny_strain = self.params.collision_orogeny_strain;
+        // Samples thickened by collisions in this call: crust received (m) and the thickness
+        // before (m), in order of first receipt (with the strain law).
+        let mut thickened: Vec<(Ownership, f64, f64)> = Vec::new();
+        let mut thickened_index: HashMap<Ownership, usize> = HashMap::default();
         let rotations = self.rotations();
         let mut change = 0.0;
         let mut visited_in_event = vec![usize::MAX; self.mesh.len()];
@@ -1348,6 +1354,7 @@ impl Simulation {
                     let share = remaining * weight / total_weight;
                     let fitting = share.min((max_thickness - crust.thickness).max(0.0));
                     let before = crust.mass();
+                    let thickness_before = crust.thickness;
                     let floor = addition.mixed_floor_birth(crust, fitting);
                     crust.add_crust_with(&addition.added(fitting), max_thickness, layers);
                     (crust.floor_birth, crust.excess_melt) = floor;
@@ -1364,20 +1371,24 @@ impl Simulation {
                     // Crust thickened by a continental collision is an orogenic belt. In a
                     // band, only where the thickening is material (see
                     // `MIN_OROGENIC_STRAIN`): a few metres from a distant contact do not deform
-                    // the lithosphere of a whole cell.
+                    // the lithosphere of a whole cell. With the strain law, this records the
+                    // orogeny; the deficit follows the strain once the whole call is applied.
                     if addition.kind == AdditionKind::Collision
                         && fitting > 0.0
                         && crust.is_continental_origin()
-                        && crust.thickness > OROGENIC_THICKNESS
-                        && (!use_band || fitting >= MIN_OROGENIC_STRAIN * crust.thickness)
                     {
-                        if proportional_orogeny {
-                            // Experiment (#230): weakening in proportion to the thickening
-                            // strain, as the sheet's shortening marks it.
-                            crust.orogeny = time;
-                            crust.orogenic =
-                                (crust.orogenic + fitting / crust.thickness.max(1.0)).min(1.0);
-                        } else {
+                        let belt = crust.thickness > OROGENIC_THICKNESS
+                            && (!use_band || fitting >= MIN_OROGENIC_STRAIN * crust.thickness);
+                        if orogeny_strain {
+                            if belt {
+                                crust.orogeny = time;
+                            }
+                            let index = *thickened_index.entry(owner).or_insert_with(|| {
+                                thickened.push((owner, 0.0, thickness_before));
+                                thickened.len() - 1
+                            });
+                            thickened[index].1 += fitting;
+                        } else if belt {
                             crust.mark_orogeny(time);
                         }
                     }
@@ -1436,6 +1447,20 @@ impl Simulation {
                     (crust.floor_birth, crust.excess_melt) = floor;
                     change += crust.mass() - before;
                 }
+            }
+        }
+        // The thermotectonic deficit of crust thickened by collisions: the thickening strain of
+        // the whole call (all additions, all passes), where the lithosphere thickens fast enough
+        // to be reworked (see `SheetParams::orogenic_min_rate`), like the sheet's shortening.
+        let min_rate = self.params.sheet.orogenic_min_rate;
+        let seconds = dt * dynamics::SECONDS_PER_MYR;
+        for &(owner, added, before) in &thickened {
+            let crust = self.plates[owner.plate as usize].crust[owner.local as usize]
+                .as_mut()
+                .expect("owners always point to existing crust");
+            let strain = added / before.max(1.0);
+            if crust.is_continental_origin() && strain >= min_rate * seconds {
+                crust.orogenic = (crust.orogenic + strain).min(1.0);
             }
         }
         change
@@ -2530,23 +2555,26 @@ mod tests {
         let before: Vec<f64> = (0..simulation.mesh.len() as u32)
             .map(|c| thickness(&simulation, c))
             .collect();
-        simulation.apply_additions(&[CrustAddition {
-            cell,
-            plate: 1,
-            partner: 0,
-            thickness: 500.0,
-            density: crate::isostasy::ARC_DENSITY,
-            layers: Layers::uniform(0.4),
-            moho_temperature: f64::NAN,
-            placement: Placement::Top,
-            metasediment: 0.0,
-            carbon: CrustCarbon::NONE,
-            floor_birth: NO_SEA_FLOOR,
-            excess_melt: 0.0,
-            kind: AdditionKind::Arc,
-            sediment: 0.0,
-            cohort: Cohort::NONE,
-        }]);
+        simulation.apply_additions(
+            &[CrustAddition {
+                cell,
+                plate: 1,
+                partner: 0,
+                thickness: 500.0,
+                density: crate::isostasy::ARC_DENSITY,
+                layers: Layers::uniform(0.4),
+                moho_temperature: f64::NAN,
+                placement: Placement::Top,
+                metasediment: 0.0,
+                carbon: CrustCarbon::NONE,
+                floor_birth: NO_SEA_FLOOR,
+                excess_melt: 0.0,
+                kind: AdditionKind::Arc,
+                sediment: 0.0,
+                cohort: Cohort::NONE,
+            }],
+            1.0,
+        );
         // Nothing on the trench cell (amagmatic forearc), most one ring behind it.
         assert_eq!(thickness(&simulation, cell), before[cell as usize]);
         let behind = simulation
@@ -2723,19 +2751,27 @@ mod tests {
 
     #[test]
     fn collisions_deform_the_whole_sample() {
-        // A sample with a small orogenic share (from an old belt next to it) that is thickened
-        // by a collision is an orogenic belt as a whole.
+        // Without the strain law (#230): a sample with a small orogenic share (from an old belt
+        // next to it) that is thickened by a collision is an orogenic belt as a whole.
         let mut simulation = single_continent();
+        simulation.params.collision_orogeny_strain = false;
         let cell = 100u32;
         simulation.plates[0].crust[cell as usize]
             .as_mut()
             .unwrap()
             .mix_orogeny(-500.0, 0.2, 0.0, 0.0);
-        simulation.apply_additions(&[CrustAddition {
+        simulation.apply_additions(&[continental_collision(cell, 5000.0)], 1.0);
+        let crust = simulation.plates[0].crust[cell as usize].unwrap();
+        assert!(crust.thickness > OROGENIC_THICKNESS);
+        assert_eq!((crust.orogeny, crust.orogenic), (simulation.time, 1.0));
+    }
+
+    fn continental_collision(cell: u32, thickness: f64) -> CrustAddition {
+        CrustAddition {
             cell,
             plate: 0,
             partner: 0,
-            thickness: 5000.0,
+            thickness,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             layers: Layers::uniform(1.0),
             moho_temperature: f64::NAN,
@@ -2747,10 +2783,54 @@ mod tests {
             floor_birth: NO_SEA_FLOOR,
             excess_melt: 0.0,
             kind: AdditionKind::Collision,
-        }]);
-        let crust = simulation.plates[0].crust[cell as usize].unwrap();
-        assert!(crust.thickness > OROGENIC_THICKNESS);
-        assert_eq!((crust.orogeny, crust.orogenic), (simulation.time, 1.0));
+        }
+    }
+
+    #[test]
+    fn collision_deficit_follows_the_thickening_strain() {
+        // #230: each sample of the band gets a deficit equal to its thickening strain Δh/h,
+        // where it thickens at least at `sheet.orogenic_min_rate`; the orogeny is recorded
+        // where the thickening is material, as before.
+        let thickening = |thickness: f64, dt: f64| {
+            let mut simulation = single_continent();
+            let cell = 100u32;
+            let before: Vec<Option<Crust>> = simulation.plates[0].crust.clone();
+            simulation.apply_additions(&[continental_collision(cell, thickness)], dt);
+            let mut marked = Vec::new();
+            for (old, new) in before.iter().zip(&simulation.plates[0].crust) {
+                if let (Some(old), Some(new)) = (old, new)
+                    && new.thickness > old.thickness
+                {
+                    let strain = (new.thickness - old.thickness) / old.thickness;
+                    marked.push((strain, new.orogenic - old.orogenic, new.orogeny));
+                }
+            }
+            (marked, simulation.time)
+        };
+        // 20 km at the contact within 1 Myr: well above 10⁻¹⁵ s⁻¹ (3% per Myr) near it.
+        let (marked, time) = thickening(20e3, 1.0);
+        assert!(marked.len() > 1);
+        let rate = SheetParams::default().orogenic_min_rate * dynamics::SECONDS_PER_MYR;
+        for &(strain, deficit, orogeny) in &marked {
+            if strain >= rate {
+                assert!(
+                    (deficit - strain.min(1.0)).abs() < 1e-9,
+                    "{strain} {deficit}"
+                );
+            } else {
+                assert_eq!(deficit, 0.0, "{strain}");
+            }
+            // Material thickening (≥ 1% of the thickened column) still records the orogeny.
+            if strain >= 1.01 * MIN_OROGENIC_STRAIN * (1.0 + strain) {
+                assert_eq!(orogeny, time);
+            }
+        }
+        assert!(marked.iter().any(|&(_, deficit, _)| deficit > 0.0));
+        assert!(marked.iter().all(|&(_, deficit, _)| deficit < 1.0));
+        // The same thickening over 100 Myr is too slow to rework the lithosphere.
+        let (marked, _) = thickening(20e3, 100.0);
+        assert!(!marked.is_empty());
+        assert!(marked.iter().all(|&(_, deficit, _)| deficit == 0.0));
     }
 
     /// Rings (mesh distance in cells) of all cells from `cell`.
@@ -2808,7 +2888,7 @@ mod tests {
         let mass = simulation.total_mass();
         let addition = collision_addition(cell, 35e3);
         let added = addition.thickness * addition.density;
-        simulation.apply_additions(&[addition]);
+        simulation.apply_additions(&[addition], 1.0);
         assert!((simulation.total_mass() - mass - added).abs() < 1e-9 * added);
         assert!(simulation.ledger.additions_lost.abs() < 1e-9 * added);
         let gained = |c: u32| simulation.surface_crust(c).thickness - before[c as usize];
@@ -2849,7 +2929,7 @@ mod tests {
         let mass = simulation.total_mass();
         let addition = collision_addition(cell, 35e3);
         let added = addition.thickness * addition.density;
-        simulation.apply_additions(&[addition]);
+        simulation.apply_additions(&[addition], 1.0);
         assert!((simulation.total_mass() - mass - added).abs() < 1e-9 * added);
         let gained = |c: u32| simulation.surface_crust(c).thickness - 35e3;
         assert!(
@@ -2880,7 +2960,7 @@ mod tests {
             ..collision_addition(cell, 1000.0)
         };
         let added = addition.thickness * addition.density;
-        simulation.apply_additions(&[addition]);
+        simulation.apply_additions(&[addition], 1.0);
         assert!((simulation.total_mass() - mass - added).abs() < 1e-9 * added);
         let gained = |c: u32| simulation.surface_crust(c).thickness - 35e3;
         assert!(gained(other) > 0.0);
@@ -2906,7 +2986,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .mix_orogeny(-500.0, 1.0, 0.0, 1.0);
-        simulation.apply_additions(&[collision_addition(cell, 35e3)]);
+        simulation.apply_additions(&[collision_addition(cell, 35e3)], 1.0);
         let gained = |c: u32| simulation.surface_crust(c).thickness - 35e3;
         // Fresh belt, strength bounded at 0.5: 8× the share.
         assert!(
@@ -2928,7 +3008,7 @@ mod tests {
         for _ in 0..150 {
             let addition = collision_addition(cell, 35e3);
             added += addition.thickness * addition.density;
-            simulation.apply_additions(&[addition]);
+            simulation.apply_additions(&[addition], 1.0);
         }
         let thickness = |c: u32| simulation.surface_crust(c).thickness;
         assert!((0..simulation.mesh.len() as u32).all(|c| thickness(c) <= 75e3 + 1e-6));
@@ -2958,7 +3038,7 @@ mod tests {
             };
             for addition in [collision_addition(cell, 35e3), arc] {
                 added += addition.thickness * addition.density;
-                simulation.apply_additions(&[addition]);
+                simulation.apply_additions(&[addition], 1.0);
             }
         }
         assert!(simulation.ledger.additions_lost.abs() < 1e-9 * added);
@@ -2976,7 +3056,7 @@ mod tests {
         let mass = simulation.total_mass();
         let addition = collision_addition(100, 10e3);
         let added = addition.thickness * addition.density;
-        simulation.apply_additions(&[addition]);
+        simulation.apply_additions(&[addition], 1.0);
         assert!((simulation.total_mass() - mass - added).abs() < 1e-9 * added);
         assert!(simulation.surface_crust(100).thickness > new_oceanic_crust(0.0).thickness);
     }
