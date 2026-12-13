@@ -1449,12 +1449,13 @@ impl Planet {
                 to,
             );
             // The lakes' water comes from the ocean. Lakes holding most of the planet's water
-            // mean that the hydrology took the ocean for a lake (#280).
+            // are a sign that the hydrology took the ocean for a lake (#280), unless the planet
+            // has lost most of its water.
             let water = self.tectonics.water_volume();
             if result.hydrology.lake_volume > 0.5 * water {
                 error!(
-                    "the lakes hold {:.3e} of the planet's {water:.3e} m³ of water: the hydrology \
-                     took the ocean for a lake (#280)",
+                    "the lakes hold {:.3e} of the planet's {water:.3e} m³ of water: did the \
+                     hydrology take the ocean for a lake (#280)?",
                     result.hydrology.lake_volume
                 );
             }

@@ -277,6 +277,12 @@ pub fn carry_seeds<'a>(
         // In the largest body (or there is no water below `reference` at all).
         return Cow::Borrowed(seeds);
     }
+    tracing::debug!(
+        from = first,
+        to = largest,
+        cut_off = size,
+        "The ocean's seed lies outside the largest body of water; moved to it (#280)"
+    );
     let mut carried = seeds.to_vec();
     carried[0] = largest;
     Cow::Owned(carried)
@@ -871,5 +877,30 @@ mod tests {
         let kept = carry_seeds(&mesh, &dry, -SILL_TOLERANCE, &both);
         assert!(matches!(kept, std::borrow::Cow::Borrowed(_)));
         assert_eq!(&kept[..], &[ocean, pocket]);
+        // With an ocean of less than half of the cells (the full check, not the shortcut).
+        let small: Vec<f64> = (0..mesh.len() as u32)
+            .map(|c| {
+                if mesh.vertex(c).z > -0.3 {
+                    dry[c as usize].max(500.0)
+                } else {
+                    dry[c as usize]
+                }
+            })
+            .collect();
+        let pocket_small: Vec<f64> = small
+            .iter()
+            .enumerate()
+            .map(|(c, &d)| if c == pocket { -6000.0 } else { d })
+            .collect();
+        let water = (0..mesh.len()).filter(|&c| pocket_small[c] < 0.0).count();
+        assert!(2 * water < mesh.len());
+        let kept = carry_seeds(&mesh, &pocket_small, -SILL_TOLERANCE, &both);
+        assert!(matches!(kept, std::borrow::Cow::Borrowed(_)));
+        let moved = carry_seeds(&mesh, &pocket_small, -SILL_TOLERANCE, &stranded);
+        assert_eq!(
+            &moved[..],
+            &[seeds(&mesh, &pocket_small, -SILL_TOLERANCE)[0]]
+        );
+        assert!(mesh.vertex(moved[0] as u32).z < -0.3);
     }
 }

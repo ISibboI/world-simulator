@@ -48,9 +48,30 @@ the end-of-step ocean and `spill_sea`.
 
 ## Tests
 
-- `sea::seeds_cut_off_from_the_largest_body_move_to_it` (unit).
-- `erosion::an_ocean_seed_cut_off_from_the_open_sea_does_not_make_the_ocean_a_lake`: one erosion
-  step with the seed in a deep closed pit of an island; before the fix the lakes take the ocean.
+- `sea::seeds_cut_off_from_the_largest_body_move_to_it` (unit; the shortcut for an ocean of more
+  than half of the cells and the full check for a smaller one).
+- `erosion::a_strait_closed_by_the_sample_means_at_the_end_does_not_make_the_ocean_a_lake`: #280
+  as it happened. The seed (the deepest cell, at the end of a strait below sea level) is valid at
+  the start of the step; at the end, a strait cell showing one sample with a land cell takes their
+  mean, rises above sea level and cuts the seed off. Before the fix the lakes take 2.206e18 of
+  2.208e18 m³.
+- `erosion::an_ocean_seed_cut_off_from_the_open_sea_does_not_make_the_ocean_a_lake`: the seed
+  already cut off on the surface the erosion gets (the carry at the start). Before the fix the
+  lakes take 2.205e18 of 2.206e18 m³.
+
+## Review (independent agent, of the diff)
+
+Fix correct and at the cause; no use of uncarried seeds on a changed surface left; the claim of
+unchanged results holds (seeds returned as they are unless the first one's body is not the
+largest; also moved, legitimately, if the seed cell itself rose above sea level or its body ties
+with an earlier one). Taken in: the first regression test only exercised the carry at the start,
+so the strait test above was added for the end of the step; the unit test now also covers the
+full check. Noted, not changed: when the first seed moves, its old body loses its seed (right for
+a pocket; if a step really split the ocean in two large parts, the smaller becomes a lake for the
+rest of the step, as the model treats closed bodies anyway without the size rule); seeds of
+further seas (size rule, off by default) are not carried. The lake `error!` can also fire on a
+planet that lost most of its water to space (worded as a question); the forcing `assert!` ends a
+run with a clear panic instead of spreading NaN.
 
 ## Verification
 
