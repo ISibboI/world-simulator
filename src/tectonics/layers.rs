@@ -766,7 +766,7 @@ impl Part {
 struct Profile<const N: usize> {
     len: usize,
     parts: [Part; N],
-    /// What merges compare besides the composition (see [`Merging::heat`]).
+    /// What merges compare besides the composition (see [`Merging::heat_weights`]).
     heat_weights: Option<[f64; ELEMENTS]>,
 }
 
@@ -810,7 +810,7 @@ impl<const N: usize> Profile<N> {
 
     /// Ward's cost of merging layers `i` and `i + 1`, in the felsic and restite fractions
     /// and, for heat-aware merges (#284), the heat production per unit mass (see
-    /// [`Merging::heat`]).
+    /// [`Merging::heat_weights`]).
     fn cost(&self, i: usize) -> f64 {
         let (a, b) = (self.parts[i], self.parts[i + 1]);
         if a.mass <= 0.0 || b.mass <= 0.0 {
