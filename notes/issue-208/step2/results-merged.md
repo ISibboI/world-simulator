@@ -54,7 +54,7 @@ age 63.6 (−1%), loss 40.8 (+1.5%), speed 3.88 (+7%, just outside the plan's 5%
 **New at 1350 °C:** the merged default loses continental area even at today's mantle: 29.3%
 against main's 34.1% (before the merge 34.7 against 35.4), felsic 15.6 against 16.5 × 10⁹ Gt,
 eclogite foundering 4.7 against 2.5 Gt/yr. A's pair thickens the continents (~48 km, few
-flooded); with #267 thick continental columns founder and melt, so the thickening that cost
+flooded); likely (not isolated) #267 makes thick continental columns founder and melt, so the thickening that cost
 nothing before the merge now costs mass and area. The thickening is the known side effect of A
 (results-megathrust: no upper-plate extension or back-arc spreading in the rigid-plate model).
 
