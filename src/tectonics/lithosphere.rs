@@ -103,6 +103,28 @@ const SLAB_CRUST_TEMPERATURE: f64 = 800.0;
 /// slabs; Kirby et al. 1996; Hacker 1996).
 const SLAB_DESCENT_RATE: f64 = 30e3;
 
+/// Adiabatic gradient (K/m) of the upper mantle below the plates, for the temperature of the
+/// derived basal drag's column (0.3–0.5 K/km; Turcotte & Schubert 2014; Katsura et al. 2010).
+const ADIABAT: f64 = 0.4e-3;
+
+/// Base (m) of the column whose shear sets the derived basal drag: the top of the transition
+/// zone. Deeper layers add little (the pressure term stiffens them; 300–660 km give the factor
+/// at 1550 °C within ±3%).
+const DRAG_COLUMN_BASE: f64 = 410e3;
+
+/// Depth step (m) of the derived drag's integral (midpoint rule).
+const DRAG_COLUMN_STEP: f64 = 2e3;
+
+/// Age (Myr) at which the present-day area–age distribution of the sea floor reaches zero:
+/// area ∝ `1 − t/180 Myr` (Parsons 1982; Sclater, Jaupart & Galson 1980), mean 60 Myr.
+const DRAG_OLDEST_AGE: f64 = 180.0;
+
+/// Ages over which the derived drag is averaged (midpoints of equal age bins).
+const DRAG_AGE_BINS: usize = 18;
+
+/// Density (kg/m³) of the upper mantle for the pressure in the drag's column.
+const DRAG_COLUMN_DENSITY: f64 = 3300.0;
+
 /// Water-saturated solidus of the mantle wedge (°C): flux melting above the slab starts at
 /// ~1000 °C at 1–3 GPa (Grove, Chatterjee, Parman & Médard 2006, *mem.*); the wedge's core is
 /// near the mantle's potential temperature, so its melt productivity grows ∝ `T_p − T_wet`.
@@ -141,6 +163,41 @@ pub struct LithosphereParams {
     /// offsets the asthenosphere's softening, on is the classical limit. The physical
     /// replacement, a basal drag from the dry residue and the asthenosphere, is #279.
     pub drag_viscosity: bool,
+    /// The basal drag derived from the column under the plate (#279,
+    /// `notes/issue-279/plan.md`): the inverse of the column's integrated fluidity,
+    /// `c ∝ 1/∫ dz/η(T, P, water)`, relative to that over today's mantle (see [`column_drag`]).
+    /// The cold top and the dehydrated residue of melting move with the plate; the shear sits in
+    /// the hot, wet asthenosphere below, which follows Arrhenius with the mantle temperature and
+    /// stiffens with pressure. Needs [`LithosphereParams::viscosity`];
+    /// [`LithosphereParams::drag_viscosity`] overrides it.
+    pub drag_derived: bool,
+    /// Activation volume V* (m³/mol) of the asthenosphere's viscosity in the derived drag:
+    /// poorly constrained for diffusion creep, ~4–6 cm³/mol (0–10), ~11 for wet dislocation
+    /// creep (Hirth & Kohlstedt 2003, *mem.*). A sensitivity parameter.
+    pub drag_activation_volume: f64,
+    /// Activation energy E (J/mol) of the asthenosphere's viscosity in the derived drag only
+    /// (the slab resistance keeps [`ASTHENOSPHERE_ACTIVATION`]): 300 kJ/mol as the model's
+    /// asthenosphere (wet diffusion creep 335 ± 75, Hirth & Kohlstedt 2003, *mem.*); a
+    /// linearised dislocation creep gives ~140 at a fixed strain rate and 480 at a fixed
+    /// stress. The dominant lever of the derived drag; a sensitivity parameter.
+    pub drag_activation: f64,
+    /// Wet/dry fluidity ratio W of olivine at today's mantle water content (the derived drag):
+    /// the MORB source is 500 ± 300 times less viscous than dry olivine, water lowers the
+    /// viscosity ×140 at 300 MPa (Hirth & Kohlstedt 1996); "two orders of magnitude" (Korenaga
+    /// 2006); less in Fei et al. (2013). 100; the drag hardly depends on it above ~10.
+    pub drag_water_weakening: f64,
+    /// Water content of the asthenosphere relative to today's MORB source (50–200 ppm), at
+    /// every mantle temperature (the derived drag; its calibration stays today's mantle with
+    /// today's water). 1: the model has no mantle water budget (#235); a drier early mantle
+    /// (Korenaga 2008) would be < 1. A sensitivity parameter.
+    pub asthenosphere_water: f64,
+    /// With [`LithosphereParams::drag_derived`]: the plumes' flow under the plates is
+    /// buoyancy-driven, so it is as much faster as the asthenosphere is weaker, and its traction
+    /// on the plates (drag coefficient × flow speed) keeps today's value
+    /// ([`Coupling::plume_speed`]). The slabs' return flow is not scaled: its speed follows the
+    /// subduction rate by mass balance, and the slabs' weight already acts on the plates as slab
+    /// pull. Off: the plumes' flow keeps the speed of their flux.
+    pub plume_traction: bool,
     /// A (#208 step 2, plan-abc): the bending resists the convergence at the trench,
     /// `(v_p − v_q)·n`, as a force pair on both plates (Conrad & Hager 1999; Korenaga 2003,
     /// 2006). Off: it resists the subducting plate's motion against the mantle, as the mantle's
@@ -194,6 +251,12 @@ impl Default for LithosphereParams {
             bending_exponent: 3.0,
             bending_share: 0.4,
             drag_viscosity: false,
+            drag_derived: false,
+            drag_activation_volume: DRAG_ACTIVATION_VOLUME,
+            drag_activation: ASTHENOSPHERE_ACTIVATION,
+            drag_water_weakening: DRAG_WATER_WEAKENING,
+            asthenosphere_water: 1.0,
+            plume_traction: true,
             bending_convergence: true,
             bending_absolute: true,
             bending_thermal_limit: false,
@@ -206,6 +269,12 @@ impl Default for LithosphereParams {
         }
     }
 }
+
+/// See [`LithosphereParams::drag_activation_volume`] (m³/mol).
+pub const DRAG_ACTIVATION_VOLUME: f64 = 5e-6;
+
+/// See [`LithosphereParams::drag_water_weakening`].
+pub const DRAG_WATER_WEAKENING: f64 = 100.0;
 
 /// See [`LithosphereParams::megathrust_strength`]: 20 MPa × 100 km (N/m).
 pub const MEGATHRUST_STRENGTH: f64 = 2e12;
@@ -233,6 +302,12 @@ impl LithosphereParams {
             "bending_exponent" => self.bending_exponent = value,
             "bending_share" => self.bending_share = value.clamp(0.0, 1.0),
             "drag_viscosity" => self.drag_viscosity = on,
+            "drag_derived" => self.drag_derived = on,
+            "drag_activation_volume" => self.drag_activation_volume = value.max(0.0),
+            "drag_activation" => self.drag_activation = value.max(0.0),
+            "drag_water_weakening" => self.drag_water_weakening = value.max(1.0),
+            "asthenosphere_water" => self.asthenosphere_water = value.max(0.0),
+            "plume_traction" => self.plume_traction = on,
             "bending_convergence" => self.bending_convergence = on,
             "bending_absolute" => self.bending_absolute = on,
             "bending_thermal_limit" => self.bending_thermal_limit = on,
@@ -268,6 +343,102 @@ fn arrhenius(activation: f64, temperature: f64, reference: f64) -> f64 {
     let t = temperature + ZERO_CELSIUS;
     let r = reference + ZERO_CELSIUS;
     math::exp((activation / GAS_CONSTANT * (1.0 / t - 1.0 / r)).min(200.0))
+}
+
+/// The parameters of the derived basal drag's column (see [`column_drag`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DragColumn {
+    /// Activation energy (J/mol).
+    activation: f64,
+    /// Activation volume (m³/mol).
+    volume: f64,
+    /// Wet/dry fluidity ratio at today's water content.
+    water_weakening: f64,
+    /// The asthenosphere's water content relative to today's.
+    water: f64,
+    /// Adiabatic gradient (K/m).
+    adiabat: f64,
+    /// Whether the residue of melting is dehydrated (off: wet throughout, for the tests).
+    residue: bool,
+}
+
+impl DragColumn {
+    fn of(params: &LithosphereParams) -> Self {
+        Self {
+            activation: params.drag_activation,
+            volume: params.drag_activation_volume,
+            water_weakening: params.drag_water_weakening,
+            water: params.asthenosphere_water,
+            adiabat: ADIABAT,
+            residue: true,
+        }
+    }
+}
+
+/// The basal drag coefficient (arbitrary units: only ratios are used) of sea floor of thermal
+/// age `age` (Myr) over a mantle of potential temperature `mantle_temperature` (°C): the shear
+/// stress is the same at every depth of a column in simple shear, so the velocity difference
+/// across it is `τ ∫ dz/η` and the coefficient `1/∫ dz/η` (Couette layers in series; the
+/// weakest layer takes the shear). Newtonian olivine, `η ∝ exp((E + P V*)/(R T)) / f_w`, over
+/// the half-space geotherm of the plate's age down to the adiabat `T_p + γ z`; the water factor
+/// `f_w = 1 + (W − 1) w` with the water content `w` zero in the dehydrated residue above the
+/// dry solidus ([`LidShape::dry`]), recovering linearly to the asthenosphere's at the wet
+/// solidus [`WET_SOLIDUS_OFFSET`] deeper (Hirth & Kohlstedt 1996; Korenaga 2006).
+fn column_drag_at_age(column: &DragColumn, mantle_temperature: f64, age: f64) -> f64 {
+    let dry = LidShape::of(mantle_temperature).dry;
+    let diffusion_length = 2.0 * (THERMAL_DIFFUSIVITY * age.max(1e-3) * SECONDS_PER_MYR).sqrt();
+    let steps = (DRAG_COLUMN_BASE / DRAG_COLUMN_STEP).round() as usize;
+    let mut fluidity = 0.0;
+    for step in 0..steps {
+        let depth = (step as f64 + 0.5) * DRAG_COLUMN_STEP;
+        let adiabat = mantle_temperature + column.adiabat * depth;
+        let temperature = SURFACE_TEMPERATURE
+            + (adiabat - SURFACE_TEMPERATURE) * (1.0 - math::erfc(depth / diffusion_length));
+        let pressure = DRAG_COLUMN_DENSITY * GRAVITY * depth;
+        let water = if !column.residue || depth >= dry + WET_SOLIDUS_OFFSET {
+            1.0
+        } else if depth <= dry {
+            0.0
+        } else {
+            (depth - dry) / WET_SOLIDUS_OFFSET
+        } * column.water;
+        let exponent = -(column.activation + pressure * column.volume)
+            / (GAS_CONSTANT * (temperature + ZERO_CELSIUS));
+        // The exponent is ≥ −10⁵ or so in the cold lid: exp underflows to 0 there, as it should.
+        fluidity += math::exp(exponent) * (1.0 + (column.water_weakening - 1.0) * water);
+    }
+    1.0 / (fluidity * DRAG_COLUMN_STEP).max(f64::MIN_POSITIVE)
+}
+
+/// The derived basal drag coefficient over a mantle of potential temperature
+/// `mantle_temperature` (°C; arbitrary units, see [`column_drag_at_age`]): the area mean over
+/// the present-day age distribution of the sea floor, area ∝ `1 − t/180 Myr`
+/// ([`DRAG_OLDEST_AGE`]; the drag of a plate is the sum of its cells' coefficients).
+fn column_drag(column: &DragColumn, mantle_temperature: f64) -> f64 {
+    let width = DRAG_OLDEST_AGE / DRAG_AGE_BINS as f64;
+    let (mut sum, mut weights) = (0.0, 0.0);
+    for bin in 0..DRAG_AGE_BINS {
+        let age = (bin as f64 + 0.5) * width;
+        let weight = 1.0 - age / DRAG_OLDEST_AGE;
+        sum += weight * column_drag_at_age(column, mantle_temperature, age);
+        weights += weight;
+    }
+    sum / weights
+}
+
+/// The derived drag relative to today's mantle (exactly 1 there; see
+/// [`LithosphereParams::drag_derived`]).
+/// The reference is today's mantle with today's water content (the present-day calibration).
+fn derived_drag(params: &LithosphereParams, mantle_temperature: f64) -> f64 {
+    let column = DragColumn::of(params);
+    if mantle_temperature == REFERENCE_MANTLE_TEMPERATURE && column.water == 1.0 {
+        return 1.0;
+    }
+    let today = DragColumn {
+        water: 1.0,
+        ..column
+    };
+    column_drag(&column, mantle_temperature) / column_drag(&today, REFERENCE_MANTLE_TEMPERATURE)
 }
 
 /// The lid's thickness over a mantle: the factor of the isotherm's depth (`erf⁻¹`) and the
@@ -504,8 +675,14 @@ pub struct Coupling {
     pub mantle_temperature: f64,
     /// Asthenosphere viscosity relative to the reference (1 with the switch off).
     pub viscosity: f64,
-    /// The basal drag's factor: the viscosity, or 1 with `drag_viscosity` off.
+    /// The basal drag's factor (× the mantle scale): the viscosity with `drag_viscosity`, the
+    /// column's ([`LithosphereParams::drag_derived`]), or 1.
     pub drag: f64,
+    /// Factor on the speed of the plumes' flow under the plates (see
+    /// [`LithosphereParams::plume_traction`]): the inverse of the derived drag relative to
+    /// today's, so that the plumes' traction does not depend on the asthenosphere's viscosity;
+    /// 1 otherwise.
+    pub plume_speed: f64,
     /// Thermal contraction of the lithosphere relative to the reference, `α ΔT` (1 with the
     /// column off): slab pull, ridge push and the slabs' mass for the mantle flow.
     pub thermal: f64,
@@ -567,8 +744,16 @@ impl Coupling {
         } else {
             1.0
         };
+        let derived = !params.drag_viscosity && params.drag_derived && params.viscosity;
         let drag = if params.drag_viscosity {
             viscosity
+        } else if derived {
+            derived_drag(params, mantle_temperature)
+        } else {
+            1.0
+        };
+        let plume_speed = if derived && params.plume_traction {
+            1.0 / drag
         } else {
             1.0
         };
@@ -580,6 +765,7 @@ impl Coupling {
             } else {
                 drag * params.mantle_scale
             },
+            plume_speed,
             thermal: 1.0,
             unreacted_length: 1.0,
             lid: Lid::new(mantle_temperature, params.lid, params.lid_continents),
@@ -956,6 +1142,126 @@ mod tests {
                 - (0.6 * CENTRAL_MANTLE_SCALE + 0.4 * CENTRAL_BENDING_SCALE))
                 .abs()
                 < 1e-15
+        );
+    }
+
+    fn derived() -> LithosphereParams {
+        LithosphereParams {
+            drag_derived: true,
+            mantle_scale: 1.0,
+            ..LithosphereParams::default()
+        }
+    }
+
+    #[test]
+    fn derived_drag_is_neutral_today_and_falls_in_a_hot_mantle() {
+        let params = derived();
+        assert_eq!(with(&params, REFERENCE_MANTLE_TEMPERATURE).drag, 1.0);
+        // Falling with the mantle temperature, finite and positive over the whole range (the
+        // plates never decouple completely).
+        let mut previous = f64::INFINITY;
+        for t in (1000..=2000).step_by(50) {
+            let drag = with(&params, t as f64).drag;
+            assert!(drag.is_finite() && drag > 0.0, "{t} °C: {drag}");
+            assert!(drag < previous, "{t} °C: {drag} ≥ {previous}");
+            previous = drag;
+        }
+        // At 1550 °C between the classical bracket (Arrhenius of the asthenosphere) and today's
+        // value, near the classical one: the dry residue offsets little (plan §2).
+        let hot = with(&params, 1550.0);
+        assert!(hot.drag > hot.viscosity && hot.drag < 2.0 * hot.viscosity);
+        assert!((hot.drag - 0.098).abs() < 0.01, "{}", hot.drag);
+        // `drag_viscosity` overrides it; without the viscosity switch it is off.
+        let classical = LithosphereParams {
+            drag_viscosity: true,
+            ..derived()
+        };
+        assert_eq!(with(&classical, 1550.0).drag, hot.viscosity);
+        let off = LithosphereParams {
+            viscosity: false,
+            ..derived()
+        };
+        assert_eq!(with(&off, 1550.0).drag, 1.0);
+        // A drier asthenosphere (relative to today's calibration) drags more.
+        let drier = LithosphereParams {
+            asthenosphere_water: 0.3,
+            ..derived()
+        };
+        assert!(with(&drier, 1550.0).drag > 2.0 * hot.drag);
+        assert!(with(&drier, REFERENCE_MANTLE_TEMPERATURE).drag > 1.0);
+        // The mantle scale multiplies it.
+        let scaled = with(
+            &LithosphereParams {
+                drag_derived: true,
+                ..LithosphereParams::default()
+            },
+            1550.0,
+        );
+        assert!((scaled.drag - CENTRAL_MANTLE_SCALE * hot.drag).abs() < 1e-12);
+        // The plumes' flow speeds up as the drag falls: their traction stays today's.
+        assert!((hot.plume_speed * hot.drag - 1.0).abs() < 1e-12);
+        assert_eq!(with(&classical, 1550.0).plume_speed, 1.0);
+        assert_eq!(with(&LithosphereParams::default(), 1550.0).plume_speed, 1.0);
+    }
+
+    #[test]
+    fn derived_drag_follows_the_column() {
+        let base = DragColumn::of(&derived());
+        let ratio = |column: &DragColumn, t: f64| {
+            column_drag(column, t)
+                / column_drag(
+                    &DragColumn {
+                        water: 1.0,
+                        ..*column
+                    },
+                    REFERENCE_MANTLE_TEMPERATURE,
+                )
+        };
+        let hot = ratio(&base, 1550.0);
+        // Without the residue, pressure and adiabat, the column is the asthenosphere's
+        // Arrhenius factor (the cold lid only adds a near-constant offset).
+        let plain = DragColumn {
+            volume: 0.0,
+            adiabat: 0.0,
+            residue: false,
+            ..base
+        };
+        let arrhenius_factor = arrhenius(
+            ASTHENOSPHERE_ACTIVATION,
+            1550.0,
+            REFERENCE_MANTLE_TEMPERATURE,
+        );
+        assert!(
+            (ratio(&plain, 1550.0) / arrhenius_factor - 1.0).abs() < 0.05,
+            "{} against {arrhenius_factor}",
+            ratio(&plain, 1550.0)
+        );
+        // The dry residue stiffens the hot mantle's column a little (it pushes the shear
+        // deeper), whatever the wet/dry contrast above ~10.
+        let wet = DragColumn {
+            residue: false,
+            ..base
+        };
+        assert!(hot > ratio(&wet, 1550.0));
+        for weakening in [10.0, 500.0] {
+            let other = DragColumn {
+                water_weakening: weakening,
+                ..base
+            };
+            assert!((ratio(&other, 1550.0) / hot - 1.0).abs() < 0.05);
+        }
+        // A drier asthenosphere is stiffer.
+        let dry = DragColumn { water: 0.2, ..base };
+        assert!(ratio(&dry, 1550.0) > 3.0 * hot);
+        let bone_dry = DragColumn { water: 0.0, ..base };
+        assert!(ratio(&bone_dry, 1550.0).is_finite() && ratio(&bone_dry, 1550.0) > hot);
+        // Continuous where the dry residue vanishes (the dry solidus at the surface).
+        let (below, above) = (ratio(&base, 1119.0), ratio(&base, 1121.0));
+        assert!(below > above && below / above < 1.05);
+        // Old sea floor drags more than young (its cold lid pushes the shear deeper).
+        assert!(
+            column_drag_at_age(&base, REFERENCE_MANTLE_TEMPERATURE, 100.0)
+                > column_drag_at_age(&base, REFERENCE_MANTLE_TEMPERATURE, 5.0)
         );
     }
 

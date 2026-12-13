@@ -19,9 +19,11 @@ def c(Tp, age, E=300e3, V=5e-6, W=100, r=1.0, gamma=0.4e-3, zmax=410e3, dry_on=T
         f*= 1+(W-1)*C**r
         fl+=f*dz
     return 1/fl
-def mean_c(Tp, ages=range(5,125,10), **kw):
-    # area-weighted mean coefficient (drag force sums c*A)
-    return sum(c(Tp,a,**kw) for a in ages)/len(ages)
+def mean_c(Tp, **kw):
+    # area-weighted mean coefficient over the triangular age distribution (area ∝ 1 − t/180 Myr),
+    # 18 bins, as the code (`column_drag`)
+    ages=[(b+0.5)*10 for b in range(18)]; w=[1-a/180 for a in ages]
+    return sum(wi*c(Tp,a,**kw) for a,wi in zip(ages,w))/sum(w)
 for kw in [dict(), dict(W=10), dict(W=500), dict(E=140e3), dict(E=480e3), dict(V=2e-6), dict(V=11e-6), dict(dry_on=False), dict(r=1.2), dict(gamma=0.3e-3)]:
     ref=mean_c(1350,**kw)
     out=[f"{mean_c(T,**kw)/ref:.3f}" for T in (1250,1450,1550,1650)]

@@ -181,6 +181,53 @@ four primaries.
 runaway appears, find the feedback (sheet, velocity solve) before reporting; a floor on the drag
 would be tuning and is not planned.
 
+## 5. Review and what changed ([review-plan.md](review-plan.md))
+
+An independent review (given the code and this plan) agreed with the physics and the expected
+classical direction (the column law behaves like Arrhenius with an effective ~288 kJ/mol). Folded
+in:
+
+- **B1 stability test.** Added a fixed-mantle arm at **1600 °C**, 8 seeds × 500 Myr (drag
+  ×0.061), and stability thresholds fixed before the runs, read from every logged snapshot (not
+  only means): a seed is **unstable**, even if it recovers, if it fails, or any snapshot has a
+  mean speed > 20 cm/yr, a plate RMS speed > 25 cm/yr, or a sheet deformation rms > 10 cm/yr
+  (base: ~0.7–0.9; the classical bracket's runaway seed had 9.8 before it blew up). If one
+  appears, the first suspects are numerical, each gaining weight ~1/drag: the lagged boundary
+  coupling (unscaled `basal_drag`, `dynamics.rs` ~404–446, `sheet.rs` ~707–716), power-law
+  softening in the sheet restored only by the drag, and `sheet.rigid_viscosity` (set against
+  today's drag). Fixing those is not tuning; a floor on the drag would be.
+- **S1 plume traction: implemented.** The plumes' flux is prescribed; a buoyancy-driven flow
+  under a weaker asthenosphere is faster, so its traction `c v_m` should not depend on η. With
+  the derived drag the plumes' part of the mantle flow is sped up by 1/drag
+  (`lithosphere.plume_traction`, on with `drag_derived`; `MantleFlow::velocities(…,
+  plume_speed)`); the plumes' volcanism and swells are untouched. The slab return flow stays
+  kinematic (§1.5); it is no runaway path either: its gain is the return fraction × geometry (< 1),
+  lagged by the mantle's 100 Myr memory of subduction.
+- **S3 activation energy, the dominant lever.** A drag-only parameter
+  `lithosphere.drag_activation` (default 300 kJ/mol; the slab resistance keeps its 300) and
+  1550 °C sweep arms at 140 (the least classical end) and 480 kJ/mol (a stress test).
+- **S4.** The residue's offset is ~15% at the central values, 5–60% over column bases 200–660 km
+  and V* 2–11 cm³/mol. The shear is already spread over ~130–300 km today (median depth
+  ~220 km), so the residue only trims its top. Neutral would need an asthenosphere ~12× drier
+  (water ≈ 0.08). The code comment on the column base now says ±3%.
+- **S5.** The base arm runs from main b4b1c64; the branch with the switch off is checked against
+  it by state hash.
+- Could: [drag.py](drag.py) now uses the triangular age distribution as the code (table §2
+  within 1%); tests for water = 0 and continuity at the dry solidus added.
+
+Run list after the review (all from the branch commit unless "main"):
+
+| name | args | seeds × Myr |
+|---|---|---|
+| `base` (main) | – | 16 × 1000 |
+| `derived` | `drag_derived=1` | 16 × 1000 |
+| `sweep-base-{1350,1450,1550}` (main) | fixed mantle | 4 × 300 |
+| `sweep-derived-{1450,1550}` | fixed mantle | 4 × 300 (1350 ≡ base, hash-checked) |
+| `fixed1600-derived` | fixed 1600 °C | 8 × 500 |
+| `sweep-e140-1550`, `sweep-e480-1550` | `drag_activation=140e3 / 480e3` | 4 × 300 |
+| `sweep-water03-1550` | `asthenosphere_water=0.3` | 4 × 300 |
+| `sweep-classical-1550` | `drag_viscosity=1` | 4 × 300 |
+
 ## References
 
 - Forsyth, D. & Uyeda, S. (1975), *GJRAS* 43, 163–200.
