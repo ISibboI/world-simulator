@@ -584,6 +584,8 @@ pub fn erode(
     } = *surface;
     let cell_count = mesh.len();
     let cell_area = 4.0 * std::f64::consts::PI * params.planet_radius.powi(2) / cell_count as f64;
+    // The seeds were chosen on the per-cell surface; this one can differ (#280).
+    let ocean_seeds = &*sea::carry_seeds(mesh, elevation, -sea::SILL_TOLERANCE, ocean_seeds);
     // The ocean: water below sea level connected to the world ocean. Closed depressions below
     // sea level are land, dry or holding lakes (#58).
     let ocean = sea::ocean_from(
@@ -1049,7 +1051,9 @@ pub fn erode(
     let ocean = sea::ocean_from(
         mesh,
         &seabed.elevation,
-        ocean_seeds.iter().copied(),
+        sea::carry_seeds(mesh, &seabed.elevation, -sea::SILL_TOLERANCE, ocean_seeds)
+            .iter()
+            .copied(),
         !params.sea_spill,
     );
     let fixed: Vec<f64> = (0..cell_count)
@@ -1089,17 +1093,24 @@ pub fn erode(
     } else {
         sample_means(&seabed.elevation, sample)
     };
+    // The ocean's seeds on the surface at the end (#280): flooded from a seed that the step
+    // cut off from the open sea, the whole ocean would be a basin behind a sill.
+    let end_seeds = sea::carry_seeds(mesh, &end_elevation, -sea::SILL_TOLERANCE, ocean_seeds);
+    let end_surface = Surface {
+        ocean_seeds: &end_seeds,
+        ..*surface
+    };
     let end_ocean = sea::ocean_from(
         mesh,
         &end_elevation,
-        ocean_seeds.iter().copied(),
+        end_seeds.iter().copied(),
         !params.sea_spill,
     );
     let end = water_state(
         mesh,
         &end_elevation,
         &end_ocean,
-        surface,
+        &end_surface,
         params,
         cell_area,
         &[],
@@ -1109,7 +1120,7 @@ pub fn erode(
             (mesh, &end_elevation, &seabed.sediment),
             end_ocean,
             end,
-            surface,
+            &end_surface,
             params,
             cell_area,
         )
@@ -2065,7 +2076,9 @@ fn wave_erosion(
     let ocean = sea::ocean_from(
         mesh,
         &seabed.elevation,
-        ocean_seeds.iter().copied(),
+        sea::carry_seeds(mesh, &seabed.elevation, -sea::SILL_TOLERANCE, ocean_seeds)
+            .iter()
+            .copied(),
         !params.sea_spill,
     );
     let wave_base = wave_bases_in(mesh, &seabed.elevation, &ocean, params);
@@ -2558,7 +2571,7 @@ impl Seabed {
             &self.sediment,
             cell_area,
             volume,
-            seeds,
+            &sea::carry_seeds(mesh, &self.elevation, -sea::SILL_TOLERANCE, seeds),
         )
     }
 
@@ -3369,6 +3382,63 @@ mod tests {
         // Rivers cut down towards the dry floor, not only to sea level: with the same
         // depression connected to the ocean, its neighbours would be cut to sea level at most.
         assert!(arid.bedrock_delta.iter().any(|&d| d < 0.0));
+    }
+
+    #[test]
+    fn an_ocean_seed_cut_off_from_the_open_sea_does_not_make_the_ocean_a_lake() {
+        // #280: the ocean's seed was chosen on another surface (the per-cell one at the start
+        // of the step) and lies, on the surface the erosion sees, in a deep pocket closed by
+        // land above sea level. Flooded from it, the whole ocean was a basin behind a sill:
+        // the sea poured into it as a lake holding nearly all the planet's water.
+        let mesh = SphereMesh::icosphere(4);
+        let (mut elevation, pit) = island_with_depression(&mesh);
+        // Deeper than the open ocean, as the deepest cell of the largest body would be.
+        elevation[pit] = -6000.0;
+        let n = mesh.len();
+        let sediment = vec![0.0; n];
+        let params = ErosionParams::default();
+        let volume = ocean_volume(&mesh, &elevation, &sediment, params.planet_radius);
+        let ocean_cells = (0..n).filter(|&c| c != pit && elevation[c] < 0.0).count();
+        let class = classes(&elevation, -1000.0);
+        let result = erode(
+            &mesh,
+            &Surface {
+                elevation: &elevation,
+                sediment: &sediment,
+                bedrock_density: &vec![2800.0; n],
+                bedrock_isostatic_density: &vec![2800.0; n],
+                dense_crust: &vec![0.0; n],
+                precipitation: &vec![0.2; n],
+                runoff: &vec![0.01; n],
+                potential_evaporation: &vec![2.0; n],
+                plate: &vec![0; n],
+                class: &class,
+                ocean_volume: volume,
+                water_volume: volume,
+                ocean_seeds: &[pit],
+                previous_lakes: &[],
+                sample: &[],
+                temperature: &[],
+                ice: &[],
+                mafic: &[],
+                regolith: &[],
+            },
+            &params,
+            1e6,
+        );
+        let hydrology = &result.hydrology;
+        assert!(
+            hydrology.lake_volume < 1e-3 * volume,
+            "lakes hold {:.3e} of {volume:.3e} m³",
+            hydrology.lake_volume
+        );
+        assert_eq!(hydrology.sea_fed_lakes, 0);
+        let ocean = result.water.ocean.iter().filter(|&&o| o).count();
+        assert!(
+            ocean >= ocean_cells - ocean_cells / 100,
+            "{ocean} of {ocean_cells}"
+        );
+        assert!(!result.water.ocean[pit]);
     }
 
     #[test]
