@@ -196,7 +196,11 @@ pub struct LithosphereParams {
     /// on the plates (drag coefficient × flow speed) keeps today's value
     /// ([`Coupling::plume_speed`]). The slabs' return flow is not scaled: its speed follows the
     /// subduction rate by mass balance, and the slabs' weight already acts on the plates as slab
-    /// pull. Off: the plumes' flow keeps the speed of their flux.
+    /// pull. Off (the default): the plumes' flow keeps the speed of their flux. On, the plates
+    /// ride the 10–16× faster plume flow almost unresisted in a hot mantle (23–28 cm/yr within
+    /// 5 Myr at 1600 °C, then a runaway; `notes/issue-279/results.md`): the plumes' prescribed
+    /// flux is a kinematic flow like the slabs', so its speed is not ∝ 1/η. A rejected variant,
+    /// kept for the record.
     pub plume_traction: bool,
     /// A (#208 step 2, plan-abc): the bending resists the convergence at the trench,
     /// `(v_p − v_q)·n`, as a force pair on both plates (Conrad & Hager 1999; Korenaga 2003,
@@ -256,7 +260,7 @@ impl Default for LithosphereParams {
             drag_activation: ASTHENOSPHERE_ACTIVATION,
             drag_water_weakening: DRAG_WATER_WEAKENING,
             asthenosphere_water: 1.0,
-            plume_traction: true,
+            plume_traction: false,
             bending_convergence: true,
             bending_absolute: true,
             bending_thermal_limit: false,
@@ -1198,8 +1202,17 @@ mod tests {
             1550.0,
         );
         assert!((scaled.drag - CENTRAL_MANTLE_SCALE * hot.drag).abs() < 1e-12);
-        // The plumes' flow speeds up as the drag falls: their traction stays today's.
-        assert!((hot.plume_speed * hot.drag - 1.0).abs() < 1e-12);
+        // The plumes' flow keeps its speed by default; with `plume_traction` it speeds up as
+        // the drag falls, so that their traction stays today's.
+        assert_eq!(hot.plume_speed, 1.0);
+        let traction = with(
+            &LithosphereParams {
+                plume_traction: true,
+                ..derived()
+            },
+            1550.0,
+        );
+        assert!((traction.plume_speed * traction.drag - 1.0).abs() < 1e-12);
         assert_eq!(with(&classical, 1550.0).plume_speed, 1.0);
         assert_eq!(with(&LithosphereParams::default(), 1550.0).plume_speed, 1.0);
     }
