@@ -1381,6 +1381,14 @@ fn snapshot(
             100.0 * lithosphere.bending_power_share,
             lithosphere.net_rotation,
         );
+        let suction = simulation.suction_diagnostics();
+        if suction.cells > 0 {
+            info!(
+                "    trench suction: {} cells, mean {:.2e} N/m, net {:.2e} N/m (less resistance \
+                 and megathrust pair), rollback {:.2} cm/yr",
+                suction.cells, suction.mean_force, suction.mean_net, suction.rollback,
+            );
+        }
     }
     // Crust mass budget since the last snapshot, in Gt/yr.
     let cell_area =
@@ -1676,7 +1684,7 @@ fn snapshot(
          sliding; {} through a plume), plume sections by overload (< 0.25, < 0.5, < 1, ≥ 1) {:?}, \
          {} plates overloaded at the last analysis (largest overload {:.2}), {:.1} s | plume \
          rifts {} (by the plume's age at onset < 20, < 50, < 100, older: {:?}), rift sections by \
-         overload {:?}, {} plates with a propagating rift",
+         overload {:?}, {} plates with a propagating rift | creep strain {:.1}",
         breakup.splits,
         breakup.split_cells,
         breakup.opening_splits,
@@ -1690,6 +1698,7 @@ fn snapshot(
         breakup.rift_onsets,
         breakup.rift_overloads,
         breakup.propagating,
+        breakup.creep_strain,
     );
     info!(
         "    plate matching: {} incremental, {} full scans, {:.1} cells searched per plate and \
