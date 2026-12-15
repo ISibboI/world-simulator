@@ -3891,3 +3891,14 @@ mod tests {
         assert!(simulation.surface_sharing().kept > 0.0);
     }
 }
+
+/// Diagnostic (#230, temporary): Σ deficit added per source since the last log: sheet weak
+/// ≥ rate, weak < rate, rigid ≥ rate, rigid < rate (the last of each pair: shortening strain
+/// below the rate, marked only without the threshold), collision by strain, collision strain
+/// below the rate, collision full mark (old law), lower-plate fronts, sutures, rejected strain
+/// estimates (count).
+pub(super) static DEFICIT_DIAG: std::sync::Mutex<[f64; 14]> = std::sync::Mutex::new([0.0; 14]);
+
+pub(super) fn deficit_diag(index: usize, value: f64) {
+    DEFICIT_DIAG.lock().expect("diagnostic")[index] += value;
+}

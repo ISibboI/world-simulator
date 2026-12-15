@@ -1394,6 +1394,7 @@ impl Simulation {
                             });
                             thickened[index].1 += fitting;
                         } else if belt {
+                            super::deficit_diag(6, 1.0 - crust.orogenic);
                             crust.mark_orogeny(time);
                         }
                     }
@@ -1464,6 +1465,14 @@ impl Simulation {
                 .as_mut()
                 .expect("owners always point to existing crust");
             let strain = added / before.max(1.0);
+            let room = (1.0 - crust.orogenic).clamp(0.0, 1.0);
+            if crust.is_continental_origin() {
+                if strain >= RIFT_RATE * seconds {
+                    super::deficit_diag(4, strain.min(room));
+                } else {
+                    super::deficit_diag(5, strain.min(room));
+                }
+            }
             if crust.is_continental_origin() && strain >= min_rate * seconds {
                 crust.orogenic = (crust.orogenic + strain).min(1.0);
             }
@@ -1506,11 +1515,29 @@ fn mark_lower_plate_fronts(
             if let Some(crust) = plates[plate as usize].crust[owner.local as usize].as_mut()
                 && crust.is_continental_origin()
             {
+                let before = crust.orogenic;
                 crust.mark_reworked(belt.deficit(crust.orogenic));
+                deficit_diag(7, crust.orogenic - before);
+                let sheet = &plates[plate as usize].sheet;
+                let local = owner.local as usize;
+                let viscosity = sheet.viscosity.get(local).copied().unwrap_or(f32::NAN) as f64;
+                let strain = sheet.strain_rate.get(local).copied().unwrap_or(0.0) as f64;
+                deficit_diag(10, 1.0);
+                if viscosity.is_nan() {
+                    deficit_diag(13, 1.0);
+                } else if viscosity >= 1e28 {
+                    deficit_diag(11, 1.0);
+                }
+                if strain >= 1e-16 {
+                    deficit_diag(12, 1.0);
+                }
             }
         }
     }
 }
+
+/// Diagnostic (#230): the default rate.
+const RIFT_RATE: f64 = 1e-15;
 
 /// Passes of the weighted distribution of a collision over its band before the rest spills.
 const BAND_PASSES: usize = 3;
