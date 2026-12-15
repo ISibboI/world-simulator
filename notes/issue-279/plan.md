@@ -196,7 +196,7 @@ in:
   coupling (unscaled `basal_drag`, `dynamics.rs` ~404–446, `sheet.rs` ~707–716), power-law
   softening in the sheet restored only by the drag, and `sheet.rigid_viscosity` (set against
   today's drag). Fixing those is not tuning; a floor on the drag would be.
-- **S1 plume traction: implemented.** The plumes' flux is prescribed; a buoyancy-driven flow
+- **S1 plume traction: implemented, then rejected** (it made the plates ride the plume flow and run away; off by default, see [results.md](results.md)). The plumes' flux is prescribed; a buoyancy-driven flow
   under a weaker asthenosphere is faster, so its traction `c v_m` should not depend on η. With
   the derived drag the plumes' part of the mantle flow is sped up by 1/drag
   (`lithosphere.plume_traction`, on with `drag_derived`; `MantleFlow::velocities(…,
