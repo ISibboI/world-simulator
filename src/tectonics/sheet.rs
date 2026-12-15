@@ -610,7 +610,7 @@ enum Node {
 /// Strength of freshly reworked continental lithosphere relative to undeformed lithosphere of
 /// the same thermal state in the sheet (see [`Simulation::sheet_strength`]): hot mobile belts
 /// and former back-arcs, 50–60 km thick against 150–300 km (Hyndman, Currie & Mazzotti 2005).
-const SHEET_OROGENIC_STRENGTH: f64 = 0.25;
+pub(super) const SHEET_OROGENIC_STRENGTH: f64 = 0.25;
 
 impl Simulation {
     /// The relative strength (0–1) of the lithosphere under `crust` for the sheet: the

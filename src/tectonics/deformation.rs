@@ -95,6 +95,69 @@ pub(super) fn band_weight(crust: &Crust, time: f64, ring: usize, rings: usize, l
     taper * softness * thickening_room(crust.thickness, PLATEAU_THICKNESS)
 }
 
+/// Share (0 to 1) of a cell next to a collision contact or suture that a thrust belt of
+/// `width` (m) covers on a mesh with `spacing` (m) between cells (see
+/// [`super::TectonicParams::thrust_belt_width`]): `min(1, width / spacing)`, 1 if `width` is 0
+/// (a whole cell, the old marks).
+pub(super) fn thrust_belt_share(width: f64, spacing: f64) -> f64 {
+    if width <= 0.0 {
+        1.0
+    } else {
+        (width / spacing).min(1.0)
+    }
+}
+
+/// The thermotectonic deficit that a thrust belt or suture zone covering a part of a cell
+/// gives the whole cell (#292, see [`super::TectonicParams::thrust_belt_width`]).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ThrustBelt {
+    /// Share of the cell the belt covers ([`thrust_belt_share`]).
+    pub(super) share: f64,
+    /// Whether the cell's deficit is the one whose strength in the sheet equals the series
+    /// average of the reworked strip and the rest ([`super::TectonicParams::thrust_belt_series`]);
+    /// otherwise it is the reworked share itself.
+    pub(super) series: bool,
+    /// Exponent of the sheet's viscosity on the relative strength
+    /// ([`super::sheet::SheetParams::strength_exponent`]).
+    pub(super) exponent: f64,
+}
+
+impl ThrustBelt {
+    pub(super) fn new(params: &TectonicParams, spacing: f64) -> Self {
+        Self {
+            share: thrust_belt_share(params.thrust_belt_width, spacing),
+            series: params.thrust_belt_series,
+            exponent: params.sheet.strength_exponent,
+        }
+    }
+
+    /// The smallest deficit (0 to 1) a sample with the deficit `orogenic` gets from the belt
+    /// (see [`Crust::mark_reworked`]); 1 where the belt covers the whole cell.
+    ///
+    /// The share rule gives the mass fraction of reworked lithosphere, `share`. The series rule
+    /// gives the deficit whose relative strength in the sheet, `r = 1 − (1 − S)·orogenic` with
+    /// the fresh belt's `S` ([`super::sheet::SHEET_OROGENIC_STRENGTH`]), makes the sheet's
+    /// viscosity `∝ rⁿ` that of the reworked strip and the rest of the cell straining in series
+    /// (shortening across the belt, shear along it): the harmonic mean of their viscosities,
+    /// `r_eq⁻ⁿ = share·S⁻ⁿ + (1 − share)·r⁻ⁿ`, which the weak strip dominates. The floor of
+    /// the sheet's viscosity is left out, so for a strip on the floor this is an upper bound.
+    pub(super) fn deficit(&self, orogenic: f64) -> f64 {
+        if self.share >= 1.0 {
+            return 1.0;
+        }
+        if !self.series {
+            return self.share;
+        }
+        let fresh = super::sheet::SHEET_OROGENIC_STRENGTH;
+        let rest = (1.0 - (1.0 - fresh) * orogenic.clamp(0.0, 1.0)).max(fresh);
+        let n = self.exponent;
+        let inverse =
+            self.share * math::powf(fresh, -n) + (1.0 - self.share) * math::powf(rest, -n);
+        let strength = math::powf(inverse, -1.0 / n);
+        ((1.0 - strength) / (1.0 - fresh)).clamp(0.0, 1.0)
+    }
+}
+
 /// Number of rings of a collision band of `width` (m) on a mesh with `spacing` (m) between
 /// cells; 0 if there is no band.
 pub(super) fn band_rings(width: f64, spacing: f64) -> usize {
@@ -163,6 +226,41 @@ mod tests {
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
         }
+    }
+
+    #[test]
+    fn thrust_belt_share_is_the_covered_part_of_the_cell() {
+        assert_eq!(thrust_belt_share(0.0, 120e3), 1.0);
+        assert_eq!(thrust_belt_share(100e3, 80e3), 1.0);
+        assert_eq!(thrust_belt_share(100e3, 100e3), 1.0);
+        assert!((thrust_belt_share(100e3, 400e3) - 0.25).abs() < 1e-12);
+    }
+
+    #[test]
+    fn thrust_belt_deficits() {
+        let belt = |share, series| ThrustBelt {
+            share,
+            series,
+            exponent: 6.0,
+        };
+        // A whole cell: the full mark under both rules.
+        assert_eq!(belt(1.0, true).deficit(0.0), 1.0);
+        assert_eq!(belt(1.0, false).deficit(0.3), 1.0);
+        // The share rule: the reworked mass fraction.
+        assert_eq!(belt(0.21, false).deficit(0.0), 0.21);
+        // The series rule: the strip dominates, ~0.90 at a share of 0.21 (4 subdivisions).
+        let series = belt(0.21, true).deficit(0.0);
+        assert!((series - 0.901).abs() < 1e-3, "{series}");
+        // Its sheet viscosity (∝ rⁿ) is the harmonic mean of strip and rest.
+        let r = |o: f64| 1.0 - 0.75 * o;
+        let harmonic = 1.0 / (0.21 / r(1.0).powi(6) + 0.79 / r(0.0).powi(6));
+        assert!((r(series).powi(6) / harmonic - 1.0).abs() < 1e-9);
+        // Grows with the share and with the rest's own deficit, never above 1.
+        assert!(belt(0.42, true).deficit(0.0) > series);
+        assert!(belt(0.21, true).deficit(0.5) > series);
+        assert!(belt(0.99, true).deficit(0.9) <= 1.0);
+        // No share: the rest's own deficit.
+        assert!((belt(0.0, true).deficit(0.4) - 0.4).abs() < 1e-12);
     }
 
     #[test]
