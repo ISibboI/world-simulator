@@ -47,6 +47,7 @@
 
 use glam::{DMat3, DVec3};
 
+use super::crust::{age_for_thermal_fraction, thermal_fraction};
 use super::dynamics::SECONDS_PER_MYR;
 use super::weak_zones::{MIN_STRENGTH, Network, UNBREAKABLE, lithosphere_strength};
 use super::*;
@@ -100,6 +101,17 @@ pub struct BreakupParams {
     /// large igneous provinces reach 1000–2500 km from the plume (Ernst & Buchan 1997), and an
     /// opening rift melts by decompression itself.
     pub rift_reach: f64,
+    /// Sub-yield creep along loaded sections (#273): lithosphere loaded below its strength
+    /// still creeps (power-law creep of its ductile part), and stretching thins and heats it,
+    /// which weakens it further: a rift runs away where the weakening outpaces the healing and
+    /// fails where it does not (McKenzie 1978; Kusznir & Park 1987; Buck 1991, 2006). Every
+    /// analysis, the continental lithosphere on both sides of each plate's most overloaded
+    /// section is stretched by `Δt · ε̇_y · min(S, 1)ⁿ · max(opening, 0)`, with `ε̇_y = 1 /`
+    /// [`Self::time`] (a strain of order one while a yielding zone localises) and `n` the
+    /// sheet's stress exponent, as the sheet's stretching does: McKenzie heating and the
+    /// extension fabric (see `Simulation::creep_sections`). No crust moves; once weak enough
+    /// the zone deforms in the sheet. Off: plates break only where `S > 1`.
+    pub creep: bool,
 }
 
 impl Default for BreakupParams {
@@ -116,6 +128,7 @@ impl Default for BreakupParams {
             interval: 2.0,
             propagation: 50.0,
             rift_reach: 0.0,
+            creep: false,
         }
     }
 }
@@ -135,6 +148,7 @@ impl BreakupParams {
             "compression" => self.compression = value.max(0.0),
             "propagation" => self.propagation = value.max(0.0),
             "rift_reach" => self.rift_reach = value.max(0.0),
+            "creep" => self.creep = value != 0.0,
             _ => anyhow::bail!("unknown breakup parameter {name}"),
         }
         Ok(())
@@ -232,6 +246,9 @@ pub struct BreakupStatistics {
     pub max_overload: f64,
     /// Wall time (s) of the analysis so far.
     pub seconds: f64,
+    /// Summed creep strain of the cells along loaded sections (#273, see
+    /// [`BreakupParams::creep`]).
+    pub creep_strain: f64,
 }
 
 /// The relative strength of the lithosphere per cell: in sliding (and, times
@@ -404,6 +421,16 @@ const PLUME_SECTION_DIRECTIONS: usize = 12;
 /// through a plume: 90°, 120°, 150° and straight. Plume rifts open along two of the arms of a
 /// triple junction (~120° apart; the third is the failed arm), or straight through.
 const PLUME_SECTION_ANGLES: [usize; 4] = [3, 4, 5, 6];
+
+/// The sub-yield creep rate (1/Myr) of the lithosphere along a section with the overload
+/// `overload` and the opening share `opening` of its mechanism (see [`BreakupParams::creep`]):
+/// `ε̇_y · min(S, 1)ⁿ · max(opening, 0)` with `ε̇_y = 1 / time`.
+fn creep_rate(overload: f64, opening: f64, params: &BreakupParams, exponent: f64) -> f64 {
+    if params.time <= 0.0 || opening <= 0.0 || overload <= 0.0 {
+        return 0.0;
+    }
+    math::powf(overload.min(1.0), exponent) * opening / params.time
+}
 
 /// The dissipation of the section `edges` at the yield traction (strength `force` of
 /// lithosphere of relative strength 1) in the relative rotation `omega`.
@@ -594,6 +621,11 @@ impl Simulation {
             })
             .collect();
         let mut records = Vec::new();
+        // Sub-yield creep (#273): the cells along each plate's most overloaded section and
+        // their creep strain.
+        let creeping = params.creep && params.enabled && now >= params.from;
+        let exponent = self.params.sheet.stress_exponent;
+        let mut creep: Vec<(u32, f64, f64)> = Vec::new();
         let mut statistics = std::mem::take(&mut self.breakup_statistics);
         statistics.overloaded = 0;
         statistics.propagating = 0;
@@ -615,6 +647,21 @@ impl Simulation {
                 best = self.most_overloaded_section(
                     &piece, &index, &load, &drag, &strength, &plumes, min_cells, &params,
                 );
+                if creeping && let Some((section, _)) = &best {
+                    let rate = creep_rate(section.overload, section.opening, &params, exponent);
+                    if rate > 0.0 {
+                        // The cells on both sides of the section.
+                        for (i, &cell) in piece.iter().enumerate() {
+                            for &n in self.mesh.neighbors(cell) {
+                                let j = index[n as usize];
+                                if j != u32::MAX && section.side[j as usize] != section.side[i] {
+                                    creep.push((cell, rate * dt, rate));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
                 for &cell in &piece {
                     index[cell as usize] = u32::MAX;
                 }
@@ -756,6 +803,39 @@ impl Simulation {
         statistics.seconds += start.elapsed().as_secs_f64();
         self.breakup_statistics = statistics;
         self.section_records = records;
+        self.creep_sections(&creep);
+    }
+
+    /// Stretches the continental lithosphere of the cells `creep` (cell, strain, strain rate
+    /// in 1/Myr) by their creep strain (see [`BreakupParams::creep`]), in its strength only:
+    /// the lid thins by `β = 1 + strain`, which heats it (McKenzie 1978) to the thermal age of
+    /// the thinned lid, and, as in the sheet's stretching, creep at least as fast as rifts
+    /// stretch (`sheet::RIFT_FABRIC_MIN_RATE`) leaves an extension fabric; slower creep, which
+    /// would add up to a fabric everywhere over the healing time, does not. No crust moves, so
+    /// the column is not thinned and not lifted: only the thermal age of the strength is reset
+    /// ([`Crust::reheat`]), not the crust's age.
+    fn creep_sections(&mut self, creep: &[(u32, f64, f64)]) {
+        let time = self.time;
+        let rift_fabric = self.params.rift_fabric;
+        let min_rate = super::sheet::RIFT_FABRIC_MIN_RATE * SECONDS_PER_MYR;
+        let mut crept = 0.0;
+        for &(cell, strain, rate) in creep {
+            let crust = self.surface_crust_mut(cell);
+            if strain <= 0.0 || !crust.is_continental_origin() || crust.thickness <= 0.0 {
+                continue;
+            }
+            let beta = 1.0 + strain;
+            let age = crust.strength_age(time);
+            let fraction = 1.0 - (1.0 - thermal_fraction(age)) / beta;
+            if let Some(heated) = age_for_thermal_fraction(fraction) {
+                crust.reheat(time, heated);
+            }
+            if rate >= min_rate {
+                crust.mark_extension(strain * rift_fabric);
+            }
+            crept += strain;
+        }
+        self.breakup_statistics.creep_strain += crept;
     }
 
     /// The largest connected piece of the cells `cells` of `plate` (ties: the first one);
@@ -1490,6 +1570,7 @@ impl Simulation {
                     plate,
                     new_plate,
                     cells = piece.len(),
+                    parent = total,
                     opening,
                     time = self.time,
                     "Overloaded plate broke"
@@ -1513,6 +1594,63 @@ impl Simulation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creep_grows_with_the_overload_and_needs_opening() {
+        let params = BreakupParams::default();
+        let rate = |s: f64, opening: f64| creep_rate(s, opening, &params, 3.0);
+        assert_eq!(rate(1.0, 1.0), 1.0 / params.time);
+        assert!((rate(0.5, 1.0) - 0.125 / params.time).abs() < 1e-15);
+        // Beyond the strength the zone yields (the timer's business); the creep is capped.
+        assert_eq!(rate(2.0, 1.0), rate(1.0, 1.0));
+        assert!((rate(1.0, 0.5) - 0.5 / params.time).abs() < 1e-15);
+        assert_eq!(rate(1.0, -0.5), 0.0);
+        assert_eq!(rate(0.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn creep_heats_and_marks_only_continental_lithosphere() {
+        let mut simulation =
+            Simulation::new(SphereMesh::icosphere(3), 2, TectonicParams::default(), 1);
+        let continent = Crust {
+            carbon: CrustCarbon::NONE,
+            thickness: 35_000.0,
+            density: crate::isostasy::CONTINENTAL_DENSITY,
+            birth: simulation.time - 1000.0,
+            floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
+            sediment: 0.0,
+            layers: Layers::uniform(1.0),
+            moho_temperature: f64::NAN,
+            metasediment: 0.0,
+            orogeny: NO_OROGENY,
+            orogenic: 0.0,
+            craton: 0.0,
+            rifted: 0.0,
+            reheated: NO_REHEATING,
+            cohort: Cohort::NONE,
+        };
+        *simulation.surface_crust_mut(0) = continent;
+        let ocean = new_oceanic_crust(simulation.time - 80.0);
+        *simulation.surface_crust_mut(1) = ocean;
+        let before = lithosphere_strength(&continent, simulation.time, simulation.coupling().lid);
+        simulation.creep_sections(&[(0, 0.2, 0.2), (1, 0.2, 0.2)]);
+        let crept = simulation.surface_crust(0);
+        assert!((crept.rifted - 0.2).abs() < 1e-12);
+        assert!(crept.strength_age(simulation.time) < 1000.0);
+        // Only the strength's thermal age: the crust itself keeps its age.
+        assert_eq!(crept.birth, continent.birth);
+        // Slow creep leaves no fabric.
+        *simulation.surface_crust_mut(2) = continent;
+        simulation.creep_sections(&[(2, 0.01, 1e-3)]);
+        assert_eq!(simulation.surface_crust(2).rifted, 0.0);
+        let after = lithosphere_strength(&crept, simulation.time, simulation.coupling().lid);
+        assert!(after < before, "{before} {after}");
+        let untouched = simulation.surface_crust(1);
+        assert_eq!(untouched.birth, ocean.birth);
+        assert_eq!(untouched.rifted, 0.0);
+        assert!((simulation.breakup_statistics.creep_strain - 0.21).abs() < 1e-12);
+    }
 
     /// The most overloaded section of the cells `cells` of an icosphere with the loads `load`
     /// (N per cell) at uniform strength 1: (overload, the cells on one side of it).
