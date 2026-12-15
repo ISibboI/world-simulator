@@ -38,7 +38,9 @@ Measured spacing (logged at the start): to be filled in from the runs (expected 
 (√3/2)·spacing wide, so f understates the covered share by ~13 %; that is within the
 uncertainty of W and is not corrected.
 
-- **Lower-plate fronts:** `orogenic ← max(orogenic, D(f, orogenic))` instead of 1.
+- **Lower-plate fronts:** `orogenic ← max(orogenic, D(f, orogenic))` instead of 1. *(After the
+  evaluation: D no longer depends on the cell's own deficit, D = D(f, 0); with the dependence the
+  repeated mark ratcheted to 1, see evaluation.md.)*
 - **Sutures** (both sides; plate sutures and terrane accretion, which uses the same
   `mark_suture`): the orogeny record (`Crust::orogeny = time`) stays; the deficit becomes
   `max(orogenic, D(f, orogenic))` instead of 1.

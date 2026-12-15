@@ -21,8 +21,8 @@ Myr at 4 and 6 subdivisions (old main 7a978ec), and at 6 subdivisions on the new
 (#287 merged).
 
 Mesh spacing (logged now at the start): 120.3 / 240.6 / 481.1 km at 6 / 5 / 4 subdivisions, so
-f = 0.83 / 0.42 / 0.21, and the series deficit for crust without a previous mark 0.99 / 0.95 /
-0.90.
+f = 0.83 / 0.42 / 0.21, and the series deficit 0.99 / 0.95 / 0.90 (a strip in an unreworked
+cell; a larger deficit of the cell is kept).
 
 W = 100 km: the Main Himalayan Thrust flat from the frontal thrust to the mid-crustal ramp,
 ~100 km in Nepal (Cattin & Avouac 2000; Avouac 2003), the locked width (~100 km, Ader et al.
@@ -44,15 +44,21 @@ The series rule is that homogenisation in the sheet's own law. Both were run.
 
 Barren default start, 1000 Myr, snapshots every 100 Myr with the cell dump; per-seed means over
 200–1000 Myr, then means over seeds; paired differences ± standard error, "n/N" seeds moving the
-same way, p = exact two-sided sign-flip permutation test. All runs exited normally (0 of 104
-failed).
+same way, p = exact two-sided sign-flip permutation test. All 136 runs exited normally.
 
 - Old main (7a978ec) + the change + a log-only diagnostic (commit 3168f04; state unchanged,
   checked): 16 seeds at 6 subdivisions, 8 at 5 and 4; off / series / share.
 - New main (a0b75ef, #287 trench suction) merged (commit 1d27fdd): 8 seeds at 6 and 5
-  subdivisions, off / series.
+  subdivisions, off / series (ratcheting).
+- After the evaluation, the fixed series rule (commit a583a71): 8 seeds at 6, 5 and 4
+  subdivisions, plus off at 4.
 
-## 1. Old main: off, series (default), share
+## 1. Old main: off, series, share
+
+**The series columns of §1 and §2 are superseded:** the independent evaluation found that the
+series rule as first coded ratcheted to ~1 at the fronts (it re-counted the strip at every step,
+[evaluation.md](evaluation.md) finding 1), so those runs tested a near-copy of off. The fixed rule
+is measured in §3. The share and off columns are unaffected.
 
 | metric | s6 off | series | share | s5 off | series | share | s4 off | series | share |
 |---|---|---|---|---|---|---|---|---|---|
@@ -68,7 +74,7 @@ failed).
 | deficit from sutures | 0.14 | 0.15 | 0.09 | 0.22 | 0.21 | 0.04 | 0.24 | 0.17 | 0.02 |
 | deficit from the collision band | 1.41 | 1.50 | 1.76 | 2.49 | 2.11 | 3.15 | 3.38 | 3.59 | 3.14 |
 | deforming continent with deficit ≥ 0.59 (%) | 39.5 | 39.8 | 40.6 | 58.9 | 53.4 | 51.2 | 72.6 | 69.2 | 51.6 |
-| T_p (°C) | 1587 | 1586 | 1586 | 1590 | 1591 | 1590 | 1584 | 1586 | 1587 |
+| T_p (°C) | 1588 | 1587 | 1587 | 1586 | 1587 | 1587 | 1582 | 1585 | 1585 |
 | continental area (%) | 29.1 | 29.7 | 29.4 | 26.5 | 28.4 | 27.9 | 27.2 | 26.6 | 28.9 |
 | flooded continental crust (%) | 19.7 | 21.9 | 21.8 | 17.6 | 24.9 | 20.6 | 22.3 | 25.0 | 35.4 |
 | crust > 50 km (%) | 13.6 | 12.8 | 16.0 | 21.9 | 14.4 | 20.5 | 10.1 | 12.1 | 5.9 |
@@ -89,17 +95,13 @@ Paired differences against off:
 | crust > 50 km | −0.8 ± 3.1 | −7.5 ± 4.5 | +2.0 ± 1.8 | +2.3 ± 2.0 | −1.4 ± 3.7 | −4.1 ± 2.6 |
 | mean plate speed | −0.02 ± 0.05 | −0.06 ± 0.09 | −0.03 ± 0.10 | +0.02 ± 0.03 | +0.06 ± 0.08 | −0.02 ± 0.08 |
 
-**Primaries** (series against off, Holm over the three resolutions): none significant (p 0.62,
-0.15, 0.61). The series rule changes the sheet very little, as expected: its deficits (0.90–0.99)
-keep normal front cells on the viscosity floor. Its s5 −8.7 points come from 5 of 8 seeds and are
-not matched by the mechanism checks (no change in rigid front marks); it does not recur at s4 or
-on the new main (§2).
-
-**Share rule:** at s4 the deforming continent falls by 18 points and the s4 − s6 spread closes,
-but through the mechanism the review predicted: front-ring marks on rigid samples rise from 6 to
+**Share rule:** at s4 the deforming continent falls by 18 points (5/8 seeds, p 0.094, Holm over
+the share family 0.28: suggestive, not significant) and the s4 − s6 spread closes (−21 points,
+interval excluding 0), through the mechanism the review predicted: front-ring marks on rigid samples rise from 6 to
 23 % (8/8), the strain-weighted deformation of the continent falls by a third, and more of the
 collisions' convergence is taken up at the boundary instead of inside the plates (+0.19 cm/yr,
-8/8). At s5 the front cells stiffen too (+7 points rigid, 8/8) without a significant change in
+8/8), and the collisions get shorter (−27 %, 6/8). About two thirds of the s4 drop is the shorter
+collision length, one third less deformation per km of collision (evaluation finding 3). At s5 the front cells stiffen too (+7 points rigid, 8/8) without a significant change in
 area. Side effect beyond the pre-stated limit at one resolution: flooded continental crust +13
 points at s4 (limit ± 5; +3 at s5, +2 at s6, so by the rule "two resolutions" it is reported as a
 side effect, not counted as real). The deficit-based secondaries (deficit ≥ 0.59) fall by
@@ -113,7 +115,7 @@ construction under the share rule.
 | s4 − s6 | 25.7 | 27.5 (+1.8 [−10.6, +14.7]) | 4.4 (**−21.3 [−37.4, −5.7]**) |
 | s5 − s6 | 19.8 | 9.5 (−10.3 [−21.7, 0.0]) | 13.2 (−6.6 [−17.0, +4.5]) |
 
-## 2. Confirmation on the new main (#287 merged), 8 seeds
+## 2. New main (#287 merged), 8 seeds, ratcheting series rule (superseded by §3)
 
 | metric | s6 off (= new main) | s6 series | difference | s5 off | s5 series | difference |
 |---|---|---|---|---|---|---|
@@ -128,32 +130,63 @@ construction under the share rule.
 | mean plate speed (cm/yr) | 2.80 | 2.91 | +0.11 ± 0.06 | 2.93 | 2.93 | +0.01 ± 0.04 |
 | RMS of plates > 1 % (cm/yr) | 3.42 | 3.60 | +0.18 ± 0.07 (7/8, p 0.047) | 3.47 | 3.50 | +0.03 ± 0.05 |
 
-The series rule is neutral on the new main as well (the RMS speed's p 0.047 is one of ~30
-uncorrected secondaries and does not recur at s5). Note: on the new main the s5 − s6 spread is
+Note: on the new main the s5 − s6 spread is
 already smaller (33 vs 26 %, against 46 vs 26 % on the old main), and the continents are thin and
 half flooded (#287's effect, not this change's).
 
-## 3. What sets the remaining resolution dependence
+## 3. The fixed series rule on the new main (8 seeds, commit a583a71)
 
-The deficit marks are not the main cause. With the marks left as they are (off), not only the
-area metric but also the strain-weighted deformation of the continental crust (Σ A·ε̇: 0.48 /
-0.85 / 1.05 km²/yr at s6 / s5 / s4) and the collision length (29 / 51 / 63 thousand km) grow
-about twofold from 6 to 4 subdivisions. A cell that holds a 100 km belt strains over its whole
-width; more of the plate boundaries are collisions on the coarse grid, and the collision band
-is whole rings wide (taper depth ≈ 360 / 480 / 720 km, plan §4). These are coarse-grid effects
-(#64).
+Off at 4 subdivisions was run on the same commit (off is unchanged by the fix: W = 0 gives the
+full mark); off at 6 and 5 is §2's (identical code path, state hash of off = new main).
 
-## 4. Conclusions
+| metric | s6 off | s6 series | difference | s5 off | s5 series | difference | s4 off | s4 series | difference |
+|---|---|---|---|---|---|---|---|---|---|
+| **continental crust ≥ 10⁻¹⁶ (%)** | 25.6 | 25.7 | +0.0 ± 3.7 (p 0.98) | 33.3 | 29.7 | −3.6 ± 3.2 (p 0.33) | 43.7 | 45.4 | +1.8 ± 6.4 (p 0.80) |
+| worst snapshot per seed (%) | 36.6 | 39.4 | +2.8 | 44.8 | 42.3 | −2.4 | 60.9 | 65.8 | +4.9 |
+| surface ≥ 10⁻¹⁶ (%) | 9.4 | 9.5 | +0.1 ± 1.3 | 12.2 | 10.7 | −1.6 ± 1.1 | 16.1 | 16.2 | +0.0 ± 2.1 |
+| Σ A·ε̇ continental (km²/yr) | 0.57 | 0.59 | +0.01 ± 0.08 | 0.73 | 0.66 | −0.07 ± 0.08 | 0.95 | 0.98 | +0.03 ± 0.14 |
+| collision length (10³ km) | 40.8 | 42.9 | +2.0 ± 5.8 | 47.6 | 41.2 | −6.4 ± 5.1 | 60.9 | 61.5 | +0.6 ± 8.4 |
+| T_p (°C) | 1571.3 | 1570.9 | −0.3 ± 0.6 | 1572.6 | 1571.3 | −1.3 ± 0.8 | 1573.2 | 1574.1 | +0.9 ± 2.3 |
+| continental area (%) | 33.6 | 33.4 | −0.2 ± 0.6 | 32.5 | 32.7 | +0.2 ± 0.5 | 31.0 | 31.1 | +0.1 ± 0.8 |
+| flooded continental crust (%) | 55.5 | 53.3 | −2.3 ± 3.1 | 52.2 | 52.3 | +0.1 ± 2.2 | 53.7 | 51.3 | −2.4 ± 5.5 |
+| crust > 50 km (%) | 2.8 | 3.4 | +0.5 ± 0.6 | 3.5 | 4.6 | +1.1 ± 1.3 | 3.9 | 4.8 | +0.9 ± 0.9 |
+| mean plate speed (cm/yr) | 2.80 | 2.91 | +0.11 ± 0.10 | 2.93 | 2.98 | +0.05 ± 0.04 | 2.85 | 2.88 | +0.03 ± 0.13 |
+| RMS of plates > 1 % (cm/yr) | 3.42 | 3.48 | +0.07 ± 0.07 | 3.47 | 3.58 | +0.11 ± 0.10 | 3.42 | 3.32 | −0.10 ± 0.12 |
+
+**Primaries** (Holm over the three): none significant (p 0.98 / 0.33 / 0.80). No stability limit
+is touched. With 8 seeds, which decorrelate within ~200 Myr, the detectable effect at s5/s4 is
+about ±12 points of the deforming continent, so this is "no detectable effect", not proof of none.
+All 32 runs exited normally. The s4 − s6 spread is 18.1 (off) and 19.7 (series) points; s5 − s6
+7.7 and 4.0.
+
+## 4. What sets the remaining resolution dependence
+
+Not the deficit marks. With the marks as on main, the deforming continent follows the **collision
+length** almost one to one: per 10⁴ km of collision it is 9.1 / 9.0 / 8.3 % at 6 / 5 / 4
+subdivisions, while the collision length itself is 29 / 51 / 63 thousand km (old main), and
+across seeds within a resolution the two correlate at r = 0.92–0.96 with an intercept near 0
+(evaluation finding 2). The strain-weighted deformation Σ A·ε̇ tracks it the same way (1.7 km²/yr
+per 10⁵ km at every resolution), so it is not resolution-robust either. The convergence taken up
+at the boundary collapses on coarse grids (0.94 / 0.43 / 0.15 cm/yr), while that of the plates'
+rotations falls less: a contact needs much longer to consume a 480 km cell, so collisions persist
+and their convergence goes into the sheet. That is a coarse-grid effect of boundary consumption
+(#64). The collision band's whole-ring width (taper depth ≈ 360 / 480 / 720 km, plan §4) is a
+second, smaller grid term. On the new main (#287) the spread is smaller (s4 − s6 18 points against
+26 on the old main).
+
+## 5. Conclusions
 
 - The front and suture marks now have a physical width (W = 100 km) independent of the grid. With
-  the series rule (default) this changes nothing measurable at 6, 5 or 4 subdivisions, on old and
+  the series rule (default, fixed) there is no detectable change at 6, 5 or 4 subdivisions on the
   new main: main's full mark was already close to what a 100 km belt inside a larger cell means
-  for the sheet.
-- The share rule (as proposed in the issue) closes most of the s4 − s6 gap, but by making the
-  coarse fronts rigid, which is not what a sub-cell belt does; it also floods more continental
-  crust at s4. Not recommended as the default.
-- The remaining resolution dependence comes from the grid itself (cell-wide belts, longer
-  collision boundaries, whole-ring collision band), not from the width of the marks.
+  for the sheet (0.90–0.99 instead of 1).
+- The share rule (as proposed in the issue) closes most of the s4 − s6 gap (old main), but by
+  making the coarse fronts rigid, which shortens the collisions; that is not what a sub-cell belt
+  does, and it floods more continental crust at s4. Not recommended as the default.
+- The remaining resolution dependence comes from the grid itself: collisions on coarse grids last
+  longer and are longer, because a contact consumes a large cell slowly; the collision band is
+  whole rings wide. A possible follow-up issue: collision consumption and the band's ring geometry
+  at coarse resolution.
 
 Decision for Sebastian: keep the PR with the series rule (no behaviour change, the width made
 explicit and physical), switch to the share rule, or close it unmerged.
