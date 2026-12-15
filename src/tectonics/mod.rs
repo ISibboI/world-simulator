@@ -184,6 +184,11 @@ pub struct TectonicParams {
     /// between continents is taken up over zones ~200 km (Alps) to > 1000 km (Tibet) wide;
     /// 500 km is about half of Tibet's width behind the Himalayan front. 0 restores the profile.
     pub collision_band_width: f64,
+    /// Whether crust thickened in a continental collision gets a thermotectonic deficit
+    /// ([`Crust::orogenic`]) in proportion to its thickening strain Δh/h (at most 1, the law of
+    /// the sheet's shortening), where it thickens at least at `sheet.orogenic_min_rate`
+    /// (#230); 0 restores the full deficit for every sample thickened by ≥ 1% per addition.
+    pub collision_orogeny_strain: bool,
     /// Factor on the resistance of a collision belt to further convergence from its excess
     /// gravitational potential energy (see [`deformation::excess_potential_energy`]); 1 is the
     /// physical value, 0 disables it.
@@ -418,6 +423,7 @@ impl Default for TectonicParams {
             accretion_profile: vec![1.0, 0.5],
             collision_profile: vec![1.0, 0.75, 0.5, 0.25],
             collision_band_width: 500e3,
+            collision_orogeny_strain: true,
             belt_gpe_resistance: 1.0,
             max_crust_thickness: 75_000.0,
             crustal_flow_threshold: 40_000.0,
@@ -507,6 +513,10 @@ impl TectonicParams {
         let field = match name {
             "matching.distinct" => {
                 self.matching.distinct = value != 0.0;
+                return Ok(());
+            }
+            "collision_orogeny_strain" => {
+                self.collision_orogeny_strain = value != 0.0;
                 return Ok(());
             }
             "mantle.steady_start" => {
@@ -1950,7 +1960,7 @@ impl Simulation {
         let rotations = self.rotations();
         self.polarities
             .end_pass(dt, self.params.polarity_flip_time, &rotations);
-        self.apply_additions(&additions);
+        self.apply_additions(&additions, dt);
         tracing::trace!(colliding_pairs = collisions.len(), "Substep");
     }
 
