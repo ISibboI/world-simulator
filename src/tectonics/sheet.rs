@@ -1535,9 +1535,6 @@ impl Simulation {
                         vx += DMat2::from_cols(dv * dx.x, dv * dx.y);
                         count += 1;
                     }
-                    if count >= 2 && !well_conditioned(xx, true) && well_conditioned(xx, false) {
-                        super::deficit_diag(9, 1.0);
-                    }
                     if count < 2 || !well_conditioned(xx, sheet.strain_conditioning) {
                         continue;
                     }
@@ -1803,14 +1800,6 @@ impl Simulation {
                             }
                             // Shortening where it localises reworks the lithosphere: a
                             // thermotectonic deficit in proportion to the strain.
-                            let fast = -(plate.sheet.dilatation[v] as f64) >= RIFT_FABRIC_MIN_RATE;
-                            let rigid = (plate.sheet.viscosity[v] as f64)
-                                >= self.params.sheet.rigid_viscosity;
-                            let room = (1.0 - new.orogenic).clamp(0.0, 1.0);
-                            super::deficit_diag(
-                                usize::from(!fast) + 2 * usize::from(rigid),
-                                shortening.min(room),
-                            );
                             if -(plate.sheet.dilatation[v] as f64) >= orogenic_min_rate {
                                 new.orogenic = (new.orogenic + shortening).min(1.0);
                                 if shortening > 1e-3 {
@@ -1828,28 +1817,6 @@ impl Simulation {
         }
         if self.params.sheet.fronts > 0 {
             change += self.move_fronts(dt);
-        }
-        if (self.time / 100.0 + 1e-9).floor() > ((self.time - dt) / 100.0 + 1e-9).floor() {
-            let mut diag = super::DEFICIT_DIAG.lock().expect("diagnostic");
-            let cells = cell_count as f64 / 100.0;
-            tracing::info!(
-                "    deficit added (#230 diagnostic, % of the surface fully weakened per 100 Myr): sheet weak fast {:.3} slow {:.3} rigid fast {:.3} slow {:.3} | collision strain {:.3} below rate {:.3} full {:.3} | fronts {:.3} sutures {:.3} | rejected strain estimates {} | front marks {} rigid {} deforming {} unknown {}",
-                diag[0] / cells,
-                diag[1] / cells,
-                diag[2] / cells,
-                diag[3] / cells,
-                diag[4] / cells,
-                diag[5] / cells,
-                diag[6] / cells,
-                diag[7] / cells,
-                diag[8] / cells,
-                diag[9],
-                diag[10],
-                diag[11],
-                diag[12],
-                diag[13]
-            );
-            *diag = [0.0; 14];
         }
         self.sheet_statistics.moved += moved;
         self.sheet_statistics.shortening.0 += shortening_total.0;
