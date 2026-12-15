@@ -94,6 +94,38 @@ slowest tests are 340 of the 407 s.
   the run waits for, and fewer years, steps or cells would change the climates and budgets their
   thresholds were set on.
 
-## GitHub measurements
+## GitHub measurements (4-core `ubuntu-latest` runners)
 
-See the section below (filled in from the pull request's CI runs).
+| | main (debug, `cargo test`) | PR #295, cold cache | PR #295, warm cache |
+| --- | ---: | ---: | ---: |
+| Run | [49648302522](https://github.com/ISibboI/world-simulator/actions/runs/49648302522) and the runs before it | [49667980159](https://github.com/ISibboI/world-simulator/actions/runs/49667980159) | [49669480009](https://github.com/ISibboI/world-simulator/actions/runs/49669480009) |
+| `Rust test` job | 9.3–17.5 min (17.2 min in 49648302522) | **5 min 44 s** | **2 min 27 s** |
+| Compile (`Finished … in`) | 15 s (warm) | 3 min 27 s | 33 s |
+| Test run | 999 s | 76 s | 86 s |
+| Whole workflow | 8–20 min | 7 min 24 s | **3 min 1 s** |
+
+- "Cold": the profile change changes the cache key, so the job restored only main's debug
+  artifacts (a restore-key match), which the optimised build cannot use. Every dependency was
+  compiled again. This is what a run costs after a change of `Cargo.lock`, `Cargo.toml` or the
+  toolchain.
+- "Warm": an empty commit on the PR, with the cache that the cold run saved (exact key hit).
+- With a warm cache the `Rust test` job is no longer much longer than the other jobs. The
+  workflow then takes about 3 minutes, of which ~1.5 min are `Rust check`/`Rust format` before
+  the other jobs start.
+
+Slowest tests in CI (warm run; 732 tests, 330 s of test time in all):
+
+| Time (s) | Test |
+| ---: | --- |
+| 15.7 | `presets::tests::a_greenhouse_forcing_resolves_the_faint_young_sun` |
+| 15.4 | `tectonics::matching::tests::splits_and_merges_keep_both_modes_identical_seed_0` |
+| 14.5 | `tectonics::matching::tests::splits_and_merges_keep_both_modes_identical_seed_1` |
+| 14.1 | `tectonics::matching::tests::splits_and_merges_keep_both_modes_identical_seed_2` |
+| 12.5 | `planet::tests::altered_crust_samples_close_the_carbon_books` |
+| 12.2 | `tectonics::matching::tests::incremental_matching_gives_the_same_result_as_full_scans_seed_3` |
+| 11.7 | `tectonics::matching::tests::incremental_matching_gives_the_same_result_as_full_scans_seed_2` |
+| 11.5 | `temperature::tests::low_latitude_plateaus_are_not_colder_than_the_free_air_around_them` |
+| 11.3 | `tectonics::matching::tests::incremental_matching_gives_the_same_result_as_full_scans_seed_1` |
+| 9.3 | `tectonics::matching::tests::incremental_matching_gives_the_same_result_as_full_scans_seed_0` |
+
+Every run lists these on its summary page, and its `junit` artifact has the time of every test.
