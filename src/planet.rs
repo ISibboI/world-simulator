@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-use tracing::{debug, debug_span, info, warn};
+use tracing::{debug, debug_span, error, info, warn};
 
 use crate::carbon::{CarbonCycle, CarbonParams, CarbonState, LandCell, StepInput};
 use crate::climate::{Climate, ClimateParams, WaterCycle};
@@ -1448,7 +1448,17 @@ impl Planet {
                 ],
                 to,
             );
-            // The lakes' water comes from the ocean.
+            // The lakes' water comes from the ocean. Lakes holding most of the planet's water
+            // are a sign that the hydrology took the ocean for a lake (#280), unless the planet
+            // has lost most of its water.
+            let water = self.tectonics.water_volume();
+            if result.hydrology.lake_volume > 0.5 * water {
+                error!(
+                    "the lakes hold {:.3e} of the planet's {water:.3e} m³ of water: did the \
+                     hydrology take the ocean for a lake (#280)?",
+                    result.hydrology.lake_volume
+                );
+            }
             self.tectonics.set_lake_water(result.hydrology.lake_volume);
             self.discharge = result.discharge;
             self.water = result.water;
@@ -1604,6 +1614,14 @@ impl Planet {
             sunlight_change,
             toa_imbalance: fields.toa_imbalance,
         });
+        assert!(
+            forcing.is_finite(),
+            "the carbon cycle's greenhouse forcing is {forcing} at {:.1} Myr (pCO₂ {} bar, ocean \
+             {:.3e} m³)",
+            self.tectonics.time(),
+            self.carbon.state().pressure,
+            self.tectonics.ocean_volume()
+        );
         if self.carbon.params().enabled {
             self.temperature.params_mut().greenhouse_forcing = forcing;
         }
