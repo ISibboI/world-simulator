@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-use tracing::{debug, debug_span, info, warn};
+use tracing::{debug, debug_span, error, info, warn};
 
 use crate::carbon::{CarbonCycle, CarbonParams, CarbonState, LandCell, StepInput};
 use crate::climate::{Climate, ClimateParams, WaterCycle};
@@ -1099,6 +1099,7 @@ impl Planet {
         let simulation = &self.tectonics;
         let carbonate = self.carbon.params().carbonate_sediment;
         let altered = self.carbon.params().altered_crust_samples;
+        let element_heat = simulation.layer_heat().is_some();
         add(simulation.time().to_bits());
         let elevation = simulation.surface_elevations();
         let temperature = &self.temperature().annual_mean;
@@ -1127,6 +1128,13 @@ impl Planet {
                 add(felsic.to_bits());
                 add(crust.layers.extracted_of(index).to_bits());
                 add(crust.layers.restite_of(index).to_bits());
+                // The heat-producing elements (#278) only when they carry the heat, so that
+                // off the hash stays that of the model without them.
+                if element_heat {
+                    for element in crust.layers.elements_of(index) {
+                        add(element.to_bits());
+                    }
+                }
             }
             let moho = crust.moho_temperature;
             add(if moho.is_nan() { f64::NAN } else { moho }.to_bits());
@@ -1440,7 +1448,17 @@ impl Planet {
                 ],
                 to,
             );
-            // The lakes' water comes from the ocean.
+            // The lakes' water comes from the ocean. Lakes holding most of the planet's water
+            // are a sign that the hydrology took the ocean for a lake (#280), unless the planet
+            // has lost most of its water.
+            let water = self.tectonics.water_volume();
+            if result.hydrology.lake_volume > 0.5 * water {
+                error!(
+                    "the lakes hold {:.3e} of the planet's {water:.3e} m³ of water: did the \
+                     hydrology take the ocean for a lake (#280)?",
+                    result.hydrology.lake_volume
+                );
+            }
             self.tectonics.set_lake_water(result.hydrology.lake_volume);
             self.discharge = result.discharge;
             self.water = result.water;
@@ -1596,6 +1614,14 @@ impl Planet {
             sunlight_change,
             toa_imbalance: fields.toa_imbalance,
         });
+        assert!(
+            forcing.is_finite(),
+            "the carbon cycle's greenhouse forcing is {forcing} at {:.1} Myr (pCO₂ {} bar, ocean \
+             {:.3e} m³)",
+            self.tectonics.time(),
+            self.carbon.state().pressure,
+            self.tectonics.ocean_volume()
+        );
         if self.carbon.params().enabled {
             self.temperature.params_mut().greenhouse_forcing = forcing;
         }

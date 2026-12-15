@@ -536,6 +536,7 @@ mod tests {
                 bottom_felsic: f32::NAN,
                 bottom_depletion: f32::NAN,
                 bottom_restite: f32::NAN,
+                bottom_heat: f32::NAN,
                 moho_temperature: f32::NAN,
             })
             .collect()
