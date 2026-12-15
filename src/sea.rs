@@ -229,6 +229,65 @@ pub fn ocean_seeds(
     all
 }
 
+/// The `seeds` of [`ocean_seeds`], chosen on one topography, for a changed one (`level`
+/// relative to sea level): the erosion's surface, on which cells showing one crust sample share
+/// their mean (#112 b), and its surface after the step's deposition. The first seed, the
+/// world ocean's, is the deepest cell of the largest body of water below `reference` there;
+/// on the changed surface it can lie in a small pocket cut off from the rest of the ocean,
+/// e.g. a trench cell whose strait to the open sea the averaging or the deposition raised
+/// above sea level. Flooded from there, the whole ocean would be a basin behind a sill that
+/// the sea pours into: a lake holding the planet's water (#280). If the first seed is not in
+/// the largest body of `level`, it is replaced by that body's deepest cell (see
+/// [`ocean_seeds`]); otherwise, which is the rule, the seeds are kept as they are. The seeds
+/// of further seas (with the size rule) are kept.
+pub fn carry_seeds<'a>(
+    mesh: &SphereMesh,
+    level: &[f64],
+    reference: f64,
+    seeds: &'a [usize],
+) -> std::borrow::Cow<'a, [usize]> {
+    use std::borrow::Cow;
+    let Some(&first) = seeds.first() else {
+        return Cow::Borrowed(seeds);
+    };
+    let cell_count = mesh.len();
+    // The body of the first seed.
+    let mut body = vec![false; cell_count];
+    let mut size = 0;
+    if level[first] < reference {
+        body[first] = true;
+        let mut queue = VecDeque::from([first]);
+        while let Some(cell) = queue.pop_front() {
+            size += 1;
+            for &neighbor in mesh.neighbors(cell as u32) {
+                let n = neighbor as usize;
+                if !body[n] && level[n] < reference {
+                    body[n] = true;
+                    queue.push_back(n);
+                }
+            }
+        }
+    }
+    // More than half of the cells: no other body can be larger.
+    if 2 * size > cell_count {
+        return Cow::Borrowed(seeds);
+    }
+    let largest = self::seeds(mesh, level, reference)[0];
+    if body[largest] || level[largest] >= reference {
+        // In the largest body (or there is no water below `reference` at all).
+        return Cow::Borrowed(seeds);
+    }
+    tracing::debug!(
+        from = first,
+        to = largest,
+        cut_off = size,
+        "The ocean's seed lies outside the largest body of water; moved to it (#280)"
+    );
+    let mut carried = seeds.to_vec();
+    carried[0] = largest;
+    Cow::Owned(carried)
+}
+
 /// The ocean among cells with the given surface elevations relative to sea level (m): the cells
 /// below sea level connected to the largest body of water below sea level, or to another one of
 /// at least `min_sea_fraction` of the surface (see [`MIN_SEA_FRACTION`]), also over sills on
@@ -796,5 +855,52 @@ mod tests {
         let ocean = ocean_mask(&mesh, &elevation, MIN_SEA_FRACTION, true);
         assert!(!ocean[pit]);
         assert!((held(&dry, &ocean, solved.level, 1e10) / volume - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn seeds_cut_off_from_the_largest_body_move_to_it() {
+        // The deepest cell of the closed depression stands for a seed chosen on another
+        // surface (#280): it moves to the deepest cell of the ocean; a seed in the ocean stays.
+        let (mesh, dry) = world(-3000.0);
+        let pocket = (0..mesh.len())
+            .find(|&c| mesh.vertex(c as u32).z > 0.997)
+            .expect("the depression has cells");
+        let deepest_ocean = seeds(&mesh, &dry, -SILL_TOLERANCE)[0];
+        assert!(mesh.vertex(deepest_ocean as u32).z < 0.0);
+        let stranded = [pocket];
+        let carried = carry_seeds(&mesh, &dry, -SILL_TOLERANCE, &stranded);
+        assert_eq!(&carried[..], &[deepest_ocean]);
+        let ocean = (0..mesh.len())
+            .find(|&c| mesh.vertex(c as u32).z < -0.5)
+            .expect("the ocean has cells");
+        let both = [ocean, pocket];
+        let kept = carry_seeds(&mesh, &dry, -SILL_TOLERANCE, &both);
+        assert!(matches!(kept, std::borrow::Cow::Borrowed(_)));
+        assert_eq!(&kept[..], &[ocean, pocket]);
+        // With an ocean of less than half of the cells (the full check, not the shortcut).
+        let small: Vec<f64> = (0..mesh.len() as u32)
+            .map(|c| {
+                if mesh.vertex(c).z > -0.3 {
+                    dry[c as usize].max(500.0)
+                } else {
+                    dry[c as usize]
+                }
+            })
+            .collect();
+        let pocket_small: Vec<f64> = small
+            .iter()
+            .enumerate()
+            .map(|(c, &d)| if c == pocket { -6000.0 } else { d })
+            .collect();
+        let water = (0..mesh.len()).filter(|&c| pocket_small[c] < 0.0).count();
+        assert!(2 * water < mesh.len());
+        let kept = carry_seeds(&mesh, &pocket_small, -SILL_TOLERANCE, &both);
+        assert!(matches!(kept, std::borrow::Cow::Borrowed(_)));
+        let moved = carry_seeds(&mesh, &pocket_small, -SILL_TOLERANCE, &stranded);
+        assert_eq!(
+            &moved[..],
+            &[seeds(&mesh, &pocket_small, -SILL_TOLERANCE)[0]]
+        );
+        assert!(mesh.vertex(moved[0] as u32).z < -0.3);
     }
 }
