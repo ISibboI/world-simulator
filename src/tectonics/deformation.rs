@@ -131,28 +131,29 @@ impl ThrustBelt {
         }
     }
 
-    /// The smallest deficit (0 to 1) a sample with the deficit `orogenic` gets from the belt
-    /// (see [`Crust::mark_reworked`]); 1 where the belt covers the whole cell.
+    /// The deficit (0 to 1) a cell gets from the belt at least (see [`Crust::mark_reworked`],
+    /// which keeps a larger one); 1 where the belt covers the whole cell.
     ///
     /// The share rule gives the mass fraction of reworked lithosphere, `share`. The series rule
-    /// gives the deficit whose relative strength in the sheet, `r = 1 − (1 − S)·orogenic` with
+    /// gives the deficit whose relative strength in the sheet, `r = 1 − (1 − S)·deficit` with
     /// the fresh belt's `S` ([`super::sheet::SHEET_OROGENIC_STRENGTH`]), makes the sheet's
-    /// viscosity `∝ rⁿ` that of the reworked strip and the rest of the cell straining in series
-    /// (shortening across the belt, shear along it): the harmonic mean of their viscosities,
-    /// `r_eq⁻ⁿ = share·S⁻ⁿ + (1 − share)·r⁻ⁿ`, which the weak strip dominates. The floor of
-    /// the sheet's viscosity is left out, so for a strip on the floor this is an upper bound.
-    pub(super) fn deficit(&self, orogenic: f64) -> f64 {
+    /// viscosity `∝ rⁿ` that of the reworked strip and the unreworked rest of the cell
+    /// straining in series (shortening across the belt, shear along it): the harmonic mean of
+    /// their viscosities, `r_eq⁻ⁿ = share·S⁻ⁿ + (1 − share)`, which the weak strip dominates.
+    /// It does not depend on the cell's own deficit: the mark repeats while the cell is at the
+    /// front, and a deficit the cell already has is taken to lie in the strip first, so the
+    /// same strip is not counted again (#292). The floor of the sheet's viscosity is left out,
+    /// so for a strip on the floor this is an upper bound.
+    pub(super) fn deficit(&self) -> f64 {
         if self.share >= 1.0 {
             return 1.0;
         }
         if !self.series {
-            return self.share;
+            return self.share.max(0.0);
         }
         let fresh = super::sheet::SHEET_OROGENIC_STRENGTH;
-        let rest = (1.0 - (1.0 - fresh) * orogenic.clamp(0.0, 1.0)).max(fresh);
         let n = self.exponent;
-        let inverse =
-            self.share * math::powf(fresh, -n) + (1.0 - self.share) * math::powf(rest, -n);
+        let inverse = self.share.max(0.0) * math::powf(fresh, -n) + (1.0 - self.share.max(0.0));
         let strength = math::powf(inverse, -1.0 / n);
         ((1.0 - strength) / (1.0 - fresh)).clamp(0.0, 1.0)
     }
@@ -244,23 +245,20 @@ mod tests {
             exponent: 6.0,
         };
         // A whole cell: the full mark under both rules.
-        assert_eq!(belt(1.0, true).deficit(0.0), 1.0);
-        assert_eq!(belt(1.0, false).deficit(0.3), 1.0);
+        assert_eq!(belt(1.0, true).deficit(), 1.0);
+        assert_eq!(belt(1.0, false).deficit(), 1.0);
         // The share rule: the reworked mass fraction.
-        assert_eq!(belt(0.21, false).deficit(0.0), 0.21);
+        assert_eq!(belt(0.21, false).deficit(), 0.21);
         // The series rule: the strip dominates, ~0.90 at a share of 0.21 (4 subdivisions).
-        let series = belt(0.21, true).deficit(0.0);
+        let series = belt(0.21, true).deficit();
         assert!((series - 0.901).abs() < 1e-3, "{series}");
         // Its sheet viscosity (∝ rⁿ) is the harmonic mean of strip and rest.
         let r = |o: f64| 1.0 - 0.75 * o;
         let harmonic = 1.0 / (0.21 / r(1.0).powi(6) + 0.79 / r(0.0).powi(6));
         assert!((r(series).powi(6) / harmonic - 1.0).abs() < 1e-9);
-        // Grows with the share and with the rest's own deficit, never above 1.
-        assert!(belt(0.42, true).deficit(0.0) > series);
-        assert!(belt(0.21, true).deficit(0.5) > series);
-        assert!(belt(0.99, true).deficit(0.9) <= 1.0);
-        // No share: the rest's own deficit.
-        assert!((belt(0.0, true).deficit(0.4) - 0.4).abs() < 1e-12);
+        // Grows with the share; no share, no deficit.
+        assert!(belt(0.42, true).deficit() > series);
+        assert_eq!(belt(0.0, true).deficit(), 0.0);
     }
 
     #[test]

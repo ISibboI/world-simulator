@@ -1506,7 +1506,7 @@ fn mark_lower_plate_fronts(
             if let Some(crust) = plates[plate as usize].crust[owner.local as usize].as_mut()
                 && crust.is_continental_origin()
             {
-                crust.mark_reworked(belt.deficit(crust.orogenic));
+                crust.mark_reworked(belt.deficit());
             }
         }
     }
@@ -2782,13 +2782,13 @@ mod tests {
             owners,
             ..
         } = &mut simulation;
-        let belt = |share| deformation::ThrustBelt {
+        let belt = |share, series| deformation::ThrustBelt {
             share,
-            series: false,
+            series,
             exponent: 6.0,
         };
         for _ in 0..3 {
-            mark_lower_plate_fronts(mesh, plates, owners, &[(cell, 0)], belt(0.3));
+            mark_lower_plate_fronts(mesh, plates, owners, &[(cell, 0)], belt(0.3, false));
         }
         let marked = deficits(&simulation);
         assert_eq!(marked[0], 0.8);
@@ -2804,7 +2804,24 @@ mod tests {
             owners,
             ..
         } = &mut simulation;
-        mark_lower_plate_fronts(mesh, plates, owners, &[(cell, 0)], belt(1.0));
+        // The series rule is idempotent too: repeated marks do not count the strip again.
+        let series = belt(0.3, true);
+        for _ in 0..3 {
+            mark_lower_plate_fronts(mesh, plates, owners, &[(cell, 0)], series);
+        }
+        let marked = deficits(&simulation);
+        assert_eq!(marked[0], 0.8f64.max(series.deficit()));
+        assert!(
+            marked[1..].iter().all(|&d| d == series.deficit()),
+            "{marked:?}"
+        );
+        let Simulation {
+            mesh,
+            plates,
+            owners,
+            ..
+        } = &mut simulation;
+        mark_lower_plate_fronts(mesh, plates, owners, &[(cell, 0)], belt(1.0, false));
         assert!(deficits(&simulation).iter().all(|&d| d == 1.0));
     }
 
