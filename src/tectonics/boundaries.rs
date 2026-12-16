@@ -8,7 +8,7 @@ use glam::{DQuat, DVec3};
 use crate::isostasy::{ARC_DENSITY, SEDIMENT_ROCK_DENSITY};
 
 use super::deformation;
-use super::layers::{HeatMix, LayerMix};
+use super::layers::{HeatMix, LayerMix, Merging};
 use super::ledger::Term;
 use super::matching;
 use super::*;
@@ -195,7 +195,7 @@ impl Simulation {
         // Per receiving sample: the composition (by relative depth, #267) and the Moho
         // temperature of its incoming crust.
         let mut layers_in: HashMap<usize, (LayerMix, HeatMix)> = HashMap::default();
-        let crust_layers = params.crust_layers;
+        let crust_layers = self.layer_merging();
         // Per crust sample: incoming carbon times the incoming mass (#234).
         let mut carbon_in = vec![CrustCarbon::NONE; self.plates.len() * cell_count];
         // The formation age of the incoming oceanic crust (see `Crust::floor_birth`, #248).
@@ -320,7 +320,9 @@ impl Simulation {
                 flow.4 += scaled * density * metasediment;
                 carbon_in[to] += carbon * (scaled * density);
                 floor_in[to].add_parts(scaled, density, layers.felsic(), sea_floor);
-                let incoming = layers_in.entry(to).or_default();
+                let incoming = layers_in
+                    .entry(to)
+                    .or_insert_with(|| (LayerMix::new(crust_layers), HeatMix::default()));
                 incoming.0.add(scaled * density, &layers);
                 incoming.1.add(scaled * density, moho);
             }
@@ -334,7 +336,9 @@ impl Simulation {
             for &index in &touched {
                 let (plate, local) = (index / cell_count, index % cell_count);
                 let (outgoing, incoming, incoming_mass, _, incoming_metasediment) = flows[index];
-                let (incoming_layers, incoming_heat) = layers_in.remove(&index).unwrap_or_default();
+                let (incoming_layers, incoming_heat) = layers_in
+                    .remove(&index)
+                    .unwrap_or_else(|| (LayerMix::new(crust_layers), HeatMix::default()));
                 flows[index] = (0.0, 0.0, 0.0, 0.0, 0.0);
                 let incoming_carbon = std::mem::take(&mut carbon_in[index]);
                 let incoming_floor = std::mem::take(&mut floor_in[index]);
@@ -358,7 +362,7 @@ impl Simulation {
                         &AddedCrust {
                             thickness: incoming,
                             density: incoming_mass / incoming,
-                            layers: incoming_layers.layers(crust_layers),
+                            layers: incoming_layers.layers(),
                             metasediment: incoming_metasediment / incoming_mass.max(1e-9),
                             carbon: incoming_carbon * (1.0 / incoming_mass.max(1e-9)),
                             moho_temperature: incoming_heat.temperature(),
@@ -383,6 +387,7 @@ impl Simulation {
     /// Assigns every world cell to a plate, subducting crust at convergent boundaries and creating
     /// crust at divergent boundaries.
     pub(super) fn resolve_ownership(&mut self) -> ResolvedBoundaries {
+        let merging = self.layer_merging();
         let Self {
             mesh,
             params,
@@ -644,7 +649,10 @@ impl Simulation {
                         sediment_mass,
                         &Layers::uniform(1.0 - mafic_sediment / sediment_mass),
                         Placement::Top,
-                        MAX_LAYERS,
+                        Merging {
+                            k: MAX_LAYERS,
+                            ..merging
+                        },
                     );
                 }
                 additions.push(CrustAddition {
@@ -881,15 +889,7 @@ impl Simulation {
                 template
             } else {
                 // A single-cell hole is surrounded by the plate.
-                heal_gap(
-                    mesh,
-                    plate,
-                    template,
-                    local,
-                    true,
-                    gap_statistics,
-                    params.crust_layers,
-                )
+                heal_gap(mesh, plate, template, local, true, gap_statistics, merging)
             });
         }
 
@@ -975,7 +975,7 @@ impl Simulation {
                         params.breakup_thickness,
                         time,
                         params.rift_fabric,
-                        params.crust_layers,
+                        merging,
                     )
                 {
                     gap_statistics.stretched_cells += 1;
@@ -1033,7 +1033,7 @@ impl Simulation {
                             local,
                             true,
                             gap_statistics,
-                            params.crust_layers,
+                            merging,
                         ));
                     } else {
                         // Away from other plates, uncovered area without crust around it in the
@@ -1066,7 +1066,7 @@ impl Simulation {
                         local,
                         interior,
                         gap_statistics,
-                        params.crust_layers,
+                        merging,
                     ));
                 }
                 queue.push_back(neighbor);
@@ -1222,7 +1222,7 @@ impl Simulation {
         let mut first_seen: Vec<bool> = Vec::new();
         let mut seen: HashSet<Ownership> = HashSet::default();
         let max_thickness = self.params.max_crust_thickness;
-        let layers = self.params.crust_layers;
+        let layers = self.layer_merging();
         let band_rings = deformation::band_rings(
             self.params.collision_band_width,
             self.params.planet_radius * self.mesh.mean_edge_angle(),
@@ -1789,8 +1789,9 @@ fn stretch_rift_marking(
     breakup_thickness: f64,
     time: f64,
     fabric: f64,
-    layers: usize,
+    layers: impl Into<Merging>,
 ) -> bool {
+    let layers = layers.into();
     // Donors with their ring, in ring order (deterministic).
     let mut donors = Vec::new();
     let mut seen = vec![local];
@@ -1847,7 +1848,7 @@ fn stretch_rift_marking(
         return false;
     }
     let (mut thickness, mut mass, mut sediment) = (0.0, 0.0, 0.0);
-    let (mut composition, mut heat) = (LayerMix::default(), HeatMix::default());
+    let (mut composition, mut heat) = (LayerMix::new(layers), HeatMix::default());
     let (mut metasediment, mut cohort) = (0.0, [0.0; 2]);
     let (mut carbonate, mut mafic) = (0.0, 0.0);
     let mut carbon = CrustCarbon::NONE;
@@ -1906,7 +1907,7 @@ fn stretch_rift_marking(
         floor_birth: floor.birth(),
         excess_melt: floor.excess(),
         sediment,
-        layers: composition.layers(layers),
+        layers: composition.layers(),
         moho_temperature: heat.temperature(),
         metasediment: metasediment / mass.max(1e-9),
         orogeny: NO_OROGENY,
@@ -1955,8 +1956,9 @@ fn heal_gap(
     local: u32,
     interior: bool,
     statistics: &mut GapStatistics,
-    layers: usize,
+    layers: impl Into<Merging>,
 ) -> Ownership {
+    let layers = layers.into();
     let own = Ownership {
         plate: parent.plate,
         local,
@@ -1985,7 +1987,7 @@ fn heal_gap(
     // given (see `FloorMix`).
     let share = 1.0 / (neighbors.len() + 1) as f64;
     let (mut thickness, mut mass, mut sediment) = (0.0, 0.0, 0.0);
-    let (mut composition, mut heat) = (LayerMix::default(), HeatMix::default());
+    let (mut composition, mut heat) = (LayerMix::new(layers), HeatMix::default());
     let (mut metasediment, mut cohort) = (0.0, [0.0; 2]);
     let (mut carbonate, mut mafic) = (0.0, 0.0);
     let mut carbon = CrustCarbon::NONE;
@@ -2029,7 +2031,7 @@ fn heal_gap(
         floor_birth: floor.birth(),
         excess_melt: floor.excess(),
         sediment,
-        layers: composition.layers(layers),
+        layers: composition.layers(),
         moho_temperature: heat.temperature(),
         metasediment: metasediment / mass.max(1e-9),
         orogeny: NO_OROGENY,
