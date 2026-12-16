@@ -70,3 +70,15 @@ web-sys = { version = "0.3.107", features = [
     "WorkerOptions",
     "WorkerType",
 ] }
+
+# Tests run optimised (#294): the simulation-based tests run about 8x faster at opt-level 1 than
+# unoptimised, which far outweighs the longer compile (about twice as long on a cold cache, a few
+# seconds more for the crate alone). Dependencies must be optimised too: with only the crate at
+# opt-level 1 the tests were 3x slower (probably generic code shared from the unoptimised
+# dependencies), and dependencies at opt-level 3 were not faster. Measurements: notes/issue-294/.
+# Debug assertions and overflow checks stay on (inherited from `dev`). Only line tables as debug
+# information: backtraces keep file and line, the build is smaller and links faster.
+# `cargo build`/`cargo run` (the `dev` profile) are unchanged.
+[profile.test]
+opt-level = 1
+debug = "line-tables-only"

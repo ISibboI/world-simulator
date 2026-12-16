@@ -54,7 +54,7 @@ const SWELL_LITHOSPHERE_THICKNESS: f64 = 100e3;
 /// Dilatation rate (1/s) from which stretching marks the extension fabric ([`Crust::rifted`]):
 /// rifts stretch at 10⁻¹⁵–10⁻¹⁴ s⁻¹ (3–30% per Myr); slower creep of the sheet, which
 /// oscillates in sign, would otherwise add up to a fabric everywhere over the healing time.
-const RIFT_FABRIC_MIN_RATE: f64 = 1e-15;
+pub(super) const RIFT_FABRIC_MIN_RATE: f64 = 1e-15;
 
 /// Gravitational acceleration (m/s²).
 const SWELL_GRAVITY: f64 = 9.81;
@@ -113,6 +113,21 @@ pub struct SheetParams {
     pub tolerance: f64,
     /// Most conjugate-gradient iterations per step.
     pub max_iterations: usize,
+    /// Shortening rate (1/s) from which shortening adds to the thermotectonic deficit of
+    /// continental lithosphere ([`Crust::orogenic`], #230), by the sheet and in collision bands
+    /// (with `TectonicParams::collision_orogeny_strain`); 0 marks shortening at any rate. Like
+    /// the rift fabric ([`RIFT_FABRIC_MIN_RATE`]), only where the deformation localises: the
+    /// sheet's reference strain rate, above which power-law creep softens. Slower shortening
+    /// thickens the lid; it weakens the lithosphere through the thickened crust (see
+    /// [`Simulation::sheet_strength`]) and is outpaced by the healing (ε̇·τ < 1 below
+    /// ~1.6 × 10⁻¹⁶ s⁻¹; removal of thickened lithosphere needs thickening faster than
+    /// diffusion stabilises it: Conrad & Molnar 1997; Molnar, Houseman & Conrad 1998). The
+    /// sheet's slow creep also oscillates in sign and would add up to a deficit everywhere.
+    pub orogenic_min_rate: f64,
+    /// Whether the strain-rate estimate rejects ill-conditioned neighbourhoods (#230): a
+    /// sample whose neighbours in the plate lie nearly on a line has no strain rate across
+    /// it (0 restores the old, absolute test, which let such samples reach 10⁻¹⁰ s⁻¹).
+    pub strain_conditioning: bool,
 }
 
 impl Default for SheetParams {
@@ -135,6 +150,8 @@ impl Default for SheetParams {
             fronts: 2,
             tolerance: 1e-3,
             max_iterations: 200,
+            orogenic_min_rate: RIFT_FABRIC_MIN_RATE,
+            strain_conditioning: true,
         }
     }
 }
@@ -149,6 +166,10 @@ impl SheetParams {
             }
             "fronts" => {
                 self.fronts = value.clamp(0.0, 2.0) as u8;
+                return Ok(());
+            }
+            "strain_conditioning" => {
+                self.strain_conditioning = value != 0.0;
                 return Ok(());
             }
             "max_iterations" => {
@@ -169,6 +190,7 @@ impl SheetParams {
             "split_speed" => &mut self.split_speed,
             "split_time" => &mut self.split_time,
             "tolerance" => &mut self.tolerance,
+            "orogenic_min_rate" => &mut self.orogenic_min_rate,
             _ => anyhow::bail!("unknown sheet parameter {name}"),
         };
         *field = value;
@@ -563,6 +585,20 @@ fn gradient(
     Some(e1 * g.x + e2 * g.y)
 }
 
+/// Whether the normal matrix `xx` (Σ x xᵀ over the neighbour offsets, m²) of a least-squares
+/// gradient determines it in every direction: with `relative`, its determinant is at least
+/// 0.1 of that of neighbours spread evenly (the test of [`gradient`]); neighbours nearly on a
+/// line leave the gradient across the line undetermined, so a velocity difference along it
+/// would give an arbitrarily large strain rate. Without `relative`, the old absolute test.
+fn well_conditioned(xx: DMat2, relative: bool) -> bool {
+    if relative {
+        let trace = xx.x_axis.x + xx.y_axis.y;
+        xx.determinant() >= 0.1 * 0.25 * trace * trace
+    } else {
+        xx.determinant().abs() >= 1e-6
+    }
+}
+
 /// One node of the linear system: a crust sample that is weak (two unknowns) or a rigid sample
 /// at the edge of its block (its velocity follows the block's rotation).
 #[derive(Clone, Copy)]
@@ -688,6 +724,15 @@ impl Simulation {
             let cell = boundary.cell as usize;
             if boundary.kind != BoundaryKind::Ridge {
                 force[cell] += self.boundary_force(boundary);
+            }
+            // Trench suction on the overriding plate and its resistance (#273).
+            if let Some(suction) = self.trench_suction(boundary) {
+                for (cell, d, pull, k) in suction.per_cell(&self.mesh) {
+                    let r = self.mesh.vertex(cell);
+                    let mantle = balance.mantle_velocity[cell as usize];
+                    let speed = (velocity(boundary.other, r) - mantle).dot(d);
+                    force[cell as usize] += d * (pull - k * speed);
+                }
             }
             let (resistance, bending) = self.slab_resistances(boundary);
             if resistance > 0.0 {
@@ -1492,7 +1537,7 @@ impl Simulation {
                         vx += DMat2::from_cols(dv * dx.x, dv * dx.y);
                         count += 1;
                     }
-                    if count < 2 || xx.determinant().abs() < 1e-6 {
+                    if count < 2 || !well_conditioned(xx, sheet.strain_conditioning) {
                         continue;
                     }
                     let g = vx * xx.inverse();
@@ -1646,6 +1691,7 @@ impl Simulation {
         let max_thickness = self.params.max_crust_thickness;
         let layers = self.layer_merging();
         let rift_fabric = self.params.rift_fabric;
+        let orogenic_min_rate = self.params.sheet.orogenic_min_rate;
         let mut shortening_total = (0.0, 0.0);
         let (mut moved, mut change) = (0.0, 0.0);
         // Scratch per local vertex, reset after each use.
@@ -1749,15 +1795,18 @@ impl Simulation {
                                 new.mark_extension(strain * rift_fabric);
                             }
                         } else if new.is_continental_origin() {
-                            // Shortening deforms it: orogenic in proportion to the strain.
                             let shortening = -strain;
                             shortening_total.0 += shortening;
                             if old.rifted >= events::WEAK_BELT_THRESHOLD {
                                 shortening_total.1 += shortening;
                             }
-                            new.orogenic = (new.orogenic + shortening).min(1.0);
-                            if shortening > 1e-3 {
-                                new.orogeny = time;
+                            // Shortening where it localises reworks the lithosphere: a
+                            // thermotectonic deficit in proportion to the strain.
+                            if -(plate.sheet.dilatation[v] as f64) >= orogenic_min_rate {
+                                new.orogenic = (new.orogenic + shortening).min(1.0);
+                                if shortening > 1e-3 {
+                                    new.orogeny = time;
+                                }
                             }
                         }
                     }
@@ -2297,6 +2346,61 @@ mod tests {
         let rifted = run(3e-15);
         assert!(rifted > 0.2 && rifted <= 1.0, "{rifted}");
         assert_eq!(run(3e-16), 0.0);
+    }
+
+    #[test]
+    fn fast_shortening_adds_a_deficit_but_creep_does_not() {
+        // Converging towards the centre of plate 0; the dilatation rate is set directly (#230).
+        let run = |rate: f64, min_rate: f64| {
+            let centre = DVec3::new(0.3, 0.4, 0.8).normalize();
+            let mut simulation = with_velocity(|r| (centre - r) * 0.005);
+            simulation.params.sheet.fronts = 0;
+            simulation.params.sheet.orogenic_min_rate = min_rate;
+            for crust in simulation.plates[0].crust.iter_mut().flatten() {
+                crust.orogenic = 0.0;
+            }
+            simulation.plates[0].sheet.dilatation.fill(-rate as f32);
+            for _ in 0..5 {
+                simulation.transport_crust(1.0);
+            }
+            simulation.plates[0]
+                .crust
+                .iter()
+                .flatten()
+                .filter(|c| c.is_continental_origin())
+                .map(|c| c.orogenic)
+                .fold(0.0, f64::max)
+        };
+        let default = SheetParams::default().orogenic_min_rate;
+        // 3 × 10⁻¹⁵ s⁻¹ for 5 Myr: a strain of ~0.5.
+        let fast = run(3e-15, default);
+        assert!(fast > 0.2 && fast <= 1.0, "{fast}");
+        assert_eq!(run(3e-16, default), 0.0);
+        // Without the threshold, creep adds its strain too (the old behaviour).
+        assert!(run(3e-16, 0.0) > 0.02);
+    }
+
+    #[test]
+    fn strain_rates_need_neighbours_spread_in_two_directions() {
+        // #230: two neighbours nearly on a line (opposite each other) leave the gradient across
+        // the line undetermined; the old absolute test (m⁴) accepted them.
+        let spacing = 110e3;
+        let normal = |offsets: &[DVec2]| {
+            offsets
+                .iter()
+                .fold(DMat2::ZERO, |m, &x| m + DMat2::from_cols(x * x.x, x * x.y))
+        };
+        let at = |degrees: f64| {
+            let (sin, cos) = crate::math::sin_cos(degrees.to_radians());
+            DVec2::new(cos, sin) * spacing
+        };
+        let line = normal(&[at(0.0), at(179.9)]);
+        assert!(!well_conditioned(line, true));
+        assert!(well_conditioned(line, false));
+        assert!(well_conditioned(normal(&[at(0.0), at(60.0)]), true));
+        assert!(well_conditioned(normal(&[at(0.0), at(120.0)]), true));
+        let hexagon: Vec<DVec2> = (0..6).map(|k| at(60.0 * k as f64)).collect();
+        assert!(well_conditioned(normal(&hexagon), true));
     }
 
     #[test]
