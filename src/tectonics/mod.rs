@@ -1331,9 +1331,11 @@ impl Simulation {
     /// [`Simulation::next_substep`] for every substep and [`Simulation::end_step`]. Between these
     /// parts the state is consistent, but the time is part-way through the step.
     pub fn begin_step(&mut self, dt: f64) -> TectonicStep {
-        let mantle_velocity = self
-            .mantle
-            .velocities(&self.mesh, self.params.planet_radius);
+        let mantle_velocity = self.mantle.velocities(
+            &self.mesh,
+            self.params.planet_radius,
+            self.coupling().plume_speed,
+        );
         self.update_plate_velocities(&mantle_velocity);
         self.deform_plates(dt);
         // The farthest any cell moves (a small plate turning about a pole inside it moves its

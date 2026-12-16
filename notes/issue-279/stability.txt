@@ -1,0 +1,111 @@
+agent-scratch/runs/base
+  seed-0   exit    0 t   1000  max mean    3.5  max rms    3.8  max deform rms   3.89  unconverged    0  
+  seed-1   exit    0 t   1000  max mean    3.9  max rms    4.8  max deform rms   1.23  unconverged    0  
+  seed-2   exit    0 t   1000  max mean    3.1  max rms    3.8  max deform rms   0.82  unconverged    0  
+  seed-3   exit    0 t   1000  max mean    3.5  max rms    3.9  max deform rms   2.59  unconverged    0  
+  seed-4   exit    0 t   1000  max mean    3.3  max rms    3.7  max deform rms   1.26  unconverged    0  
+  seed-5   exit    0 t   1000  max mean    3.7  max rms    4.2  max deform rms   1.44  unconverged    0  
+  seed-6   exit    0 t   1000  max mean    3.8  max rms    4.2  max deform rms   1.43  unconverged    0  
+  seed-7   exit    0 t   1000  max mean    3.6  max rms    4.3  max deform rms   1.29  unconverged    0  
+  seed-8   exit    0 t   1000  max mean    3.2  max rms    4.1  max deform rms   1.42  unconverged    0  
+  seed-9   exit    0 t   1000  max mean    3.4  max rms    4.1  max deform rms   1.31  unconverged    0  
+  seed-10  exit    0 t   1000  max mean    3.5  max rms    4.0  max deform rms   1.21  unconverged    0  
+  seed-11  exit    0 t   1000  max mean    3.7  max rms    4.2  max deform rms   1.93  unconverged    0  
+  seed-12  exit    0 t   1000  max mean    4.0  max rms    4.1  max deform rms   2.41  unconverged    0  
+  seed-13  exit    0 t   1000  max mean    3.8  max rms    4.3  max deform rms   2.58  unconverged    0  
+  seed-14  exit    0 t   1000  max mean    3.5  max rms    3.9  max deform rms   2.25  unconverged    0  
+  seed-15  exit    0 t   1000  max mean    3.7  max rms    4.2  max deform rms   1.21  unconverged    0  
+  unstable: 0 of 16 seeds with output (seeds without an output directory hung or never ran)
+agent-scratch/runs/derived
+  seed-0   exit    - t    200  max mean   10.1  max rms   13.6  max deform rms  21.28  unconverged    1  UNSTABLE
+  seed-1   exit    0 t   1000  max mean   24.5  max rms   61.2  max deform rms  59.98  unconverged   16  UNSTABLE
+  seed-2   exit    0 t   1000  max mean   30.4  max rms   53.2  max deform rms  28.59  unconverged   16  UNSTABLE
+  seed-3   exit    0 t   1000  max mean   19.4  max rms   23.1  max deform rms  14.33  unconverged    5  UNSTABLE
+  seed-4   exit    0 t   1000  max mean   12.0  max rms   17.6  max deform rms  14.67  unconverged    8  UNSTABLE
+  seed-5   exit    0 t   1000  max mean    8.2  max rms   15.0  max deform rms  22.64  unconverged    8  UNSTABLE
+  seed-6   exit    - t    350  max mean   15.1  max rms   17.1  max deform rms  14.34  unconverged    6  UNSTABLE
+  seed-7   exit    0 t   1000  max mean   14.1  max rms   22.1  max deform rms  25.13  unconverged    2  UNSTABLE
+  seed-8   exit    0 t   1000  max mean    6.2  max rms    8.2  max deform rms   6.63  unconverged    1  
+  seed-9   exit    0 t   1000  max mean   16.5  max rms   29.0  max deform rms  48.00  unconverged    3  UNSTABLE
+  seed-10  exit    0 t   1000  max mean    7.8  max rms   10.2  max deform rms  10.20  unconverged   12  UNSTABLE
+  seed-11  exit    0 t   1000  max mean    7.1  max rms    7.6  max deform rms   8.32  unconverged    4  
+  seed-12  exit    0 t   1000  max mean    8.9  max rms   10.5  max deform rms  15.32  unconverged   11  UNSTABLE
+  seed-13  exit    0 t   1000  max mean   12.0  max rms    9.2  max deform rms  16.30  unconverged   11  UNSTABLE
+  seed-14  exit    0 t   1000  max mean   51.0  max rms   89.2  max deform rms 198.68  unconverged    7  UNSTABLE
+  seed-15  exit    0 t   1000  max mean   28.3  max rms   43.6  max deform rms 102.61  unconverged    3  UNSTABLE
+  unstable: 14 of 16 seeds with output (seeds without an output directory hung or never ran)
+agent-scratch/runs/fixed1600-derived
+  seed-0   exit    0 t    500  max mean   58.6  max rms   97.9  max deform rms 340.96  unconverged   94  UNSTABLE
+  seed-1   exit    0 t    500  max mean  103.7  max rms  107.4  max deform rms  46.64  unconverged   94  UNSTABLE
+  seed-2   exit    0 t    500  max mean   58.5  max rms   64.4  max deform rms 185.13  unconverged   24  UNSTABLE
+  seed-3   exit    0 t    500  max mean   19.3  max rms   27.4  max deform rms  16.49  unconverged   20  UNSTABLE
+  seed-5   exit    0 t    500  max mean   28.2  max rms   43.1  max deform rms  27.74  unconverged   38  UNSTABLE
+  seed-6   exit    0 t    500  max mean   27.4  max rms   35.8  max deform rms  36.02  unconverged   58  UNSTABLE
+  unstable: 6 of 6 seeds with output (seeds without an output directory hung or never ran)
+agent-scratch/runs/sweep-base-1550
+  seed-0   exit    0 t    300  max mean    3.5  max rms    3.9  max deform rms   2.32  unconverged    0  
+  seed-1   exit    0 t    300  max mean    3.4  max rms    3.5  max deform rms   1.03  unconverged    0  
+  seed-2   exit    0 t    300  max mean    3.6  max rms    4.3  max deform rms   0.93  unconverged    0  
+  seed-3   exit    0 t    300  max mean    3.1  max rms    3.5  max deform rms   0.85  unconverged    0  
+  unstable: 0 of 4 seeds with output (seeds without an output directory hung or never ran)
+agent-scratch/runs/sweep-derived-1450
+  seed-0   exit    0 t    300  max mean    4.9  max rms    5.7  max deform rms   2.42  unconverged    0  
+  seed-1   exit    0 t    300  max mean    5.8  max rms    6.0  max deform rms   4.24  unconverged    0  
+  seed-2   exit    0 t    300  max mean    5.5  max rms    5.6  max deform rms   4.52  unconverged    0  
+  seed-3   exit    0 t    300  max mean    4.7  max rms    5.2  max deform rms   1.86  unconverged    0  
+  unstable: 0 of 4 seeds with output (seeds without an output directory hung or never ran)
+agent-scratch/runs/sweep-derived-1550
+  seed-0   exit    0 t    300  max mean    6.8  max rms    8.6  max deform rms   7.25  unconverged    5  
+  seed-1   exit    0 t    300  max mean    7.4  max rms    7.3  max deform rms   7.28  unconverged    6  
+  seed-2   exit    0 t    300  max mean    5.3  max rms    6.0  max deform rms   6.22  unconverged    7  
+  seed-3   exit    0 t    300  max mean    5.3  max rms    6.4  max deform rms   6.07  unconverged    1  
+  unstable: 0 of 4 seeds with output (seeds without an output directory hung or never ran)
+agent-scratch/runs/sweep-classical-1550
+  seed-0   exit    0 t    300  max mean    7.7  max rms    8.1  max deform rms  12.89  unconverged   12  UNSTABLE
+  seed-1   exit    0 t    300  max mean    8.8  max rms    8.2  max deform rms   8.36  unconverged    8  
+  seed-2   exit    0 t    300  max mean    5.1  max rms    5.7  max deform rms   6.93  unconverged    7  
+  seed-3   exit    0 t    300  max mean  105.0  max rms  115.3  max deform rms 280.87  unconverged    7  UNSTABLE
+  unstable: 2 of 4 seeds with output (seeds without an output directory hung or never ran)
+agent-scratch/runs/sweep-e140-1550
+  seed-0   exit    0 t    300  max mean    4.2  max rms    4.5  max deform rms   2.89  unconverged    0  
+  seed-1   exit    0 t    300  max mean    4.1  max rms    4.3  max deform rms   2.66  unconverged    0  
+  seed-2   exit    0 t    300  max mean    3.0  max rms    4.1  max deform rms   1.94  unconverged    0  
+  seed-3   exit    0 t    300  max mean    3.5  max rms    3.7  max deform rms   1.51  unconverged    0  
+  unstable: 0 of 4 seeds with output (seeds without an output directory hung or never ran)
+agent-scratch/runs/sweep-e480-1550
+  seed-0   exit  101 t    100  max mean  140.5  max rms  130.0  max deform rms 245.00  unconverged   81  UNSTABLE
+  seed-1   exit    - t    150  max mean   57.8  max rms  109.9  max deform rms  90.08  unconverged  122  UNSTABLE
+  seed-2   exit    0 t    300  max mean   36.2  max rms   42.3  max deform rms  27.86  unconverged  164  UNSTABLE
+  seed-3   exit    - t    100  max mean    8.6  max rms   14.1  max deform rms   9.49  unconverged   44  UNSTABLE
+  unstable: 4 of 4 seeds with output (seeds without an output directory hung or never ran)
+agent-scratch/runs/sweep-water03-1550
+  seed-0   exit    0 t    300  max mean    4.6  max rms    4.3  max deform rms   3.49  unconverged    0  
+  seed-1   exit    0 t    300  max mean    4.4  max rms    4.7  max deform rms   2.81  unconverged    0  
+  seed-2   exit    0 t    300  max mean    3.8  max rms    4.3  max deform rms   2.46  unconverged    0  
+  seed-3   exit    0 t    300  max mean    4.0  max rms    4.0  max deform rms   2.63  unconverged    0  
+  unstable: 0 of 4 seeds with output (seeds without an output directory hung or never ran)
+agent-scratch/runs/pt/derived
+  seed-0   exit    0 t   1000  max mean   26.3  max rms   42.1  max deform rms  54.87  unconverged    8  UNSTABLE
+  seed-1   exit    0 t   1000  max mean   15.8  max rms   26.2  max deform rms  45.49  unconverged   18  UNSTABLE
+  seed-2   exit    0 t   1000  max mean   12.3  max rms   11.5  max deform rms  11.05  unconverged    3  UNSTABLE
+  seed-3   exit    0 t   1000  max mean   14.9  max rms   14.1  max deform rms  11.58  unconverged    4  UNSTABLE
+  seed-5   exit    0 t   1000  max mean   18.6  max rms   15.5  max deform rms  29.61  unconverged    5  UNSTABLE
+  seed-6   exit    0 t   1000  max mean   19.7  max rms   22.5  max deform rms  82.26  unconverged    9  UNSTABLE
+  seed-7   exit    0 t   1000  max mean   17.2  max rms   19.6  max deform rms  13.07  unconverged    4  UNSTABLE
+  seed-8   exit    0 t   1000  max mean   14.5  max rms   14.0  max deform rms   9.69  unconverged    6  
+  seed-10  exit    0 t   1000  max mean   13.2  max rms   12.4  max deform rms  14.10  unconverged    1  UNSTABLE
+  seed-11  exit    0 t   1000  max mean   13.6  max rms   17.8  max deform rms  12.16  unconverged    6  UNSTABLE
+  seed-12  exit    - t    100  max mean   18.4  max rms   17.8  max deform rms  20.23  unconverged    6  UNSTABLE
+  seed-13  exit    0 t   1000  max mean   19.3  max rms   20.7  max deform rms  16.91  unconverged    8  UNSTABLE
+  seed-14  exit    0 t   1000  max mean   14.7  max rms   13.8  max deform rms   9.78  unconverged    1  
+  unstable: 11 of 13 seeds with output (seeds without an output directory hung or never ran)
+agent-scratch/runs/pt/fixed1600-derived
+  seed-0   exit    0 t    500  max mean  154.1  max rms  139.2  max deform rms 141.78  unconverged   55  UNSTABLE
+  seed-1   exit    0 t    500  max mean  138.0  max rms  149.9  max deform rms 248.88  unconverged   75  UNSTABLE
+  seed-2   exit  101 t    450  max mean   19.2  max rms   20.8  max deform rms  15.99  unconverged   12  UNSTABLE
+  seed-3   exit    - t    200  max mean   51.9  max rms   68.0  max deform rms  23.27  unconverged   46  UNSTABLE
+  seed-4   exit    0 t    500  max mean   48.3  max rms   40.8  max deform rms 248.35  unconverged   53  UNSTABLE
+  seed-5   exit    - t    350  max mean   30.5  max rms   57.4  max deform rms  43.28  unconverged   36  UNSTABLE
+  seed-6   exit    0 t    500  max mean   32.9  max rms   41.3  max deform rms  30.99  unconverged   70  UNSTABLE
+  seed-7   exit  101 t     50  max mean 1260.3  max rms 1164.3  max deform rms 2186.06  unconverged   10  UNSTABLE
+  unstable: 8 of 8 seeds with output (seeds without an output directory hung or never ran)
