@@ -1,0 +1,20 @@
+# cargo-nextest (https://nexte.st), used by the `Rust test` job in CI. Locally, plain
+# `cargo test` works as before; `cargo nextest run --all-features` gives per-test times.
+
+[profile.default]
+# Report tests that take longer than this as slow (they still pass).
+slow-timeout = { period = "30s" }
+
+[profile.ci]
+slow-timeout = { period = "30s" }
+# Run every test, so that one failure does not hide others.
+fail-fast = false
+# At the end, list the slow tests with their times (besides failures).
+final-status-level = "slow"
+# Output of failing tests at the end, where it is easy to find in the log.
+failure-output = "final"
+
+[profile.ci.junit]
+# target/nextest/ci/junit.xml: the time of every test, uploaded as an artifact and summarised
+# on the run's page.
+path = "junit.xml"
