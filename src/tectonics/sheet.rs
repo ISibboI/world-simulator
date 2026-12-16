@@ -404,6 +404,10 @@ pub struct SheetStatistics {
     pub vacated: u64,
     pub grown: u64,
     pub splits: u64,
+    /// Correlation of the deformation velocities of the last solve with the solve before, and
+    /// the ratio of their RMS (new / old; diagnostics, #297).
+    pub lag_correlation: f64,
+    pub lag_ratio: f64,
     /// Most transport sub-cycles of a substep in the current step.
     pub transport_cycles: usize,
     /// Wall time (s) spent in the solve and in the transport so far.
@@ -1463,6 +1467,10 @@ impl Simulation {
         let split_speed = sheet.split_speed / 100.0 / (SECONDS_PER_MYR / 1e6);
         let min_block = (params.events.min_plate_area * cell_count as f64).ceil() as usize;
         let (mut speed_sum, mut speed_max, mut speed_count) = (0.0f64, 0.0f64, 0usize);
+        let mut lag = (0.0f64, 0.0f64, 0.0f64);
+        // The fastest weak sample (diagnostics, #297): plate, its samples, viscosity, crust
+        // thickness, continental, force over drag (cm/yr), last strain rate.
+        let mut fastest = (0usize, 0usize, 0.0f64, 0.0f64, false, 0.0f64, 0.0f32);
         // Blocks per plate, in order.
         let mut plate_blocks: Vec<Vec<usize>> = vec![Vec::new(); plate_count];
         for (index, block) in blocks.iter().enumerate() {
@@ -1506,6 +1514,18 @@ impl Simulation {
                 if w.weak[i] {
                     let speed = u.length();
                     speed_sum += speed * speed;
+                    if speed > speed_max {
+                        let crust = self.plates[p].crust[local as usize].expect("samples");
+                        fastest = (
+                            p,
+                            w.samples.len(),
+                            w.viscosity[i],
+                            crust.thickness,
+                            crust.is_continental_origin(),
+                            w.force[i].length() / w.drag[i] * 100.0 * (SECONDS_PER_MYR / 1e6),
+                            self.plates[p].sheet.strain_rate[local as usize],
+                        );
+                    }
                     speed_max = speed_max.max(speed);
                     speed_count += 1;
                 }
@@ -1573,6 +1593,18 @@ impl Simulation {
             }
             let rotation = self.plates[p].rotation;
             let plate = &mut self.plates[p];
+            // How the new deformation (relative to the torque balance's rotation, m/s)
+            // compares with the last step's (#297): an explicit, lagged coupling that is
+            // unstable flips the sign from step to step.
+            for (i, &local) in w.samples.iter().enumerate() {
+                let r = mesh.vertex(local);
+                let old = plate.sheet.velocity[local as usize] / to_rad_per_myr
+                    + plate.sheet.frame.cross(r);
+                let new = velocity[i] + frame.cross(r);
+                lag.0 += old.dot(new);
+                lag.1 += old.length_squared();
+                lag.2 += new.length_squared();
+            }
             plate.angular_velocity += rotation * frame * (SECONDS_PER_MYR / radius);
             // Velocities are non-zero only at the active samples, strain rates only at the
             // strained ones: clear the last step's, then set the new ones.
@@ -1635,6 +1667,19 @@ impl Simulation {
             0.0
         };
         statistics.max_speed = speed_max * 100.0 * (SECONDS_PER_MYR / 1e6);
+        statistics.lag_correlation = lag.0 / (lag.1 * lag.2).sqrt().max(f64::MIN_POSITIVE);
+        statistics.lag_ratio = (lag.2 / lag.1.max(f64::MIN_POSITIVE)).sqrt();
+        tracing::debug!(
+            time = self.time,
+            plate = fastest.0,
+            samples = fastest.1,
+            viscosity = fastest.2,
+            thickness = fastest.3,
+            continental = fastest.4,
+            force_over_drag = fastest.5,
+            strain_rate = fastest.6,
+            "Fastest weak sample of the sheet"
+        );
         statistics.solve_seconds += start.elapsed().as_secs_f64();
         self.sheet_statistics = statistics;
         self.update_sheet_statistics();
@@ -1741,7 +1786,7 @@ impl Simulation {
                 outflow[from as usize] = 0.0;
             }
             // Bounded by the speed limit (see `Simulation::check_speed_limit`): a sample's
-            // outflow per substep is at most ~60 at 100 cm/yr and 1 Myr steps.
+            // outflow per substep is at most ~600 at 1000 cm/yr and 1 Myr steps.
             assert!(
                 largest.is_finite() && largest < 0.5 * MAX_TRANSPORT_CYCLES as f64,
                 "the sheet's transport would take {largest:.3e} / 0.5 sub-cycles at t = {:.2} \

@@ -394,8 +394,11 @@ pub struct TectonicParams {
     pub max_substep_movement: f64,
     /// Fastest motion of the lithosphere (cm/yr; plate rotation or deformation of the sheet)
     /// that a run accepts (#297): beyond it the run stops with an error instead of taking ever
-    /// more substeps and transport cycles (both grow with the speed, without bound). Earth's
-    /// fastest plates move at ~10–25 cm/yr; 0 disables the check.
+    /// more substeps and transport cycles (both grow with the speed, without bound; at the
+    /// limit a 1 Myr step takes ~200 substeps). Earth's fastest plates move at ~10–25 cm/yr,
+    /// but single samples of the sheet (slivers, edges) and small plates spinning about a
+    /// nearby pole reach ~70 cm/yr in stable runs, so the limit only catches runaways: 10 m/yr,
+    /// a cell spacing in ~10 kyr. 0 disables the check (not the one for non-finite speeds).
     pub speed_limit: f64,
     /// Deformation of the plates (non-rigid plates, see [`sheet`]).
     pub sheet: SheetParams,
@@ -482,7 +485,7 @@ impl Default for TectonicParams {
             segment_radius: 500e3,
             polarity_flip_time: 3.0,
             max_substep_movement: 0.5,
-            speed_limit: 100.0,
+            speed_limit: 1000.0,
             sheet: SheetParams::default(),
             breakup: BreakupParams::default(),
         }
@@ -1365,6 +1368,13 @@ impl Simulation {
             rotation,
             deformation,
             last_transport_cycles = self.sheet_statistics.transport_cycles,
+            sheet_rms = self.sheet_statistics.rms_speed,
+            sheet_max = self.sheet_statistics.max_speed,
+            lag_correlation = self.sheet_statistics.lag_correlation,
+            lag_ratio = self.sheet_statistics.lag_ratio,
+            iterations = self.sheet_statistics.iterations,
+            residual = self.sheet_statistics.residual,
+            weak = self.sheet_statistics.weak_samples,
             "Tectonic step (fastest rotation and deformation in cm/yr)"
         );
         self.sheet_statistics.transport_cycles = 0;
