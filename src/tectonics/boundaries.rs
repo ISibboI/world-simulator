@@ -8,7 +8,7 @@ use glam::{DQuat, DVec3};
 use crate::isostasy::{ARC_DENSITY, SEDIMENT_ROCK_DENSITY};
 
 use super::deformation;
-use super::layers::{ELEMENTS, HeatMix, LayerMix};
+use super::layers::{ELEMENTS, HeatMix, LayerMix, Merging};
 use super::ledger::Term;
 use super::matching;
 use super::*;
@@ -200,7 +200,7 @@ impl Simulation {
         // Per receiving sample: the composition (by relative depth, #267) and the Moho
         // temperature of its incoming crust.
         let mut layers_in: HashMap<usize, (LayerMix, HeatMix)> = HashMap::default();
-        let crust_layers = params.crust_layers;
+        let crust_layers = self.layer_merging();
         // Per crust sample: incoming carbon times the incoming mass (#234).
         let mut carbon_in = vec![CrustCarbon::NONE; self.plates.len() * cell_count];
         // The formation age of the incoming oceanic crust (see `Crust::floor_birth`, #248).
@@ -325,7 +325,9 @@ impl Simulation {
                 flow.4 += scaled * density * metasediment;
                 carbon_in[to] += carbon * (scaled * density);
                 floor_in[to].add_parts(scaled, density, layers.felsic(), sea_floor);
-                let incoming = layers_in.entry(to).or_default();
+                let incoming = layers_in
+                    .entry(to)
+                    .or_insert_with(|| (LayerMix::new(crust_layers), HeatMix::default()));
                 incoming.0.add(scaled * density, &layers);
                 incoming.1.add(scaled * density, moho);
             }
@@ -339,7 +341,9 @@ impl Simulation {
             for &index in &touched {
                 let (plate, local) = (index / cell_count, index % cell_count);
                 let (outgoing, incoming, incoming_mass, _, incoming_metasediment) = flows[index];
-                let (incoming_layers, incoming_heat) = layers_in.remove(&index).unwrap_or_default();
+                let (incoming_layers, incoming_heat) = layers_in
+                    .remove(&index)
+                    .unwrap_or_else(|| (LayerMix::new(crust_layers), HeatMix::default()));
                 flows[index] = (0.0, 0.0, 0.0, 0.0, 0.0);
                 let incoming_carbon = std::mem::take(&mut carbon_in[index]);
                 let incoming_floor = std::mem::take(&mut floor_in[index]);
@@ -363,7 +367,7 @@ impl Simulation {
                         &AddedCrust {
                             thickness: incoming,
                             density: incoming_mass / incoming,
-                            layers: incoming_layers.layers(crust_layers),
+                            layers: incoming_layers.layers(),
                             metasediment: incoming_metasediment / incoming_mass.max(1e-9),
                             carbon: incoming_carbon * (1.0 / incoming_mass.max(1e-9)),
                             moho_temperature: incoming_heat.temperature(),
@@ -388,6 +392,7 @@ impl Simulation {
     /// Assigns every world cell to a plate, subducting crust at convergent boundaries and creating
     /// crust at divergent boundaries.
     pub(super) fn resolve_ownership(&mut self) -> ResolvedBoundaries {
+        let merging = self.layer_merging();
         let Self {
             mesh,
             params,
@@ -662,7 +667,10 @@ impl Simulation {
                             Layers::uniform(felsic)
                         },
                         Placement::Top,
-                        MAX_LAYERS,
+                        Merging {
+                            k: MAX_LAYERS,
+                            ..merging
+                        },
                     );
                 }
                 additions.push(CrustAddition {
@@ -932,15 +940,7 @@ impl Simulation {
                 template
             } else {
                 // A single-cell hole is surrounded by the plate.
-                heal_gap(
-                    mesh,
-                    plate,
-                    template,
-                    local,
-                    true,
-                    gap_statistics,
-                    params.crust_layers,
-                )
+                heal_gap(mesh, plate, template, local, true, gap_statistics, merging)
             });
         }
 
@@ -1026,7 +1026,7 @@ impl Simulation {
                         params.breakup_thickness,
                         time,
                         params.rift_fabric,
-                        params.crust_layers,
+                        merging,
                     )
                 {
                     gap_statistics.stretched_cells += 1;
@@ -1084,7 +1084,7 @@ impl Simulation {
                             local,
                             true,
                             gap_statistics,
-                            params.crust_layers,
+                            merging,
                         ));
                     } else {
                         // Away from other plates, uncovered area without crust around it in the
@@ -1117,7 +1117,7 @@ impl Simulation {
                         local,
                         interior,
                         gap_statistics,
-                        params.crust_layers,
+                        merging,
                     ));
                 }
                 queue.push_back(neighbor);
@@ -1208,7 +1208,9 @@ impl Simulation {
     /// no room left there either, it stays on the profile's samples beyond the maximum
     /// thickness (#263; it was removed before). Additions that reach no crust of their plate
     /// are lost.
-    pub(super) fn apply_additions(&mut self, additions: &[CrustAddition]) {
+    /// `dt` (Myr) is the time the additions took (the substep), which sets the thickening rate
+    /// of collisions (see [`TectonicParams::collision_orogeny_strain`]).
+    pub(super) fn apply_additions(&mut self, additions: &[CrustAddition], dt: f64) {
         let mut nominal = 0.0;
         for addition in additions {
             let mass =
@@ -1227,7 +1229,7 @@ impl Simulation {
                 self.ledger.arc_cumulates += ARC_CUMULATE_RATIO * mass;
             }
         }
-        let actual = self.apply_additions_inner(additions);
+        let actual = self.apply_additions_inner(additions, dt);
         self.ledger.record(Term::AdditionsLost, actual - nominal);
     }
 
@@ -1255,7 +1257,12 @@ impl Simulation {
     }
 
     /// Returns the change of mass.
-    fn apply_additions_inner(&mut self, additions: &[CrustAddition]) -> f64 {
+    fn apply_additions_inner(&mut self, additions: &[CrustAddition], dt: f64) -> f64 {
+        let orogeny_strain = self.params.collision_orogeny_strain;
+        // Samples thickened by collisions in this call: crust received (m) and the thickness
+        // before (m), in order of first receipt (with the strain law).
+        let mut thickened: Vec<(Ownership, f64, f64)> = Vec::new();
+        let mut thickened_index: HashMap<Ownership, usize> = HashMap::default();
         let rotations = self.rotations();
         let mut change = 0.0;
         let mut visited_in_event = vec![usize::MAX; self.mesh.len()];
@@ -1267,7 +1274,7 @@ impl Simulation {
         let mut first_seen: Vec<bool> = Vec::new();
         let mut seen: HashSet<Ownership> = HashSet::default();
         let max_thickness = self.params.max_crust_thickness;
-        let layers = self.params.crust_layers;
+        let layers = self.layer_merging();
         let band_rings = deformation::band_rings(
             self.params.collision_band_width,
             self.params.planet_radius * self.mesh.mean_edge_angle(),
@@ -1410,6 +1417,7 @@ impl Simulation {
                     let share = remaining * weight / total_weight;
                     let fitting = share.min((max_thickness - crust.thickness).max(0.0));
                     let before = crust.mass();
+                    let thickness_before = crust.thickness;
                     let floor = addition.mixed_floor_birth(crust, fitting);
                     crust.add_crust_with(&addition.added(fitting), max_thickness, layers);
                     (crust.floor_birth, crust.excess_melt) = floor;
@@ -1426,14 +1434,26 @@ impl Simulation {
                     // Crust thickened by a continental collision is an orogenic belt. In a
                     // band, only where the thickening is material (see
                     // `MIN_OROGENIC_STRAIN`): a few metres from a distant contact do not deform
-                    // the lithosphere of a whole cell.
+                    // the lithosphere of a whole cell. With the strain law, this records the
+                    // orogeny; the deficit follows the strain once the whole call is applied.
                     if addition.kind == AdditionKind::Collision
                         && fitting > 0.0
                         && crust.is_continental_origin()
-                        && crust.thickness > OROGENIC_THICKNESS
-                        && (!use_band || fitting >= MIN_OROGENIC_STRAIN * crust.thickness)
                     {
-                        crust.mark_orogeny(time);
+                        let belt = crust.thickness > OROGENIC_THICKNESS
+                            && (!use_band || fitting >= MIN_OROGENIC_STRAIN * crust.thickness);
+                        if orogeny_strain {
+                            if belt {
+                                crust.orogeny = time;
+                            }
+                            let index = *thickened_index.entry(owner).or_insert_with(|| {
+                                thickened.push((owner, 0.0, thickness_before));
+                                thickened.len() - 1
+                            });
+                            thickened[index].1 += fitting;
+                        } else if belt {
+                            crust.mark_orogeny(time);
+                        }
                     }
                 }
                 remaining = leftover;
@@ -1490,6 +1510,20 @@ impl Simulation {
                     (crust.floor_birth, crust.excess_melt) = floor;
                     change += crust.mass() - before;
                 }
+            }
+        }
+        // The thermotectonic deficit of crust thickened by collisions: the thickening strain of
+        // the whole call (all additions, all passes), where the lithosphere thickens fast enough
+        // to be reworked (see `SheetParams::orogenic_min_rate`), like the sheet's shortening.
+        let min_rate = self.params.sheet.orogenic_min_rate;
+        let seconds = dt * dynamics::SECONDS_PER_MYR;
+        for &(owner, added, before) in &thickened {
+            let crust = self.plates[owner.plate as usize].crust[owner.local as usize]
+                .as_mut()
+                .expect("owners always point to existing crust");
+            let strain = added / before.max(1.0);
+            if crust.is_continental_origin() && strain >= min_rate * seconds {
+                crust.orogenic = (crust.orogenic + strain).min(1.0);
             }
         }
         change
@@ -1832,8 +1866,9 @@ fn stretch_rift_marking(
     breakup_thickness: f64,
     time: f64,
     fabric: f64,
-    layers: usize,
+    layers: impl Into<Merging>,
 ) -> bool {
+    let layers = layers.into();
     // Donors with their ring, in ring order (deterministic).
     let mut donors = Vec::new();
     let mut seen = vec![local];
@@ -1890,7 +1925,7 @@ fn stretch_rift_marking(
         return false;
     }
     let (mut thickness, mut mass, mut sediment) = (0.0, 0.0, 0.0);
-    let (mut composition, mut heat) = (LayerMix::default(), HeatMix::default());
+    let (mut composition, mut heat) = (LayerMix::new(layers), HeatMix::default());
     let (mut metasediment, mut cohort) = (0.0, [0.0; 2]);
     let (mut carbonate, mut mafic) = (0.0, 0.0);
     let mut sediment_elements = [0.0; super::layers::ELEMENTS];
@@ -1953,7 +1988,7 @@ fn stretch_rift_marking(
         floor_birth: floor.birth(),
         excess_melt: floor.excess(),
         sediment,
-        layers: composition.layers(layers),
+        layers: composition.layers(),
         moho_temperature: heat.temperature(),
         metasediment: metasediment / mass.max(1e-9),
         orogeny: NO_OROGENY,
@@ -2003,8 +2038,9 @@ fn heal_gap(
     local: u32,
     interior: bool,
     statistics: &mut GapStatistics,
-    layers: usize,
+    layers: impl Into<Merging>,
 ) -> Ownership {
+    let layers = layers.into();
     let own = Ownership {
         plate: parent.plate,
         local,
@@ -2033,7 +2069,7 @@ fn heal_gap(
     // given (see `FloorMix`).
     let share = 1.0 / (neighbors.len() + 1) as f64;
     let (mut thickness, mut mass, mut sediment) = (0.0, 0.0, 0.0);
-    let (mut composition, mut heat) = (LayerMix::default(), HeatMix::default());
+    let (mut composition, mut heat) = (LayerMix::new(layers), HeatMix::default());
     let (mut metasediment, mut cohort) = (0.0, [0.0; 2]);
     let (mut carbonate, mut mafic) = (0.0, 0.0);
     let mut sediment_elements = [0.0; super::layers::ELEMENTS];
@@ -2081,7 +2117,7 @@ fn heal_gap(
         floor_birth: floor.birth(),
         excess_melt: floor.excess(),
         sediment,
-        layers: composition.layers(layers),
+        layers: composition.layers(),
         moho_temperature: heat.temperature(),
         metasediment: metasediment / mass.max(1e-9),
         orogeny: NO_OROGENY,
@@ -2611,23 +2647,26 @@ mod tests {
         let before: Vec<f64> = (0..simulation.mesh.len() as u32)
             .map(|c| thickness(&simulation, c))
             .collect();
-        simulation.apply_additions(&[CrustAddition {
-            cell,
-            plate: 1,
-            partner: 0,
-            thickness: 500.0,
-            density: crate::isostasy::ARC_DENSITY,
-            layers: Layers::uniform(0.4),
-            moho_temperature: f64::NAN,
-            placement: Placement::Top,
-            metasediment: 0.0,
-            carbon: CrustCarbon::NONE,
-            floor_birth: NO_SEA_FLOOR,
-            excess_melt: 0.0,
-            kind: AdditionKind::Arc,
-            sediment: 0.0,
-            cohort: Cohort::NONE,
-        }]);
+        simulation.apply_additions(
+            &[CrustAddition {
+                cell,
+                plate: 1,
+                partner: 0,
+                thickness: 500.0,
+                density: crate::isostasy::ARC_DENSITY,
+                layers: Layers::uniform(0.4),
+                moho_temperature: f64::NAN,
+                placement: Placement::Top,
+                metasediment: 0.0,
+                carbon: CrustCarbon::NONE,
+                floor_birth: NO_SEA_FLOOR,
+                excess_melt: 0.0,
+                kind: AdditionKind::Arc,
+                sediment: 0.0,
+                cohort: Cohort::NONE,
+            }],
+            1.0,
+        );
         // Nothing on the trench cell (amagmatic forearc), most one ring behind it.
         assert_eq!(thickness(&simulation, cell), before[cell as usize]);
         let behind = simulation
@@ -2804,19 +2843,27 @@ mod tests {
 
     #[test]
     fn collisions_deform_the_whole_sample() {
-        // A sample with a small orogenic share (from an old belt next to it) that is thickened
-        // by a collision is an orogenic belt as a whole.
+        // Without the strain law (#230): a sample with a small orogenic share (from an old belt
+        // next to it) that is thickened by a collision is an orogenic belt as a whole.
         let mut simulation = single_continent();
+        simulation.params.collision_orogeny_strain = false;
         let cell = 100u32;
         simulation.plates[0].crust[cell as usize]
             .as_mut()
             .unwrap()
             .mix_orogeny(-500.0, 0.2, 0.0, 0.0);
-        simulation.apply_additions(&[CrustAddition {
+        simulation.apply_additions(&[continental_collision(cell, 5000.0)], 1.0);
+        let crust = simulation.plates[0].crust[cell as usize].unwrap();
+        assert!(crust.thickness > OROGENIC_THICKNESS);
+        assert_eq!((crust.orogeny, crust.orogenic), (simulation.time, 1.0));
+    }
+
+    fn continental_collision(cell: u32, thickness: f64) -> CrustAddition {
+        CrustAddition {
             cell,
             plate: 0,
             partner: 0,
-            thickness: 5000.0,
+            thickness,
             density: crate::isostasy::CONTINENTAL_DENSITY,
             layers: Layers::uniform(1.0),
             moho_temperature: f64::NAN,
@@ -2828,10 +2875,54 @@ mod tests {
             floor_birth: NO_SEA_FLOOR,
             excess_melt: 0.0,
             kind: AdditionKind::Collision,
-        }]);
-        let crust = simulation.plates[0].crust[cell as usize].unwrap();
-        assert!(crust.thickness > OROGENIC_THICKNESS);
-        assert_eq!((crust.orogeny, crust.orogenic), (simulation.time, 1.0));
+        }
+    }
+
+    #[test]
+    fn collision_deficit_follows_the_thickening_strain() {
+        // #230: each sample of the band gets a deficit equal to its thickening strain Δh/h,
+        // where it thickens at least at `sheet.orogenic_min_rate`; the orogeny is recorded
+        // where the thickening is material, as before.
+        let thickening = |thickness: f64, dt: f64| {
+            let mut simulation = single_continent();
+            let cell = 100u32;
+            let before: Vec<Option<Crust>> = simulation.plates[0].crust.clone();
+            simulation.apply_additions(&[continental_collision(cell, thickness)], dt);
+            let mut marked = Vec::new();
+            for (old, new) in before.iter().zip(&simulation.plates[0].crust) {
+                if let (Some(old), Some(new)) = (old, new)
+                    && new.thickness > old.thickness
+                {
+                    let strain = (new.thickness - old.thickness) / old.thickness;
+                    marked.push((strain, new.orogenic - old.orogenic, new.orogeny));
+                }
+            }
+            (marked, simulation.time)
+        };
+        // 20 km at the contact within 1 Myr: well above 10⁻¹⁵ s⁻¹ (3% per Myr) near it.
+        let (marked, time) = thickening(20e3, 1.0);
+        assert!(marked.len() > 1);
+        let rate = SheetParams::default().orogenic_min_rate * dynamics::SECONDS_PER_MYR;
+        for &(strain, deficit, orogeny) in &marked {
+            if strain >= rate {
+                assert!(
+                    (deficit - strain.min(1.0)).abs() < 1e-9,
+                    "{strain} {deficit}"
+                );
+            } else {
+                assert_eq!(deficit, 0.0, "{strain}");
+            }
+            // Material thickening (≥ 1% of the thickened column) still records the orogeny.
+            if strain >= 1.01 * MIN_OROGENIC_STRAIN * (1.0 + strain) {
+                assert_eq!(orogeny, time);
+            }
+        }
+        assert!(marked.iter().any(|&(_, deficit, _)| deficit > 0.0));
+        assert!(marked.iter().all(|&(_, deficit, _)| deficit < 1.0));
+        // The same thickening over 100 Myr is too slow to rework the lithosphere.
+        let (marked, _) = thickening(20e3, 100.0);
+        assert!(!marked.is_empty());
+        assert!(marked.iter().all(|&(_, deficit, _)| deficit == 0.0));
     }
 
     /// Rings (mesh distance in cells) of all cells from `cell`.
@@ -2889,7 +2980,7 @@ mod tests {
         let mass = simulation.total_mass();
         let addition = collision_addition(cell, 35e3);
         let added = addition.thickness * addition.density;
-        simulation.apply_additions(&[addition]);
+        simulation.apply_additions(&[addition], 1.0);
         assert!((simulation.total_mass() - mass - added).abs() < 1e-9 * added);
         assert!(simulation.ledger.additions_lost.abs() < 1e-9 * added);
         let gained = |c: u32| simulation.surface_crust(c).thickness - before[c as usize];
@@ -2930,7 +3021,7 @@ mod tests {
         let mass = simulation.total_mass();
         let addition = collision_addition(cell, 35e3);
         let added = addition.thickness * addition.density;
-        simulation.apply_additions(&[addition]);
+        simulation.apply_additions(&[addition], 1.0);
         assert!((simulation.total_mass() - mass - added).abs() < 1e-9 * added);
         let gained = |c: u32| simulation.surface_crust(c).thickness - 35e3;
         assert!(
@@ -2961,7 +3052,7 @@ mod tests {
             ..collision_addition(cell, 1000.0)
         };
         let added = addition.thickness * addition.density;
-        simulation.apply_additions(&[addition]);
+        simulation.apply_additions(&[addition], 1.0);
         assert!((simulation.total_mass() - mass - added).abs() < 1e-9 * added);
         let gained = |c: u32| simulation.surface_crust(c).thickness - 35e3;
         assert!(gained(other) > 0.0);
@@ -2987,7 +3078,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .mix_orogeny(-500.0, 1.0, 0.0, 1.0);
-        simulation.apply_additions(&[collision_addition(cell, 35e3)]);
+        simulation.apply_additions(&[collision_addition(cell, 35e3)], 1.0);
         let gained = |c: u32| simulation.surface_crust(c).thickness - 35e3;
         // Fresh belt, strength bounded at 0.5: 8× the share.
         assert!(
@@ -3009,7 +3100,7 @@ mod tests {
         for _ in 0..150 {
             let addition = collision_addition(cell, 35e3);
             added += addition.thickness * addition.density;
-            simulation.apply_additions(&[addition]);
+            simulation.apply_additions(&[addition], 1.0);
         }
         let thickness = |c: u32| simulation.surface_crust(c).thickness;
         assert!((0..simulation.mesh.len() as u32).all(|c| thickness(c) <= 75e3 + 1e-6));
@@ -3039,7 +3130,7 @@ mod tests {
             };
             for addition in [collision_addition(cell, 35e3), arc] {
                 added += addition.thickness * addition.density;
-                simulation.apply_additions(&[addition]);
+                simulation.apply_additions(&[addition], 1.0);
             }
         }
         assert!(simulation.ledger.additions_lost.abs() < 1e-9 * added);
@@ -3057,7 +3148,7 @@ mod tests {
         let mass = simulation.total_mass();
         let addition = collision_addition(100, 10e3);
         let added = addition.thickness * addition.density;
-        simulation.apply_additions(&[addition]);
+        simulation.apply_additions(&[addition], 1.0);
         assert!((simulation.total_mass() - mass - added).abs() < 1e-9 * added);
         assert!(simulation.surface_crust(100).thickness > new_oceanic_crust(0.0).thickness);
     }

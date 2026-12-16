@@ -1,0 +1,54 @@
+| metric (per-seed means 500–1000 Myr) | ref | ham |
+|---|---|---|
+| log: felsic melt up Gt/yr | 5.366 | 5.109 (MW 0.88, paired 0.64) |
+| log: felsic melt, hottest part (k4d: all-at-once ≥ 800 °C; pm: ≥ 950 °C) Gt/yr | 3.74 | 3.518 (MW 0.8, paired 0.64) |
+| log: eclogite foundering Gt/yr | -6.444 | -6.373 (MW 0.96, paired 0.95) |
+| log: foundering continental Gt/yr | -4.595 | -4.613 (MW 0.72, paired 0.95) |
+| log: mafic melt Gt/yr | 2.307 | 2.236 (MW 0.88, paired 0.74) |
+| log: land % | 25.44 | 26.22 (MW 0.51, paired 0.55) |
+| log: Moho °C (> 50 km) | 1248 | 1251 (MW 0.65, paired 0.55) |
+| log: bottom layer depletion (cont.) | 0.4861 | 0.4849 (MW 0.65, paired 0.57) |
+| log: bottom layer restite (cont.) | 0.4564 | 0.4718 (MW 0.88, paired 0.95) |
+| log: felsic melt from restite Gt/yr | 1.266 | 1.189 (MW 0.96, paired 0.55) |
+| log: Moho °C (cont.) | 1046 | 1084 (MW 0.38, paired 0.31) |
+| log: sea level m | 1267 | 1192 (MW 0.23, paired 0.11) |
+| log: highest land m | 3650 | 3956 (MW 0.51, paired 0.38) |
+| log: T_p °C | 1591 | 1591 (MW 1, paired 1) |
+| log: mantle radiogenic TW | 35.65 | 35.46 (MW 0.33, paired 0.2) |
+| log: crust radiogenic TW | 11.95 | 11.96 (MW 1, paired 0.95) |
+| log: withheld in the mantle TW | 7.694 | 7.694 (MW 0.88, paired 0.55) |
+| log: surface heat flow mW/m² (log) | 107.1 | 104.5 (MW 0.33, paired 0.078) |
+| log: Urey ratio | 0.8394 | 0.8588 (MW 0.28, paired 0.11) |
+| log: top layer share of felsic heat (log) | 0.5805 | 0.5516 (MW 0.57, paired 0.74) |
+| log: top layer heat production µW/m³ (log) | 1.471 | 1.47 (MW 0.96, paired 0.74) |
+| log: bottom layer heat production µW/m³ (log) | 0.3901 | 0.3965 (MW 0.72, paired 0.64) |
+| log: bottom layer middle °C (log) | 796.5 | 823.5 (MW 0.44, paired 0.38) |
+| log: top layer heat per felsic mass vs new crust | 1.215 | 1.214 (MW 0.88, paired 0.58) |
+| log: crust heat per felsic mass vs new crust | 0.9329 | 0.9172 (MW 0.38, paired 0.3) |
+| log: felsic melt heat per mass vs new crust | 2.296 | 2.211 (MW 0.23, paired 0.15) |
+| dump: continental volume at 1000 Myr | 5.135e+05 | 5.053e+05 (MW 1, paired 0.95) |
+| dump: continental volume (km·cells) | 5.152e+05 | 5.051e+05 (MW 0.8, paired 0.84) |
+| dump: continental cells % | 29.68 | 27.17 (MW 0.19, paired 0.15) |
+| dump: land % | 25.43 | 26.22 (MW 0.51, paired 0.55) |
+| dump: thickest km | 65.61 | 65.22 (MW 0.8, paired 0.46) |
+| dump: bottom layer felsic (cont., dumps) | 0.4689 | 0.495 (MW 0.57, paired 0.95) |
+| dump: bottom layer felsic, by its mass (cont., dumps) | 0.4695 | 0.4836 (MW 1, paired 0.74) |
+| dump: bottom layer restite, by its mass (cont., dumps) | 0.4565 | 0.4704 (MW 0.88, paired 0.95) |
+| dump: bottom layer fertile, by its mass (cont., dumps) | 0.01307 | 0.01321 (MW 0.96, paired 0.95) |
+| dump: bottom layer silica index, by its mass (cont., dumps) | 0.3108 | 0.3198 (MW 0.96, paired 0.64) |
+| dump: Moho °C of continental > 50 km (dumps) | 1248 | 1251 (MW 0.65, paired 0.55) |
+| dump: felsic of continental (true units) | 0.6267 | 0.6378 (MW 0.88, paired 1) |
+| dump: continental > 50 km % | 4.411 | 5.432 (MW 0.38, paired 0.64) |
+| dump: continental > 60 km % | 0.1709 | 0.07832 (MW 0.8, paired 0.46) |
+| dump: > 70 km % | 0.003662 | 0.006815 (MW 0.51, paired 0.62) |
+| dump: > 74 km (at the cap) % | 0.0004577 | 0.00117 (MW 0.88, paired 1) |
+| dump: heat flow continental mW/m² (dumps) | 85.41 | 86.45 (MW 0.44, paired 0.64) |
+| dump: heat flow other mW/m² (dumps) | 116.3 | 111.4 (MW 0.021, paired 0.0078) |
+| dump: Moho °C of continental (dumps) | 1008 | 1060 (MW 0.38, paired 0.25) |
+| dump: restite of continental crust (dumps) | 0.3238 | 0.3469 (MW 1, paired 1) |
+| dump: top layer share of felsic heat (dumps) | 0.5804 | 0.5516 (MW 0.57, paired 0.74) |
+| dump: heat production top/bottom (dumps) | 4.087 | 4.031 (MW 0.8, paired 0.84) |
+| dump: bottom layer middle °C (dumps) | 796.5 | 823.4 (MW 0.44, paired 0.38) |
+| runtime s | 2060 | 2127 (MW 0.72, paired 0.31) |
+
+- ref vs ham, Holm-corrected MW over 50 metrics, p < 0.05: none

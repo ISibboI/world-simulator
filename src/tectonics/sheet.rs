@@ -42,7 +42,7 @@ use glam::{DMat2, DMat3, DVec2, DVec3};
 use super::crust::{age_for_thermal_fraction, thermal_fraction};
 use super::deformation::excess_potential_energy;
 use super::dynamics::{BoundaryKind, SECONDS_PER_MYR};
-use super::layers::{HeatMix, LayerMix};
+use super::layers::{HeatMix, LayerMix, Merging};
 use super::ledger::Term;
 use super::*;
 use crate::isostasy::MANTLE_DENSITY;
@@ -54,7 +54,7 @@ const SWELL_LITHOSPHERE_THICKNESS: f64 = 100e3;
 /// Dilatation rate (1/s) from which stretching marks the extension fabric ([`Crust::rifted`]):
 /// rifts stretch at 10⁻¹⁵–10⁻¹⁴ s⁻¹ (3–30% per Myr); slower creep of the sheet, which
 /// oscillates in sign, would otherwise add up to a fabric everywhere over the healing time.
-const RIFT_FABRIC_MIN_RATE: f64 = 1e-15;
+pub(super) const RIFT_FABRIC_MIN_RATE: f64 = 1e-15;
 
 /// Gravitational acceleration (m/s²).
 const SWELL_GRAVITY: f64 = 9.81;
@@ -113,6 +113,21 @@ pub struct SheetParams {
     pub tolerance: f64,
     /// Most conjugate-gradient iterations per step.
     pub max_iterations: usize,
+    /// Shortening rate (1/s) from which shortening adds to the thermotectonic deficit of
+    /// continental lithosphere ([`Crust::orogenic`], #230), by the sheet and in collision bands
+    /// (with `TectonicParams::collision_orogeny_strain`); 0 marks shortening at any rate. Like
+    /// the rift fabric ([`RIFT_FABRIC_MIN_RATE`]), only where the deformation localises: the
+    /// sheet's reference strain rate, above which power-law creep softens. Slower shortening
+    /// thickens the lid; it weakens the lithosphere through the thickened crust (see
+    /// [`Simulation::sheet_strength`]) and is outpaced by the healing (ε̇·τ < 1 below
+    /// ~1.6 × 10⁻¹⁶ s⁻¹; removal of thickened lithosphere needs thickening faster than
+    /// diffusion stabilises it: Conrad & Molnar 1997; Molnar, Houseman & Conrad 1998). The
+    /// sheet's slow creep also oscillates in sign and would add up to a deficit everywhere.
+    pub orogenic_min_rate: f64,
+    /// Whether the strain-rate estimate rejects ill-conditioned neighbourhoods (#230): a
+    /// sample whose neighbours in the plate lie nearly on a line has no strain rate across
+    /// it (0 restores the old, absolute test, which let such samples reach 10⁻¹⁰ s⁻¹).
+    pub strain_conditioning: bool,
 }
 
 impl Default for SheetParams {
@@ -135,6 +150,8 @@ impl Default for SheetParams {
             fronts: 2,
             tolerance: 1e-3,
             max_iterations: 200,
+            orogenic_min_rate: RIFT_FABRIC_MIN_RATE,
+            strain_conditioning: true,
         }
     }
 }
@@ -149,6 +166,10 @@ impl SheetParams {
             }
             "fronts" => {
                 self.fronts = value.clamp(0.0, 2.0) as u8;
+                return Ok(());
+            }
+            "strain_conditioning" => {
+                self.strain_conditioning = value != 0.0;
                 return Ok(());
             }
             "max_iterations" => {
@@ -169,6 +190,7 @@ impl SheetParams {
             "split_speed" => &mut self.split_speed,
             "split_time" => &mut self.split_time,
             "tolerance" => &mut self.tolerance,
+            "orogenic_min_rate" => &mut self.orogenic_min_rate,
             _ => anyhow::bail!("unknown sheet parameter {name}"),
         };
         *field = value;
@@ -431,8 +453,10 @@ struct Mixture {
 }
 
 impl Mixture {
-    fn new() -> Self {
+    /// An empty mixture whose layers merge by `merging` (#267, #284).
+    fn new(merging: Merging) -> Self {
         Self {
+            layers: LayerMix::new(merging),
             orogeny: NO_OROGENY,
             reheated: NO_REHEATING,
             oldest: f64::INFINITY,
@@ -474,7 +498,7 @@ impl Mixture {
         self.floor.add(crust, thickness);
     }
 
-    fn crust(&self, time: f64, layers: usize) -> Crust {
+    fn crust(&self, time: f64) -> Crust {
         let mass = self.mass.max(1e-9);
         let fraction = if self.area > 0.0 {
             self.heat / self.area
@@ -498,7 +522,7 @@ impl Mixture {
             floor_birth: self.floor.birth(),
             excess_melt: self.floor.excess(),
             sediment: self.sediment,
-            layers: self.layers.layers(layers),
+            layers: self.layers.layers(),
             moho_temperature: self.moho.temperature(),
             metasediment: (self.metasediment / mass).clamp(0.0, 1.0),
             orogeny: NO_OROGENY,
@@ -566,6 +590,20 @@ fn gradient(
     }
     let g = normal.inverse() * rhs;
     Some(e1 * g.x + e2 * g.y)
+}
+
+/// Whether the normal matrix `xx` (Σ x xᵀ over the neighbour offsets, m²) of a least-squares
+/// gradient determines it in every direction: with `relative`, its determinant is at least
+/// 0.1 of that of neighbours spread evenly (the test of [`gradient`]); neighbours nearly on a
+/// line leave the gradient across the line undetermined, so a velocity difference along it
+/// would give an arbitrarily large strain rate. Without `relative`, the old absolute test.
+fn well_conditioned(xx: DMat2, relative: bool) -> bool {
+    if relative {
+        let trace = xx.x_axis.x + xx.y_axis.y;
+        xx.determinant() >= 0.1 * 0.25 * trace * trace
+    } else {
+        xx.determinant().abs() >= 1e-6
+    }
 }
 
 /// One node of the linear system: a crust sample that is weak (two unknowns) or a rigid sample
@@ -693,6 +731,15 @@ impl Simulation {
             let cell = boundary.cell as usize;
             if boundary.kind != BoundaryKind::Ridge {
                 force[cell] += self.boundary_force(boundary);
+            }
+            // Trench suction on the overriding plate and its resistance (#273).
+            if let Some(suction) = self.trench_suction(boundary) {
+                for (cell, d, pull, k) in suction.per_cell(&self.mesh) {
+                    let r = self.mesh.vertex(cell);
+                    let mantle = balance.mantle_velocity[cell as usize];
+                    let speed = (velocity(boundary.other, r) - mantle).dot(d);
+                    force[cell as usize] += d * (pull - k * speed);
+                }
             }
             let (resistance, bending) = self.slab_resistances(boundary);
             if resistance > 0.0 {
@@ -1497,7 +1544,7 @@ impl Simulation {
                         vx += DMat2::from_cols(dv * dx.x, dv * dx.y);
                         count += 1;
                     }
-                    if count < 2 || xx.determinant().abs() < 1e-6 {
+                    if count < 2 || !well_conditioned(xx, sheet.strain_conditioning) {
                         continue;
                     }
                     let g = vx * xx.inverse();
@@ -1649,8 +1696,9 @@ impl Simulation {
         let cell_count = self.mesh.len();
         let time = self.time;
         let max_thickness = self.params.max_crust_thickness;
-        let layers = self.params.crust_layers;
+        let layers = self.layer_merging();
         let rift_fabric = self.params.rift_fabric;
+        let orogenic_min_rate = self.params.sheet.orogenic_min_rate;
         let mut shortening_total = (0.0, 0.0);
         let (mut moved, mut change) = (0.0, 0.0);
         // Scratch per local vertex, reset after each use.
@@ -1719,7 +1767,7 @@ impl Simulation {
                     for v in [from, to] {
                         if mixtures[v as usize].is_none() {
                             let crust = plate.crust[v as usize].expect("transfers between samples");
-                            let mut mixture = Mixture::new();
+                            let mut mixture = Mixture::new(layers);
                             mixture.add(&crust, 1.0 - outflow[v as usize], time);
                             mixtures[v as usize] = Some(mixture);
                             touched.push(v);
@@ -1736,7 +1784,7 @@ impl Simulation {
                 for &v in &touched {
                     let v = v as usize;
                     let old = plate.crust[v].expect("touched samples have crust");
-                    let mut new = mixtures[v].take().expect("set above").crust(time, layers);
+                    let mut new = mixtures[v].take().expect("set above").crust(time);
                     // Strain from the divergence of the velocity (not from the thickness
                     // change, which advection of a thickness gradient also causes).
                     let strain = plate.sheet.dilatation[v] as f64 * dt * scale * SECONDS_PER_MYR;
@@ -1754,15 +1802,18 @@ impl Simulation {
                                 new.mark_extension(strain * rift_fabric);
                             }
                         } else if new.is_continental_origin() {
-                            // Shortening deforms it: orogenic in proportion to the strain.
                             let shortening = -strain;
                             shortening_total.0 += shortening;
                             if old.rifted >= events::WEAK_BELT_THRESHOLD {
                                 shortening_total.1 += shortening;
                             }
-                            new.orogenic = (new.orogenic + shortening).min(1.0);
-                            if shortening > 1e-3 {
-                                new.orogeny = time;
+                            // Shortening where it localises reworks the lithosphere: a
+                            // thermotectonic deficit in proportion to the strain.
+                            if -(plate.sheet.dilatation[v] as f64) >= orogenic_min_rate {
+                                new.orogenic = (new.orogenic + shortening).min(1.0);
+                                if shortening > 1e-3 {
+                                    new.orogeny = time;
+                                }
                             }
                         }
                     }
@@ -1792,7 +1843,7 @@ impl Simulation {
         let fronts = self.params.sheet.fronts;
         let geometry = &self.sheet_geometry;
         let max_thickness = self.params.max_crust_thickness;
-        let layers = self.params.crust_layers;
+        let layers = self.layer_merging();
         let time = self.time;
         let mut change = 0.0;
         let mut vacated: Vec<(u32, u32, u32)> = Vec::new();
@@ -1864,10 +1915,10 @@ impl Simulation {
                             best = (n, share);
                         }
                         let receiver = plate.crust[n as usize].expect("checked");
-                        let mut mixture = Mixture::new();
+                        let mut mixture = Mixture::new(layers);
                         mixture.add(&receiver, 1.0, time);
                         mixture.add(&crust, share, time);
-                        let mixed = mixture.crust(time, layers);
+                        let mixed = mixture.crust(time);
                         change += mixed.mass() - receiver.mass();
                         plate.crust[n as usize] = Some(mixed);
                     }
@@ -2063,10 +2114,10 @@ mod tests {
             excess_melt: 0.0,
             ..new_oceanic_crust(0.0)
         };
-        let mut mixture = Mixture::new();
+        let mut mixture = Mixture::new(Merging::composition(2));
         mixture.add(&ocean, 0.9, time);
         mixture.add(&continent, 0.1, time);
-        let age = mixture.crust(time, 2).age(time);
+        let age = mixture.crust(time).age(time);
         let expected =
             super::super::crust::age_for_thermal_fraction(0.9 * thermal_fraction(20.0)).unwrap();
         assert!((age - expected).abs() < 1e-9, "{age}");
@@ -2076,15 +2127,15 @@ mod tests {
             birth: -600.0,
             ..continent
         };
-        let mut mixture = Mixture::new();
+        let mut mixture = Mixture::new(Merging::composition(2));
         mixture.add(&continent, 0.5, time);
         mixture.add(&old, 0.5, time);
-        assert_eq!(mixture.crust(time, 2).birth, -1000.0);
+        assert_eq!(mixture.crust(time).birth, -1000.0);
         // Never older than the oldest contributor.
-        let mut mixture = Mixture::new();
+        let mut mixture = Mixture::new(Merging::composition(2));
         mixture.add(&new_oceanic_crust(time - 400.0), 0.5, time);
         mixture.add(&new_oceanic_crust(time - 450.0), 0.5, time);
-        assert!(mixture.crust(time, 2).age(time) <= 450.0);
+        assert!(mixture.crust(time).age(time) <= 450.0);
     }
 
     /// Crustal flow mixing continental crust into a sample of sea floor (#248): the thermal
@@ -2104,21 +2155,21 @@ mod tests {
             excess_melt: 0.0,
             ..new_oceanic_crust(0.0)
         };
-        let mut mixture = Mixture::new();
+        let mut mixture = Mixture::new(Merging::composition(2));
         mixture.add(&ocean, 1.0, time);
         mixture.add(&continent, 0.1, time);
-        let mixed = mixture.crust(time, 2);
+        let mixed = mixture.crust(time);
         assert!(mixed.felsic() > 0.2 && mixed.age(time) > 82.0);
         assert!((mixed.sea_floor_age(time).unwrap() - 80.0).abs() < 1e-9);
         // Continental crust alone has no sea floor.
-        let mut mixture = Mixture::new();
+        let mut mixture = Mixture::new(Merging::composition(2));
         mixture.add(&continent, 1.0, time);
-        assert_eq!(mixture.crust(time, 2).sea_floor_age(time), None);
+        assert_eq!(mixture.crust(time).sea_floor_age(time), None);
         // Two sea floors: the mean by mafic mass (here equal masses).
-        let mut mixture = Mixture::new();
+        let mut mixture = Mixture::new(Merging::composition(2));
         mixture.add(&ocean, 0.5, time);
         mixture.add(&new_oceanic_crust(time - 20.0), 0.5, time);
-        assert!((mixture.crust(time, 2).sea_floor_age(time).unwrap() - 50.0).abs() < 1e-9);
+        assert!((mixture.crust(time).sea_floor_age(time).unwrap() - 50.0).abs() < 1e-9);
     }
 
     #[test]
@@ -2302,6 +2353,61 @@ mod tests {
         let rifted = run(3e-15);
         assert!(rifted > 0.2 && rifted <= 1.0, "{rifted}");
         assert_eq!(run(3e-16), 0.0);
+    }
+
+    #[test]
+    fn fast_shortening_adds_a_deficit_but_creep_does_not() {
+        // Converging towards the centre of plate 0; the dilatation rate is set directly (#230).
+        let run = |rate: f64, min_rate: f64| {
+            let centre = DVec3::new(0.3, 0.4, 0.8).normalize();
+            let mut simulation = with_velocity(|r| (centre - r) * 0.005);
+            simulation.params.sheet.fronts = 0;
+            simulation.params.sheet.orogenic_min_rate = min_rate;
+            for crust in simulation.plates[0].crust.iter_mut().flatten() {
+                crust.orogenic = 0.0;
+            }
+            simulation.plates[0].sheet.dilatation.fill(-rate as f32);
+            for _ in 0..5 {
+                simulation.transport_crust(1.0);
+            }
+            simulation.plates[0]
+                .crust
+                .iter()
+                .flatten()
+                .filter(|c| c.is_continental_origin())
+                .map(|c| c.orogenic)
+                .fold(0.0, f64::max)
+        };
+        let default = SheetParams::default().orogenic_min_rate;
+        // 3 × 10⁻¹⁵ s⁻¹ for 5 Myr: a strain of ~0.5.
+        let fast = run(3e-15, default);
+        assert!(fast > 0.2 && fast <= 1.0, "{fast}");
+        assert_eq!(run(3e-16, default), 0.0);
+        // Without the threshold, creep adds its strain too (the old behaviour).
+        assert!(run(3e-16, 0.0) > 0.02);
+    }
+
+    #[test]
+    fn strain_rates_need_neighbours_spread_in_two_directions() {
+        // #230: two neighbours nearly on a line (opposite each other) leave the gradient across
+        // the line undetermined; the old absolute test (m⁴) accepted them.
+        let spacing = 110e3;
+        let normal = |offsets: &[DVec2]| {
+            offsets
+                .iter()
+                .fold(DMat2::ZERO, |m, &x| m + DMat2::from_cols(x * x.x, x * x.y))
+        };
+        let at = |degrees: f64| {
+            let (sin, cos) = crate::math::sin_cos(degrees.to_radians());
+            DVec2::new(cos, sin) * spacing
+        };
+        let line = normal(&[at(0.0), at(179.9)]);
+        assert!(!well_conditioned(line, true));
+        assert!(well_conditioned(line, false));
+        assert!(well_conditioned(normal(&[at(0.0), at(60.0)]), true));
+        assert!(well_conditioned(normal(&[at(0.0), at(120.0)]), true));
+        let hexagon: Vec<DVec2> = (0..6).map(|k| at(60.0 * k as f64)).collect();
+        assert!(well_conditioned(normal(&hexagon), true));
     }
 
     #[test]

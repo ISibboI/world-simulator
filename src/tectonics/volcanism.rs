@@ -350,7 +350,7 @@ impl Simulation {
         let per_weight = volume / (total_weight * self.cell_area_m2());
         let max_thickness = self.params.max_crust_thickness;
         let mafic_limit = self.params.volcanism.mafic_column_limit;
-        let layers = self.params.crust_layers;
+        let layers = self.layer_merging();
         let mut result = Emplacement {
             samples: samples.len(),
             ..Emplacement::default()

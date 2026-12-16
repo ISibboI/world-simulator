@@ -49,7 +49,12 @@ const SPILL_RINGS: usize = 12;
 /// Adds `thickness` m of `crust` (its density and tracers) to `receiver`, mixing by mass. The
 /// receiver keeps its lithosphere: its `birth` and its plume reheating ([`Crust::reheated`]).
 /// The formation age of the oceanic crust ([`Crust::floor_birth`]) mixes by mafic mass.
-fn add_crystalline(receiver: &mut Crust, thickness: f64, crust: &Crust, layers: usize) {
+fn add_crystalline(
+    receiver: &mut Crust,
+    thickness: f64,
+    crust: &Crust,
+    layers: impl Into<Merging>,
+) {
     if thickness <= 0.0 {
         return;
     }
@@ -94,8 +99,9 @@ fn spread_crust(
     target: u32,
     crust: Crust,
     max_thickness: f64,
-    layers: usize,
+    layers: impl Into<Merging>,
 ) {
+    let layers = layers.into();
     let receivers: Vec<u32> = std::iter::once(target)
         .chain(mesh.neighbors(target).iter().copied())
         .filter(|&vertex| plate.crust[vertex as usize].is_some())
@@ -398,6 +404,7 @@ impl Simulation {
         let to_into =
             self.plates[into as usize].rotation.inverse() * self.plates[absorbed as usize].rotation;
         let cell_count = self.mesh.len();
+        let merging = self.layer_merging();
         // Where each sample of `absorbed` went in `into`.
         let mut destination = vec![u32::MAX; cell_count];
         let mut target = 0u32;
@@ -423,7 +430,7 @@ impl Simulation {
                         target,
                         crust,
                         self.params.max_crust_thickness,
-                        self.params.crust_layers,
+                        merging,
                     );
                     target
                 }

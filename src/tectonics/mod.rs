@@ -72,7 +72,7 @@ pub use events::{
     EventCounts, PLUME_SPLIT_DISTANCES, PlateEventParams, SplitCause, WEAK_BELT_THRESHOLD,
 };
 pub use generation::InitialConfiguration;
-pub use layers::{Layers, MAX_LAYERS, Placement};
+pub use layers::{Layers, MAX_LAYERS, Merging, Placement, take_merge_counts};
 pub use ledger::{Alteration, AlteredCarbonFlows, CarbonateFlows, MarbleFlows, MassLedger};
 pub use lithosphere::LithosphereParams;
 pub use mantle::{MantleParams, Plume};
@@ -184,6 +184,11 @@ pub struct TectonicParams {
     /// between continents is taken up over zones ~200 km (Alps) to > 1000 km (Tibet) wide;
     /// 500 km is about half of Tibet's width behind the Himalayan front. 0 restores the profile.
     pub collision_band_width: f64,
+    /// Whether crust thickened in a continental collision gets a thermotectonic deficit
+    /// ([`Crust::orogenic`]) in proportion to its thickening strain Δh/h (at most 1, the law of
+    /// the sheet's shortening), where it thickens at least at `sheet.orogenic_min_rate`
+    /// (#230); 0 restores the full deficit for every sample thickened by ≥ 1% per addition.
+    pub collision_orogeny_strain: bool,
     /// Factor on the resistance of a collision belt to further convergence from its excess
     /// gravitational potential energy (see [`deformation::excess_potential_energy`]); 1 is the
     /// physical value, 0 disables it.
@@ -280,6 +285,20 @@ pub struct TectonicParams {
     pub slab_decay_time: f64,
     /// Ridge push per metre of ridge in N/m.
     pub ridge_push: f64,
+    /// Trench suction (#273): the force on the overriding plate at a trench, towards the
+    /// trench, as a fraction of the slab pull of the slab there (the same net slab buoyancy).
+    /// A sinking slab whose hinge retreats (rollback) pulls the overriding plate after it
+    /// through the low dynamic pressure and corner flow of the mantle wedge (Forsyth & Uyeda
+    /// 1975; Schellart 2004, 2008); a supercontinent ringed by subduction is put under tension
+    /// (Bercovici & Long 2014). [`Self::slab_pull`] is the effective pull: most of the slab's
+    /// weight is held by the mantle, whose flow carries this traction. Slab-induced tractions
+    /// total ~0.84× the slab pull on both plates and over the whole flow (Conrad &
+    /// Lithgow-Bertelloni 2004); the overriding plate takes about half, and the large-scale
+    /// return flow towards the downwellings (see [`mantle`], resolved only beyond
+    /// ~640 km from a trench) carries the far part: ~0.25 near the trench, 0.5 if the return
+    /// flow carried none of it. Default 0.25; 0 disables it and reproduces the model before
+    /// #273 (see `notes/issue-273/`).
+    pub trench_suction: f64,
     /// Factor on the load of the plume swells' potential energy in the deforming plates and
     /// in the breakup analysis (1 = physical, 0 disables it; for ablations, #51; see
     /// `MantleFlow::plume_swell_gradient`).
@@ -404,6 +423,7 @@ impl Default for TectonicParams {
             accretion_profile: vec![1.0, 0.5],
             collision_profile: vec![1.0, 0.75, 0.5, 0.25],
             collision_band_width: 500e3,
+            collision_orogeny_strain: true,
             belt_gpe_resistance: 1.0,
             max_crust_thickness: 75_000.0,
             crustal_flow_threshold: 40_000.0,
@@ -430,6 +450,7 @@ impl Default for TectonicParams {
             min_slab_length: 20e3,
             slab_sinking_speed: 10.0,
             ridge_push: 3e12,
+            trench_suction: 0.25,
             swell_load: 1.0,
             magma_weakening: 0.1,
             pervasive_melt_strength: 0.3,
@@ -494,6 +515,10 @@ impl TectonicParams {
                 self.matching.distinct = value != 0.0;
                 return Ok(());
             }
+            "collision_orogeny_strain" => {
+                self.collision_orogeny_strain = value != 0.0;
+                return Ok(());
+            }
             "mantle.steady_start" => {
                 self.mantle.steady_start = value != 0.0;
                 return Ok(());
@@ -530,6 +555,7 @@ impl TectonicParams {
             "continental_interior_thickness" => &mut self.continental_interior_thickness,
             "continental_margin_width" => &mut self.continental_margin_width,
             "ridge_push" => &mut self.ridge_push,
+            "trench_suction" => &mut self.trench_suction,
             "swell_load" => &mut self.swell_load,
             "magma_weakening" => &mut self.magma_weakening,
             "pervasive_melt_strength" => &mut self.pervasive_melt_strength,
@@ -1335,8 +1361,7 @@ impl Simulation {
     }
 
     /// The crust of a world cell, mutably.
-    #[cfg(test)]
-    fn surface_crust_mut(&mut self, cell: u32) -> &mut Crust {
+    pub(super) fn surface_crust_mut(&mut self, cell: u32) -> &mut Crust {
         let owner = self.owners[cell as usize];
         self.plates[owner.plate as usize].crust[owner.local as usize]
             .as_mut()
@@ -1367,9 +1392,11 @@ impl Simulation {
     /// [`Simulation::next_substep`] for every substep and [`Simulation::end_step`]. Between these
     /// parts the state is consistent, but the time is part-way through the step.
     pub fn begin_step(&mut self, dt: f64) -> TectonicStep {
-        let mantle_velocity = self
-            .mantle
-            .velocities(&self.mesh, self.params.planet_radius);
+        let mantle_velocity = self.mantle.velocities(
+            &self.mesh,
+            self.params.planet_radius,
+            self.coupling().plume_speed,
+        );
         self.update_plate_velocities(&mantle_velocity);
         self.deform_plates(dt);
         // The farthest any cell moves (a small plate turning about a pole inside it moves its
@@ -2131,7 +2158,7 @@ impl Simulation {
         let rotations = self.rotations();
         self.polarities
             .end_pass(dt, self.params.polarity_flip_time, &rotations);
-        self.apply_additions(&additions);
+        self.apply_additions(&additions, dt);
         tracing::trace!(colliding_pairs = collisions.len(), "Substep");
     }
 
@@ -2407,7 +2434,7 @@ impl Simulation {
         let before = self.felsic_and_sediment();
         let keep = crate::isostasy::sediment_for_bulk_thickness(self.params.metamorphic_depth);
         let max_thickness = self.params.max_crust_thickness;
-        let layers = self.params.crust_layers;
+        let layers = self.layer_merging();
         // On crust of continental origin, and on other crust (basins, fans).
         let mut converted = [0.0; 2];
         let decarbonation = self.params.metamorphic_decarbonation;

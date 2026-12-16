@@ -61,7 +61,7 @@
 
 use super::crust::{normal_ridge_thickness, ridge_crust_density};
 use super::eclogite::REFERENCE_MANTLE_TEMPERATURE;
-use super::layers::ELEMENTS;
+use super::layers::{ELEMENTS, Merging};
 use super::*;
 
 const SECONDS_PER_MYR: f64 = 1e6 * 365.25 * 24.0 * 3600.0;
@@ -160,6 +160,11 @@ pub struct ThermalParams {
     /// sediment. `thermal.sediment_in_inventory=0` keeps #268's reference (felsic crust only),
     /// so the planet's inventory falls with the sediment stock, as in main.
     pub sediment_in_inventory: bool,
+    /// Whether layer merges also compare the layers' heat production per unit mass, so
+    /// element-rich and depleted layers of similar composition stay apart (#284, see
+    /// [`super::layers::Merging`]; only with `crust_heat_layers`). `thermal.heat_aware_merges=0`
+    /// gives #282's merges by composition, bit for bit.
+    pub heat_aware_merges: bool,
 }
 
 impl Default for ThermalParams {
@@ -177,6 +182,7 @@ impl Default for ThermalParams {
             crust_heat_layers: true,
             sediment_elements: true,
             sediment_in_inventory: true,
+            heat_aware_merges: true,
         }
     }
 }
@@ -208,6 +214,7 @@ impl ThermalParams {
             "crust_heat_layers" => self.crust_heat_layers = value != 0.0,
             "sediment_elements" => self.sediment_elements = value != 0.0,
             "sediment_in_inventory" => self.sediment_in_inventory = value != 0.0,
+            "heat_aware_merges" => self.heat_aware_merges = value != 0.0,
             _ => anyhow::bail!("unknown thermal parameter {name}"),
         }
         Ok(())
@@ -588,6 +595,24 @@ impl Simulation {
         })
     }
 
+    /// How crust layers merge (#284): to at most [`TectonicParams::crust_layers`], comparing
+    /// the heat production per unit mass with each element's present share of the heat of new
+    /// felsic crust (its decay to the run time, [`crust_element_factors`]) when the layers carry
+    /// the heat (`thermal.heat_aware_merges` and [`Simulation::layer_heat`]), else the
+    /// composition only (#282).
+    pub fn layer_merging(&self) -> Merging {
+        let k = self.params.crust_layers;
+        if !self.params.thermal.heat_aware_merges || self.layer_heat().is_none() {
+            return Merging::composition(k);
+        }
+        let factors = crust_element_factors(self.time);
+        let total: f64 = factors.iter().sum();
+        Merging {
+            k,
+            heat_weights: Some(factors.map(|factor| factor / total)),
+        }
+    }
+
     /// Rescales the element inventories of every sample when the epoch's enrichment of new
     /// felsic crust has changed since the last call (#278; only at 2.8–2.0 Ga): the
     /// inventories refer to the new enrichment, and old crust keeps its heat production while
@@ -859,6 +884,35 @@ mod tests {
 
     /// The crust's factors: today's heat production today, #269's single factor without the
     /// composition, and with it the felsic crust and the mantle share the crust's inventory.
+    /// Heat-aware merges (#284) weigh each element by its present share of new felsic crust's
+    /// heat, and only when the switch is on and the layers carry the heat.
+    #[test]
+    fn layer_merging_follows_the_switches() {
+        let mesh = crate::sphere::SphereMesh::icosphere(3);
+        let mut simulation = Simulation::new(mesh, 6, TectonicParams::default(), 3);
+        for time in [0.0, 1000.0, START_AGE] {
+            simulation.time = time;
+            let merging = simulation.layer_merging();
+            assert_eq!(merging.k, simulation.params.crust_layers);
+            let weights = merging.heat_weights.expect("heat-aware by default");
+            let factors = crust_element_factors(time);
+            let total: f64 = factors.iter().sum();
+            for (weight, factor) in weights.iter().zip(factors) {
+                assert!((weight - factor / total).abs() < 1e-15);
+            }
+            assert!((weights.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+        }
+        // At 4.0 Ga U and K carry most of the heat, today Th does.
+        simulation.time = 0.0;
+        let start = simulation.layer_merging().heat_weights.unwrap();
+        assert!((start[0] - 0.434).abs() < 0.005 && (start[2] - 0.41).abs() < 0.005);
+        simulation.params.thermal.heat_aware_merges = false;
+        assert_eq!(simulation.layer_merging(), Merging::composition(4));
+        simulation.params.thermal.heat_aware_merges = true;
+        simulation.params.thermal.crust_heat_layers = false;
+        assert_eq!(simulation.layer_merging().heat_weights, None);
+    }
+
     #[test]
     fn crust_heat_factors_conserve_the_inventory() {
         let mesh = crate::sphere::SphereMesh::icosphere(3);

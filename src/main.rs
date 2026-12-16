@@ -1378,6 +1378,14 @@ fn snapshot(
             100.0 * lithosphere.bending_power_share,
             lithosphere.net_rotation,
         );
+        let suction = simulation.suction_diagnostics();
+        if suction.cells > 0 {
+            info!(
+                "    trench suction: {} cells, mean {:.2e} N/m, net {:.2e} N/m (less resistance \
+                 and megathrust pair), rollback {:.2} cm/yr",
+                suction.cells, suction.mean_force, suction.mean_net, suction.rollback,
+            );
+        }
     }
     // Crust mass budget since the last snapshot, in Gt/yr.
     let cell_area =
@@ -1673,7 +1681,7 @@ fn snapshot(
          sliding; {} through a plume), plume sections by overload (< 0.25, < 0.5, < 1, ≥ 1) {:?}, \
          {} plates overloaded at the last analysis (largest overload {:.2}), {:.1} s | plume \
          rifts {} (by the plume's age at onset < 20, < 50, < 100, older: {:?}), rift sections by \
-         overload {:?}, {} plates with a propagating rift",
+         overload {:?}, {} plates with a propagating rift | creep strain {:.1}",
         breakup.splits,
         breakup.split_cells,
         breakup.opening_splits,
@@ -1687,6 +1695,7 @@ fn snapshot(
         breakup.rift_onsets,
         breakup.rift_overloads,
         breakup.propagating,
+        breakup.creep_strain,
     );
     info!(
         "    plate matching: {} incremental, {} full scans, {:.1} cells searched per plate and \
@@ -2763,6 +2772,10 @@ fn log_layer_heat(simulation: &tectonics::Simulation) {
         (0.0, 0.0, 0.0, 0.0, 0.0);
     let (mut top_felsic, mut felsic) = (0.0, 0.0);
     let (mut temperature, mut temperature_weight) = (0.0, 0.0);
+    // #284: layer count per column, and the bottom layer's felsic and restite fraction and
+    // depletion (by thickness).
+    let (mut columns, mut layer_count) = (0.0, 0.0);
+    let (mut bottom_felsic, mut bottom_restite, mut bottom_depletion) = (0.0, 0.0, 0.0);
     for cell in 0..simulation.mesh().len() as u32 {
         let crust = simulation.surface_crust(cell);
         if !crust.is_continental_origin() {
@@ -2772,6 +2785,8 @@ fn log_layer_heat(simulation: &tectonics::Simulation) {
         let layers = &crust.layers;
         let last = layers.count() - 1;
         let h = crust.thickness;
+        columns += 1.0;
+        layer_count += layers.count() as f64;
         top += heat[0];
         all += heat.iter().sum::<f64>();
         top_thickness += layers.share(0) * h;
@@ -2780,6 +2795,10 @@ fn log_layer_heat(simulation: &tectonics::Simulation) {
         if last > 0 {
             bottom += heat[last];
             bottom_thickness += layers.share(last) * h;
+            let weight = layers.share(last) * h;
+            bottom_felsic += weight * layers.felsic_of(last);
+            bottom_restite += weight * layers.restite_of(last);
+            bottom_depletion += weight * layers.depletion_of(last);
         }
         let moho = crust.moho_temperature;
         if moho.is_finite() && h > 0.0 {
@@ -2801,6 +2820,18 @@ fn log_layer_heat(simulation: &tectonics::Simulation) {
         ratio(temperature, temperature_weight),
         ratio(top, top_felsic * fresh),
         ratio(all, felsic * fresh),
+    );
+    let (merges, changed) = tectonics::take_merge_counts();
+    info!(
+        "    crust layer merges: continental {:.2} layers per column, bottom layer felsic {:.3}, \
+         restite {:.3}, depletion {:.3} | heat-aware merges since the last log {} (pair changed \
+         by the heat {:.3})",
+        ratio(layer_count, columns),
+        ratio(bottom_felsic, bottom_thickness),
+        ratio(bottom_restite, bottom_thickness),
+        ratio(bottom_depletion, bottom_thickness),
+        merges,
+        changed,
     );
 }
 
