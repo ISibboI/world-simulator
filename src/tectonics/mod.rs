@@ -392,6 +392,11 @@ pub struct TectonicParams {
     pub polarity_memory: f64,
     /// Maximum fraction of a cell spacing that a plate may move in one substep.
     pub max_substep_movement: f64,
+    /// Fastest motion of the lithosphere (cm/yr; plate rotation or deformation of the sheet)
+    /// that a run accepts (#297): beyond it the run stops with an error instead of taking ever
+    /// more substeps and transport cycles (both grow with the speed, without bound). Earth's
+    /// fastest plates move at ~10–25 cm/yr; 0 disables the check.
+    pub speed_limit: f64,
     /// Deformation of the plates (non-rigid plates, see [`sheet`]).
     pub sheet: SheetParams,
     /// Breakup of plates by their internal stress (see [`breakup`]).
@@ -477,6 +482,7 @@ impl Default for TectonicParams {
             segment_radius: 500e3,
             polarity_flip_time: 3.0,
             max_substep_movement: 0.5,
+            speed_limit: 100.0,
             sheet: SheetParams::default(),
             breakup: BreakupParams::default(),
         }
@@ -530,6 +536,7 @@ impl TectonicParams {
             "matching.distinct_radius" => &mut self.matching.distinct_radius,
             "matching.distinct_tolerance" => &mut self.matching.distinct_tolerance,
             "basal_drag" => &mut self.basal_drag,
+            "speed_limit" => &mut self.speed_limit,
             "continental_drag_factor" => &mut self.continental_drag_factor,
             "collision_resistance" => &mut self.collision_resistance,
             "collision_band_width" => &mut self.collision_band_width,
@@ -1350,14 +1357,59 @@ impl Simulation {
             })
             .fold(0.0, f64::max);
         let max_substep_angle = self.params.max_substep_movement * self.mesh.mean_edge_angle();
+        let (rotation, deformation) = self.check_speed_limit(max_angle / dt);
         let substeps = (max_angle / max_substep_angle).ceil().max(1.0) as usize;
-        tracing::trace!(substeps, "Tectonic step");
+        tracing::debug!(
+            time = self.time,
+            substeps,
+            rotation,
+            deformation,
+            last_transport_cycles = self.sheet_statistics.transport_cycles,
+            "Tectonic step (fastest rotation and deformation in cm/yr)"
+        );
+        self.sheet_statistics.transport_cycles = 0;
         TectonicStep {
             dt,
             substeps,
             done: 0,
             start: self.felsic_and_sediment(),
         }
+    }
+
+    /// Stops the run (#297) if the lithosphere moves faster than
+    /// [`TectonicParams::speed_limit`] or at a non-finite speed: the substeps of a step and the
+    /// transport cycles of the sheet grow with the speed without bound, so a runaway would
+    /// otherwise spin for hours (an infinite speed forever). `max_rotation` is the fastest
+    /// motion of a cell by the plates' rotations (rad/Myr).
+    /// Returns the fastest rotation and deformation speed (cm/yr).
+    fn check_speed_limit(&self, max_rotation: f64) -> (f64, f64) {
+        let to_cm_per_yr = self.params.planet_radius * 100.0 / 1e6;
+        let rotation = max_rotation * to_cm_per_yr;
+        let deformation = self
+            .plates
+            .iter()
+            .flat_map(|plate| {
+                plate
+                    .sheet
+                    .active
+                    .iter()
+                    .map(|&local| plate.sheet.velocity[local as usize].length())
+            })
+            .fold(0.0, |a: f64, b| if b.is_nan() { b } else { a.max(b) })
+            * to_cm_per_yr;
+        let limit = self.params.speed_limit;
+        let finite = rotation.is_finite() && deformation.is_finite();
+        if !finite || (limit > 0.0 && rotation.max(deformation) > limit) {
+            let note = if finite { "" } else { " (not finite)" };
+            panic!(
+                "plate motion ran away at t = {:.2} Myr{note}: fastest plate rotation \
+                 {rotation:.1} cm/yr, fastest deformation of the sheet {deformation:.1} cm/yr, \
+                 above the limit of {limit} cm/yr (`--set speed_limit=…`, 0 disables the \
+                 limit but not the check for non-finite speeds); see #297",
+                self.time
+            );
+        }
+        (rotation, deformation)
     }
 
     /// Takes the next substep of `step`.

@@ -56,6 +56,10 @@ const SWELL_LITHOSPHERE_THICKNESS: f64 = 100e3;
 /// oscillates in sign, would otherwise add up to a fabric everywhere over the healing time.
 pub(super) const RIFT_FABRIC_MIN_RATE: f64 = 1e-15;
 
+/// Most transport sub-cycles of one substep (#297): far above what the speed limit allows
+/// (see `Simulation::check_speed_limit`), a last guard against a livelock.
+const MAX_TRANSPORT_CYCLES: usize = 100_000;
+
 /// Gravitational acceleration (m/s²).
 const SWELL_GRAVITY: f64 = 9.81;
 
@@ -400,6 +404,8 @@ pub struct SheetStatistics {
     pub vacated: u64,
     pub grown: u64,
     pub splits: u64,
+    /// Most transport sub-cycles of a substep in the current step.
+    pub transport_cycles: usize,
     /// Wall time (s) spent in the solve and in the transport so far.
     pub solve_seconds: f64,
     pub transport_seconds: f64,
@@ -1734,7 +1740,17 @@ impl Simulation {
             for &(from, _, _) in &transfers {
                 outflow[from as usize] = 0.0;
             }
+            // Bounded by the speed limit (see `Simulation::check_speed_limit`): a sample's
+            // outflow per substep is at most ~60 at 100 cm/yr and 1 Myr steps.
+            assert!(
+                largest.is_finite() && largest < 0.5 * MAX_TRANSPORT_CYCLES as f64,
+                "the sheet's transport would take {largest:.3e} / 0.5 sub-cycles at t = {:.2} \
+                 Myr (more than {MAX_TRANSPORT_CYCLES}): the deformation ran away (#297)",
+                time
+            );
             let cycles = (largest / 0.5).ceil().max(1.0) as usize;
+            self.sheet_statistics.transport_cycles =
+                self.sheet_statistics.transport_cycles.max(cycles);
             let scale = 1.0 / cycles as f64;
             for _ in 0..cycles {
                 // Room below the cap: receivers take at most what fits.
