@@ -485,6 +485,39 @@ impl Simulation {
                 rhs[3 * plate + i] += torque[i];
             }
         };
+        // The trench resistances on the last deformation too (#297, see
+        // `SheetParams::implicit_resistances`): the slab resistance on the subducting side and
+        // the suction's resistance on the overriding side against the mantle, the bending
+        // across the trench (with the megathrust, in the iteration below).
+        let implicit = params.sheet.implicit_resistances;
+        let absolute =
+            |cell: u32| self.deformation_velocity_absolute(cell) * (radius / SECONDS_PER_MYR);
+        if implicit {
+            for (index, boundary) in boundaries.iter().enumerate() {
+                let r = self.mesh.vertex(boundary.cell);
+                if let Some(suction) = self.trench_suction(boundary) {
+                    for (cell, d, _, k) in suction.per_cell(&self.mesh) {
+                        if k > 0.0 {
+                            let torque = self.mesh.vertex(cell).cross(d)
+                                * (-k * radius * absolute(cell).dot(d));
+                            add_torque(&mut rhs, boundary.other as usize, torque);
+                        }
+                    }
+                }
+                let (resistance, bending) = self.slab_resistances(boundary);
+                let n = boundary.normal;
+                if resistance > 0.0 {
+                    let torque =
+                        r.cross(n) * (-resistance * radius * absolute(boundary.cell).dot(n));
+                    add_torque(&mut rhs, boundary.plate as usize, torque);
+                }
+                if bending > 0.0 && megathrust.is_none() {
+                    let torque = r.cross(n) * (-bending * radius * deformation[index].dot(n));
+                    add_torque(&mut rhs, boundary.plate as usize, torque);
+                    add_torque(&mut rhs, boundary.other as usize, -torque);
+                }
+            }
+        }
         for (index, (boundary, &normal)) in boundaries.iter().zip(&normals).enumerate() {
             let k = 0.5 * params.basal_drag * params.boundary_coupling_width * length_per_cell;
             if k <= 0.0 {
@@ -607,6 +640,16 @@ impl Simulation {
                 add_block(&mut matrix, size, p, q, -block);
                 add_block(&mut matrix, size, q, p, -block);
                 let rest = bending - pair;
+                if implicit {
+                    let n = boundary.normal;
+                    let torque = m * (-pair * radius * deformation[index].dot(n));
+                    add_torque(&mut rhs, p, torque);
+                    add_torque(&mut rhs, q, -torque);
+                    if rest > 0.0 {
+                        let torque = m * (-rest * radius * absolute(boundary.cell).dot(n));
+                        add_torque(&mut rhs, p, torque);
+                    }
+                }
                 if rest > 0.0 {
                     add_block(
                         &mut matrix,
