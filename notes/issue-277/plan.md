@@ -201,3 +201,47 @@ task's cap of ~48–60.
 - The mantle's heat balance does not lose the latent and sensible heat that the melt takes into
   the crust (as for ridge and arc magma now).
 - Grid: ~110 km cells; a rift is a few cells wide, so the melt is spread over the cell mean.
+
+## 8. Revision after the review (`review-plan.md`)
+
+1. **Pumping of rift melt** (blocking): the sheet's stretching melts only where it rifts, at
+   least `RIFT_FABRIC_MIN_RATE` (1e-15/s, the threshold the sheet already uses for the rift
+   fabric); slow background creep balanced by the lid's healing does not. Rift gaps always melt
+   (they are rifts by construction). Re-stretching a healed lid still melts the mantle that has
+   become lithosphere again (depleted on Earth, fertile here): a caveat, and the diagnostic
+   rates tell how much it matters.
+2. **Breakup** (blocking): the underplate thickens rift donors, which may delay breakup. Checked
+   in the sanity run and in the seed runs (breakups, plates, rifting); if breakups drop
+   markedly, the breakup thickness test will be made on the crust without its new basalt.
+   Physically, magma-rich rifts break up rather faster (dyking weakens them), so a strong delay
+   would be an artefact.
+3. **Hooks**: the creep hook (`breakup::creep_sections`) is dropped (it thins only the strength;
+   no crust moves). The new rift-gap sample melts from the donors' mass-weighted thermal
+   fraction *after* their own stretch to its own (so the donors' and the sample's increments add
+   up without double counting).
+4. **Heat**: the intrusion temperature is the magma's liquidus at the Moho, 1250 °C, not T_p;
+   the Moho is capped at it; the post-addition thickness is used.
+5. **Delamination geometry**: the replaced volume is the thickness the residue took in the
+   column (its mass over the removal density), not the eclogite volume; described as an
+   approximation (only the crustal root's space is filled), not a lower bound.
+6. **Re-foundering**: the log gives the gross rates; the evaluation reports the net change of
+   continental mafic mass and the foundering change. The hook acts on all crust (the physics
+   does not depend on the crust type); continental and other rates are compared.
+7. **Thickness cap**: the intrusive part goes first; the lavas on top only where they fit below
+   the cap (else the cap would trim the lower crust).
+8. **Statistics**: Holm only over the two primary metrics (lower-crust felsic fraction and
+   silica index); Mann–Whitney is the main test, Wilcoxon paired as support; secondaries are
+   reported descriptively with their p values.
+9. **Side effects, a box model**: continental mass ~1.5 × 10¹⁰ Gt. 2–4 Gt/yr of underplate over
+   1 Gyr is 13–27% of it, but much of the delamination melt re-founders, so net perhaps 5–15%.
+   The lower 39% (~6 × 10⁹ Gt) at 0.47 felsic would fall to ~0.47/(1 + x) with x the added
+   mafic share of it: 0.40 at x = 0.2, 0.34 at x = 0.4. So a shift of −0.05…−0.15 is expected,
+   not 0.2. Bulk felsic of continental crust falls by a similar relative amount (×0.85–0.95).
+   Reported: continental mass and area, bulk felsic, share of continental samples near the
+   classification threshold.
+
+Minor: the McKenzie & Bickle check is a recalibration to the model's own reference
+(`z_s` and `h_r` from the model); rift onset depends on T_p within ~10 K, so T_p is reported
+with the melt; the activity view keeps its fixed rift share (display only; noted); 0–500 Myr
+means are reported from the same runs; the main baseline is run and registered; off adds
+nothing (the hooks get `None`).

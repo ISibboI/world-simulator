@@ -973,7 +973,40 @@ fn log_composition(
             / f64::max(ledger.felsic_melt - previous.felsic_melt, 1e-30),
         bins.join("/"),
     );
+    // The lower crust (#277): the lowest share of the mass of continental columns that is
+    // Rudnick & Gao's lower crust, and the underplating by decompression melts.
+    let (mut lower_felsic, mut lower_restite) = (0.0, 0.0);
+    for cell in 0..simulation.mesh().len() as u32 {
+        let crust = simulation.surface_crust(cell);
+        if !crust.is_continental_origin() {
+            continue;
+        }
+        let m = crust.thickness * crust.density;
+        let (felsic, restite) = crust.layers.lower_part(LOWER_CRUST_SHARE);
+        lower_felsic += m * felsic;
+        lower_restite += m * restite;
+    }
+    info!(
+        "    lower crust (#277): continental lowest {:.1}% of the mass felsic {:.3}, restite {:.3} | \
+         underplating {:.2} Gt/yr (rifts {:.2}, foundered roots {:.2}), heat at the Moho {:.3} TW",
+        LOWER_CRUST_SHARE * 100.0,
+        lower_felsic / f64::max(mass, 1e-9),
+        lower_restite / f64::max(mass, 1e-9),
+        rate(ledger.underplating, previous.underplating),
+        rate(ledger.underplating_rift, previous.underplating_rift),
+        rate(
+            ledger.underplating_delamination,
+            previous.underplating_delamination
+        ),
+        (ledger.underplating_heat - previous.underplating_heat) * cell_area
+            / (years * SECONDS_PER_YEAR)
+            / 1e12,
+    );
 }
+
+/// Share of the mass of continental crust that is its lower crust (Rudnick & Gao 2003: 38.7%),
+/// for the lower-crust diagnostic of #277.
+const LOWER_CRUST_SHARE: f64 = 0.387;
 
 /// Logs the magmatic volume rates by source since the last snapshot (#106): new sea floor at
 /// ridges, arc crust, LIPs and plume tails (km³/yr of crust, gross), and the LIPs emplaced.

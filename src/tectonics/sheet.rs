@@ -1701,6 +1701,8 @@ impl Simulation {
         let orogenic_min_rate = self.params.sheet.orogenic_min_rate;
         let mut shortening_total = (0.0, 0.0);
         let (mut moved, mut change) = (0.0, 0.0);
+        // Stretching lithosphere melts by decompression (#277).
+        let mut melting = self.melting();
         // Scratch per local vertex, reset after each use.
         let mut outflow = vec![0.0f64; cell_count];
         let mut incoming = vec![0.0f64; cell_count];
@@ -1788,6 +1790,7 @@ impl Simulation {
                     // Strain from the divergence of the velocity (not from the thickness
                     // change, which advection of a thickness gradient also causes).
                     let strain = plate.sheet.dilatation[v] as f64 * dt * scale * SECONDS_PER_MYR;
+                    let mut underplated = 0.0;
                     if old.is_continental_origin() && new.thickness > 0.0 && strain != 0.0 {
                         if strain > 0.0 {
                             // Stretching heats the lithosphere (McKenzie's β).
@@ -1795,6 +1798,16 @@ impl Simulation {
                             let fraction = 1.0 - (1.0 - thermal_fraction(new.age(time))) / beta;
                             if let Some(age) = age_for_thermal_fraction(fraction) {
                                 new.birth = new.birth.max(time - age);
+                            }
+                            // And melts it by decompression where it rifts (#277); slow
+                            // background creep, balanced by the lid's healing, does not
+                            // (each increment would melt the healed lid again).
+                            if plate.sheet.dilatation[v] as f64 >= RIFT_FABRIC_MIN_RATE
+                                && let Some(melting) = melting.as_mut()
+                            {
+                                // Thinned by β to its thickness now.
+                                let after = new.thickness;
+                                underplated = melting.rift(&mut new, after * beta, after);
                             }
                             // And leaves an extension fabric where it rifts (#54); slow
                             // background creep does not (it would add up over time).
@@ -1817,7 +1830,7 @@ impl Simulation {
                             }
                         }
                     }
-                    change += new.mass() - old.mass();
+                    change += new.mass() - old.mass() - underplated;
                     plate.crust[v] = Some(new);
                     outflow[v] = 0.0;
                     incoming[v] = 0.0;
@@ -1831,6 +1844,9 @@ impl Simulation {
         self.sheet_statistics.shortening.0 += shortening_total.0;
         self.sheet_statistics.shortening.1 += shortening_total.1;
         self.ledger.record(Term::Deformation, change);
+        if let Some(melting) = &melting {
+            self.record_underplating(melting);
+        }
         self.sheet_statistics.transport_seconds += start.elapsed().as_secs_f64();
     }
 

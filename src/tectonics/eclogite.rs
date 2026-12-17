@@ -48,6 +48,7 @@
 use super::crust::{CONTINENTAL_FELSIC, Crust, MAFIC_DENSITY};
 use super::layers::{ELEMENTS, MAX_LAYERS, REFRACTORY_DEGREE};
 use super::ledger::Term;
+use super::underplating::Melting;
 use super::*;
 use crate::isostasy::{MANTLE_DENSITY, SEDIMENT_ROCK_DENSITY};
 
@@ -744,6 +745,8 @@ pub(super) struct Foundered {
     pub altered: f64,
     pub felsic_melt: FelsicMelt,
     pub mafic_melt: f64,
+    /// Basalt of the asthenosphere that replaced the residue, added to the column (#277).
+    pub underplated: f64,
 }
 
 /// The deep-crust pass for one sample over `dt` Myr at the simulated time `time` (Myr), below
@@ -754,12 +757,17 @@ pub(super) struct Foundered {
 /// fraction at the Moho temperature rises into the top layer as felsic material at the felsic
 /// density ([`felsic_density`]); only the residue leaves. The felsic mass, metasediment and
 /// marble stay; the altered crust's carbon leaves with the residue as a concentration.
+///
+/// With `melting` (#277), the asthenosphere that replaces the foundered residue melts by
+/// decompression to the Moho and the melt underplates the column (in
+/// [`Foundered::underplated`]).
 pub(super) fn founder(
     params: &EclogiteParams,
     crust: &mut Crust,
     time: f64,
     dt: f64,
     mantle: f64,
+    melting: Option<&mut Melting>,
 ) -> Foundered {
     if !params.enabled || dt <= 0.0 || crust.thickness <= 0.0 {
         return Foundered::default();
@@ -803,11 +811,26 @@ pub(super) fn founder(
         crust.moho_temperature +=
             latent_moho_change(params.latent_heat, melt, None, top, crust.thickness);
     }
+    let mass = before.thickness * before.density - crust.thickness * crust.density;
+    let mut underplated = 0.0;
+    if let Some(melting) = melting {
+        let moho = crust.thickness + crust.sediment.max(0.0);
+        let lid = melting.lithosphere_base(thermal_fraction(crust.strength_age(time)));
+        let melt = melting.delamination_melt(
+            foundered - melt,
+            MAFIC_DENSITY.max(before.density),
+            moho,
+            lid,
+        );
+        underplated = melting.underplate(crust, melt);
+        melting.added_delamination += underplated;
+    }
     Foundered {
-        mass: before.thickness * before.density - crust.thickness * crust.density,
+        mass,
         altered: before.altered_carbon() - crust.altered_carbon(),
         felsic_melt,
         mafic_melt: melt,
+        underplated,
     }
 }
 
@@ -852,11 +875,13 @@ impl Simulation {
         let params = &params;
         let mut total = Foundered::default();
         let mut continental = 0.0;
+        // The asthenosphere replacing foundered roots melts (#277).
+        let mut melting = self.melting();
         for plate in &mut self.plates {
             for crust in plate.crust.iter_mut().flatten() {
                 let origin = crust.is_continental_origin();
                 let thickness = crust.thickness;
-                let foundered = founder(params, crust, time, dt, mantle);
+                let foundered = founder(params, crust, time, dt, mantle, melting.as_mut());
                 if foundered.mass > 0.0 {
                     let bin = [40e3, 45e3, 50e3, 55e3, 65e3]
                         .iter()
@@ -903,6 +928,9 @@ impl Simulation {
         }
         self.ledger.mafic_melt += total.mafic_melt;
         self.trench_sediment.altered_foundered += total.altered;
+        if let Some(melting) = &melting {
+            self.record_underplating(melting);
+        }
     }
 }
 
@@ -1033,17 +1061,17 @@ mod tests {
         let time = 1000.0;
         let mantle = REFERENCE_MANTLE_TEMPERATURE;
         let mut normal = continent(34e3, time);
-        founder(&params, &mut normal, time, 100.0, mantle);
+        founder(&params, &mut normal, time, 100.0, mantle, None);
         assert!(normal.thickness > 34e3 - 10.0, "{}", normal.thickness);
         // Slightly thicker crust is inside the eclogite field at its cold Moho (~590 °C), but
         // the reaction is slow there (metastable granulite): little goes in 100 Myr.
         let mut cold = continent(38e3, time);
-        founder(&params, &mut cold, time, 100.0, mantle);
+        founder(&params, &mut cold, time, 100.0, mantle, None);
         assert!(cold.thickness > 37.5e3, "{}", cold.thickness);
         // At its steady Moho temperature (unknown temperature: the steady value).
         let mut thick = continent(65e3, time);
         let before = thick;
-        let foundered = founder(&params, &mut thick, time, 10.0, mantle);
+        let foundered = founder(&params, &mut thick, time, 10.0, mantle, None);
         assert!(foundered.mass > 0.0);
         assert!(
             (40e3..58e3).contains(&thick.thickness),
@@ -1090,8 +1118,8 @@ mod tests {
             ..continent(65e3, time)
         };
         let mut instant = continent(65e3, time);
-        let slow = founder(&params, &mut lagged, time, 10.0, mantle);
-        let fast = founder(&params, &mut instant, time, 10.0, mantle);
+        let slow = founder(&params, &mut lagged, time, 10.0, mantle, None);
+        let fast = founder(&params, &mut instant, time, 10.0, mantle, None);
         assert!(slow.mass < 0.2 * fast.mass, "{} {}", slow.mass, fast.mass);
         let expected = steady + (cold - steady) * math::exp(-10.0 / thermal_time(65e3));
         assert!((lagged.moho_temperature - expected).abs() < 30.0);
@@ -1104,7 +1132,7 @@ mod tests {
             thermal_lag: false,
             ..params.clone()
         };
-        founder(&params_off, &mut off, time, 10.0, mantle);
+        founder(&params_off, &mut off, time, 10.0, mantle, None);
         assert!(off.moho_temperature > lagged.moho_temperature + 100.0);
     }
 
@@ -1146,7 +1174,7 @@ mod tests {
         // Hot foundering: a melt fraction of the eclogite stays as felsic crust.
         let mut hot = continent(65e3, time);
         let before = hot;
-        let foundered = founder(&params, &mut hot, time, 10.0, REFERENCE_MANTLE_TEMPERATURE);
+        let foundered = founder(&params, &mut hot, time, 10.0, REFERENCE_MANTLE_TEMPERATURE, None);
         assert!(foundered.mafic_melt > 0.0);
         assert!(
             (hot.felsic_mass() - before.felsic_mass() - foundered.mafic_melt).abs()
@@ -1468,6 +1496,7 @@ mod tests {
             time,
             1000.0,
             REFERENCE_MANTLE_TEMPERATURE,
+            None,
         );
         assert!(foundered.mass > 0.0);
         let depth = transition_depth(
@@ -1507,7 +1536,8 @@ mod tests {
                 &mut felsic,
                 time,
                 10.0,
-                REFERENCE_MANTLE_TEMPERATURE
+                REFERENCE_MANTLE_TEMPERATURE,
+                None,
             ),
             Foundered::default()
         );
@@ -1623,11 +1653,11 @@ mod tests {
         hot.layers = Layers::from_parts(&[(0.4, 0.9), (0.3, 0.7), (0.3, 0.7)]);
         hot.moho_temperature = 1000.0;
         let mut with = hot;
-        let melt = founder(&params, &mut with, time, 1.0, 1500.0);
+        let melt = founder(&params, &mut with, time, 1.0, 1500.0, None);
         assert!(melt.felsic_melt.total > 0.0 && melt.felsic_melt.latent < 0.0);
         params.latent_heat = 0.0;
         let mut without = hot;
-        founder(&params, &mut without, time, 1.0, 1500.0);
+        founder(&params, &mut without, time, 1.0, 1500.0, None);
         assert!(
             with.moho_temperature < without.moho_temperature - 1.0,
             "{} {}",
@@ -1638,9 +1668,9 @@ mod tests {
         params.latent_heat = 3e5;
         params.thermal_lag = false;
         let (mut a, mut b) = (hot, hot);
-        founder(&params, &mut a, time, 1.0, 1500.0);
+        founder(&params, &mut a, time, 1.0, 1500.0, None);
         params.latent_heat = 0.0;
-        founder(&params, &mut b, time, 1.0, 1500.0);
+        founder(&params, &mut b, time, 1.0, 1500.0, None);
         assert_eq!(a.moho_temperature, b.moho_temperature);
     }
 }

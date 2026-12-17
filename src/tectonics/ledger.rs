@@ -83,6 +83,15 @@ pub struct MassLedger {
     pub foundered_by_thickness: [f64; 6],
     /// Mafic lower crust turned to eclogite that foundered into the mantle (−, #228).
     pub eclogite_foundering: f64,
+    /// Basalt of decompression melts underplated at the base of the crust and erupted on top
+    /// (+, #277; see `underplating`).
+    pub underplating: f64,
+    /// Of [`Self::underplating`], the melt of stretching lithosphere and of the asthenosphere
+    /// that replaced foundered roots (diagnostics, #277).
+    pub underplating_rift: f64,
+    pub underplating_delamination: f64,
+    /// Heat (J/m² summed over samples) the underplate released at the Moho (diagnostic, #277).
+    pub underplating_heat: f64,
     /// Change caused by lateral crustal flow (should be ~0; the thickness cap removes crust).
     pub crustal_flow: f64,
     /// Change caused by the deformation of the plates (transport and moving edges; should be
@@ -126,6 +135,7 @@ pub(super) enum Term {
     SubductionErosion,
     AdditionsLost,
     EclogiteFoundering,
+    Underplating,
     CrustalFlow,
     Deformation,
     Merges,
@@ -161,6 +171,7 @@ impl MassLedger {
             Term::SubductionErosion => &mut self.subduction_erosion,
             Term::AdditionsLost => &mut self.additions_lost,
             Term::EclogiteFoundering => &mut self.eclogite_foundering,
+            Term::Underplating => &mut self.underplating,
             Term::CrustalFlow => &mut self.crustal_flow,
             Term::Deformation => &mut self.deformation,
             Term::Merges => &mut self.merges,
@@ -189,7 +200,7 @@ impl MassLedger {
     }
 
     /// The terms with their names, for reporting.
-    pub fn terms(&self) -> [(&'static str, f64); 23] {
+    pub fn terms(&self) -> [(&'static str, f64); 24] {
         [
             ("new sea floor", self.new_sea_floor),
             ("arcs", self.arcs),
@@ -206,6 +217,7 @@ impl MassLedger {
             ("subduction erosion", self.subduction_erosion),
             ("additions lost", self.additions_lost),
             ("eclogite foundering", self.eclogite_foundering),
+            ("underplating", self.underplating),
             ("crustal flow", self.crustal_flow),
             ("merges", self.merges),
             ("splits", self.splits),
