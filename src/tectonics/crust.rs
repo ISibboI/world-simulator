@@ -8,7 +8,7 @@ use crate::isostasy::{
 use crate::math;
 
 use super::eclogite::REFERENCE_MANTLE_TEMPERATURE;
-use super::layers::{HeatMix, Layers, MAX_LAYERS, Placement};
+use super::layers::{ELEMENTS, HeatMix, Layers, MAX_LAYERS, Merging, Placement};
 use super::lithosphere::SubductionCriterion;
 
 /// Oceanic crust is thinner than this (m); thicker crust is transitional or continental.
@@ -362,6 +362,13 @@ pub struct Cohort {
     /// cumulates and lower crust. The rest (clastic sediment of felsic rock and carbonate)
     /// counts as felsic where sediment becomes crust. Mixed and removed like the carbonate.
     pub mafic: f64,
+    /// Inventories of the heat-producing elements U, Th and K per unit of the sediment's rock
+    /// mass (#285), in the units of the crust's layers ([`Layers::elements_of`]: felsic-mass
+    /// equivalents of new felsic crust of the reference epoch). Eroded crust brings its
+    /// layers' elements, carbonate none. A concentration like the carbonate share: mixed by
+    /// mass where sediment is added or moved sideways, kept where sediment is removed, so the
+    /// removed sediment takes its share. All zero with `thermal.sediment_elements=0`.
+    pub elements: [f64; ELEMENTS],
 }
 
 impl Cohort {
@@ -371,6 +378,7 @@ impl Cohort {
         lifo: 0.0,
         carbonate: 0.0,
         mafic: 0.0,
+        elements: [0.0; ELEMENTS],
     };
 
     /// New carbonate sediment: all carbonate, outside the cohort.
@@ -379,6 +387,7 @@ impl Cohort {
         lifo: 0.0,
         carbonate: 1.0,
         mafic: 0.0,
+        elements: [0.0; ELEMENTS],
     };
 
     /// Sediment that all belongs to the cohort.
@@ -387,6 +396,7 @@ impl Cohort {
         lifo: 1.0,
         carbonate: 0.0,
         mafic: 0.0,
+        elements: [0.0; ELEMENTS],
     };
 
     /// Both fractions times `sediment`: the cohort's rock-equivalent thickness in a column of
@@ -837,10 +847,15 @@ impl Crust {
     }
 
     /// Adds the crust `added` where its [`AddedCrust::placement`] puts it, mixing the density
-    /// and the column's tracers by mass and keeping at most `k` layers (#267). Crust that would
+    /// and the column's tracers by mass and merging the layers by `merging` (#267, #284). Crust that would
     /// take the column beyond `max_thickness` is removed from below (with the bottom layer's
     /// composition); a column already thicker keeps its crust (#263).
-    pub(super) fn add_crust_with(&mut self, added: &AddedCrust, max_thickness: f64, k: usize) {
+    pub(super) fn add_crust_with(
+        &mut self,
+        added: &AddedCrust,
+        max_thickness: f64,
+        merging: impl Into<Merging>,
+    ) {
         let before = self.thickness;
         let total = self.thickness + added.thickness.max(0.0);
         let (mass, added_mass) = (
@@ -867,7 +882,7 @@ impl Crust {
                 self.moho_temperature = heat.temperature();
             }
             self.layers
-                .add(mass, added_mass, &added.layers, added.placement, k);
+                .add(mass, added_mass, &added.layers, added.placement, merging);
         }
         if total > 0.0 {
             self.density = (mass + added_mass) / total;
@@ -1012,6 +1027,10 @@ impl Crust {
                     .clamp(0.0, 1.0),
                 mafic: ((self.sediment * self.cohort.mafic + sediment * cohort.mafic) / total)
                     .clamp(0.0, 1.0),
+                elements: std::array::from_fn(|j| {
+                    (self.sediment * self.cohort.elements[j] + sediment * cohort.elements[j])
+                        / total
+                }),
             };
         }
         self.sediment = total;
@@ -1054,9 +1073,17 @@ impl Crust {
         }
         let carbonate = self.carbonate();
         // The mafic sediment is clastic: it goes in proportion to the clastic sediment (#267).
-        let mafic = self.sediment * self.cohort.mafic * (1.0 - amount / self.clastic());
+        let kept = 1.0 - amount / self.clastic();
+        let mafic = self.sediment * self.cohort.mafic * kept;
+        // So are the heat-producing elements (#285; carbonate holds none).
+        let elements = self.sediment_elements().map(|element| element * kept);
         let sediment = self.sediment - amount;
         self.remove_sediment_to(sediment);
+        self.cohort.elements = if sediment > 0.0 {
+            elements.map(|element| element / (sediment * SEDIMENT_ROCK_DENSITY))
+        } else {
+            [0.0; ELEMENTS]
+        };
         self.cohort.carbonate = if sediment > 0.0 {
             (carbonate / sediment).clamp(0.0, 1.0)
         } else {
@@ -1068,6 +1095,20 @@ impl Crust {
             0.0
         };
         amount
+    }
+
+    /// Inventories of the heat-producing elements of the sediment (#285, per m²: felsic-mass
+    /// equivalents in kg/m², see [`Cohort::elements`]).
+    pub fn sediment_elements(&self) -> [f64; ELEMENTS] {
+        let mass = self.sediment.max(0.0) * SEDIMENT_ROCK_DENSITY;
+        self.cohort.elements.map(|element| element * mass)
+    }
+
+    /// Inventories of the heat-producing elements of the crystalline crust (#278, per m²:
+    /// felsic-mass equivalents in kg/m², see [`Layers::elements_of`]).
+    pub fn crust_elements(&self) -> [f64; ELEMENTS] {
+        let mass = self.thickness.max(0.0) * self.density;
+        self.layers.elements().map(|element| element * mass)
     }
 
     /// Carbon (mol/m², #234) of the altered oceanic crust held in the crystalline crust.
@@ -1274,6 +1315,44 @@ mod tests {
 
     /// The carbonate (#200) mixes by mass where sediment is added, keeps its fraction where
     /// sediment is removed, and stays where clastic sediment is taken: its amount is conserved.
+    #[test]
+    fn sediment_elements_are_conserved_by_the_sediment_operations() {
+        let mut crust = Crust {
+            sediment: 100.0,
+            cohort: Cohort {
+                carbonate: 0.2,
+                elements: [0.5, 1.0, 0.8],
+                ..Cohort::NONE
+            },
+            ..new_oceanic_crust(0.0)
+        };
+        let start = crust.sediment_elements();
+        // Mixing by mass: carbonate dilutes, a richer deposit adds its own.
+        crust.add_sediment(50.0, Cohort::CARBONATE);
+        let rich = Cohort {
+            elements: [2.0; ELEMENTS],
+            ..Cohort::NONE
+        };
+        crust.add_sediment(30.0, rich);
+        for (now, start) in crust.sediment_elements().into_iter().zip(start) {
+            let expected = start + 30.0 * SEDIMENT_ROCK_DENSITY * 2.0;
+            assert!((now - expected).abs() < 1e-9 * expected);
+        }
+        // Removal keeps the concentration.
+        let concentration = crust.cohort.elements;
+        crust.remove_sediment_to(90.0);
+        assert_eq!(crust.cohort.elements, concentration);
+        // Removing clastic sediment takes the elements in proportion to the clastic sediment
+        // (the carbonate holds none).
+        let (before, clastic) = (crust.sediment_elements(), crust.clastic());
+        crust.remove_clastic(0.25 * clastic);
+        for (now, before) in crust.sediment_elements().into_iter().zip(before) {
+            assert!((now - 0.75 * before).abs() < 1e-9 * before);
+        }
+        crust.remove_clastic(1e9);
+        assert_eq!(crust.sediment_elements(), [0.0; ELEMENTS]);
+    }
+
     #[test]
     fn carbonate_is_conserved_by_the_sediment_operations() {
         let mut crust = Crust {
