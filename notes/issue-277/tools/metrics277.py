@@ -117,6 +117,8 @@ def analyse_dump(path):
     r["continental thickness p50 km (dumps)"] = th[len(th) // 2] / 1e3 if th else float("nan")
     r["continental felsic < 0.5 (% of cont.)"] = 100 * sum(1 for x in cont if float(x["felsic"]) < 0.5) / max(1, len(cont))
     r["land %"] = 100 * sum(1 for x in rows if x["ocean"] != "1") / n
+    # Flooded share of continental crust (#299: below sea level, ocean cell).
+    r["continental flooded % (dumps)"] = 100 * sum(1 for x in cont if x["ocean"] == "1") / max(1, len(cont))
     acc = [0.0, 0.0, 0.0, 0.0]
     bot = [0.0, 0.0, 0.0, 0.0]
     for x in cont:
