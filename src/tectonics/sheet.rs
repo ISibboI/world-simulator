@@ -56,9 +56,11 @@ const SWELL_LITHOSPHERE_THICKNESS: f64 = 100e3;
 /// oscillates in sign, would otherwise add up to a fabric everywhere over the healing time.
 pub(super) const RIFT_FABRIC_MIN_RATE: f64 = 1e-15;
 
-/// Most transport sub-cycles of one substep (#297): far above what the speed limit allows
-/// (see `Simulation::check_speed_limit`), a last guard against a livelock.
-const MAX_TRANSPORT_CYCLES: usize = 100_000;
+/// Most transport sub-cycles of one substep (#297), a guard against a livelock: their number
+/// grows with the deformation speed without bound; stable runs take a few, the runaways of
+/// #279 below ~100 (single samples of the sheet can spike to thousands of cm/yr without a
+/// runaway, so the cap is on the cycles, not on a speed).
+const MAX_TRANSPORT_CYCLES: usize = 10_000;
 
 /// Gravitational acceleration (m/s²).
 const SWELL_GRAVITY: f64 = 9.81;
@@ -1860,8 +1862,6 @@ impl Simulation {
             for &(from, _, _) in &transfers {
                 outflow[from as usize] = 0.0;
             }
-            // Bounded by the speed limit (see `Simulation::check_speed_limit`): a sample's
-            // outflow per substep is at most ~600 at 1000 cm/yr and 1 Myr steps.
             assert!(
                 largest.is_finite() && largest < 0.5 * MAX_TRANSPORT_CYCLES as f64,
                 "the sheet's transport would take {largest:.3e} / 0.5 sub-cycles at t = {:.2} \

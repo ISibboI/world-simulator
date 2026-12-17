@@ -392,13 +392,14 @@ pub struct TectonicParams {
     pub polarity_memory: f64,
     /// Maximum fraction of a cell spacing that a plate may move in one substep.
     pub max_substep_movement: f64,
-    /// Fastest motion of the lithosphere (cm/yr; plate rotation or deformation of the sheet)
-    /// that a run accepts (#297): beyond it the run stops with an error instead of taking ever
-    /// more substeps and transport cycles (both grow with the speed, without bound; at the
-    /// limit a 1 Myr step takes ~200 substeps). Earth's fastest plates move at ~10–25 cm/yr,
-    /// but single samples of the sheet (slivers, edges) and small plates spinning about a
-    /// nearby pole reach ~70 cm/yr in stable runs, so the limit only catches runaways: 10 m/yr,
-    /// a cell spacing in ~10 kyr. 0 disables the check (not the one for non-finite speeds).
+    /// Fastest motion of a cell by the plates' rotations (cm/yr) that a run accepts (#297):
+    /// beyond it the run stops with an error instead of taking ever more substeps (their
+    /// number grows with the speed without bound; runaways reached 10⁷ substeps per step and
+    /// spun for days). At the limit a 1 Myr step takes ~200 substeps. Earth's fastest plates
+    /// move at ~10–25 cm/yr, but small plates spinning about a nearby pole reach ~70 cm/yr at
+    /// a cell in stable runs under a weak drag, so the limit only catches runaways: 10 m/yr, a
+    /// cell spacing in ~10 kyr. The sheet's transport cycles have their own cap. 0 disables
+    /// the check (not the one for non-finite speeds).
     pub speed_limit: f64,
     /// Deformation of the plates (non-rigid plates, see [`sheet`]).
     pub sheet: SheetParams,
@@ -1386,10 +1387,10 @@ impl Simulation {
         }
     }
 
-    /// Stops the run (#297) if the lithosphere moves faster than
-    /// [`TectonicParams::speed_limit`] or at a non-finite speed: the substeps of a step and the
-    /// transport cycles of the sheet grow with the speed without bound, so a runaway would
-    /// otherwise spin for hours (an infinite speed forever). `max_rotation` is the fastest
+    /// Stops the run (#297) if a plate's rotation moves a cell faster than
+    /// [`TectonicParams::speed_limit`], or the plates or the sheet move at a non-finite speed:
+    /// the substeps of a step grow with the speed without bound, so a runaway would otherwise
+    /// spin for days (an infinite speed forever). `max_rotation` is the fastest
     /// motion of a cell by the plates' rotations (rad/Myr).
     /// Returns the fastest rotation and deformation speed (cm/yr).
     fn check_speed_limit(&self, max_rotation: f64) -> (f64, f64) {
@@ -1405,16 +1406,28 @@ impl Simulation {
                     .iter()
                     .map(|&local| plate.sheet.velocity[local as usize].length())
             })
-            .fold(0.0, |a: f64, b| if b.is_nan() { b } else { a.max(b) })
+            .fold(0.0, |a: f64, b| {
+                if a.is_nan() || b.is_nan() {
+                    f64::NAN
+                } else {
+                    a.max(b)
+                }
+            })
             * to_cm_per_yr;
         let limit = self.params.speed_limit;
-        let finite = rotation.is_finite() && deformation.is_finite();
-        if !finite || (limit > 0.0 && rotation.max(deformation) > limit) {
+        // `f64::max` above (and in `begin_step`) skips NaN: check the rotations themselves.
+        let finite = rotation.is_finite()
+            && deformation.is_finite()
+            && self
+                .plates
+                .iter()
+                .all(|plate| plate.angular_velocity.is_finite());
+        if !finite || (limit > 0.0 && rotation > limit) {
             let note = if finite { "" } else { " (not finite)" };
             panic!(
                 "plate motion ran away at t = {:.2} Myr{note}: fastest plate rotation \
-                 {rotation:.1} cm/yr, fastest deformation of the sheet {deformation:.1} cm/yr, \
-                 above the limit of {limit} cm/yr (`--set speed_limit=…`, 0 disables the \
+                 {rotation:.1} cm/yr (limit {limit} cm/yr), fastest deformation of the sheet \
+                 {deformation:.1} cm/yr (`--set speed_limit=…`, 0 disables the \
                  limit but not the check for non-finite speeds); see #297",
                 self.time
             );
