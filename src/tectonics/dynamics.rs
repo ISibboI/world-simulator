@@ -1876,6 +1876,58 @@ mod tests {
         assert!(mean_trench_convergence(&free) * 637.1 > 10.0 * speed);
     }
 
+    /// Mean convergence (cm/yr) of the material (rotation and deformation of the sheet) of
+    /// plate 0 towards plate 1 at the trench cells.
+    fn material_trench_convergence(simulation: &Simulation) -> f64 {
+        let boundaries = simulation.boundary_cells();
+        let trenches: Vec<_> = boundaries
+            .iter()
+            .filter(|b| matches!(b.kind, BoundaryKind::Trench { .. }))
+            .collect();
+        assert!(!trenches.is_empty());
+        let material = |cell: u32| {
+            let owner = simulation.owners[cell as usize];
+            let plate = &simulation.plates[owner.plate as usize];
+            plate.angular_velocity.cross(simulation.mesh.vertex(cell))
+                + plate.rotation * plate.sheet.velocity[owner.local as usize]
+        };
+        trenches
+            .iter()
+            .map(|b| (material(b.cell) - material(b.neighbor)).dot(b.normal) * 637.1)
+            .sum::<f64>()
+            / trenches.len() as f64
+    }
+
+    #[test]
+    fn trench_resistances_hold_a_weak_trench_zone() {
+        // #297: under a weak drag, a weak subducting plate deforms towards its trench. With
+        // the trench resistances only on the rotations, nothing but the drag and the sheet's
+        // viscosity holds the deformation; with them on the deformation too, the material
+        // converges about as fast as the rigid plate would.
+        let convergence = |implicit: bool| {
+            let mut params = reference_params();
+            params.basal_drag *= 0.03;
+            params.sheet.strong_viscosity = 1e27;
+            params.sheet.rigid_viscosity = 1e30;
+            params.sheet.implicit_resistances = implicit;
+            let mut simulation = one_sided_trench(params);
+            let mantle = vec![DVec3::ZERO; simulation.mesh.len()];
+            for _ in 0..4 {
+                simulation.update_plate_velocities(&mantle);
+                simulation.deform_plates(1.0);
+            }
+            (
+                mean_trench_convergence(&simulation) * 637.1,
+                material_trench_convergence(&simulation),
+            )
+        };
+        let (rigid_off, off) = convergence(false);
+        let (rigid_on, on) = convergence(true);
+        assert!(on > 0.0 && on < 0.5 * off, "{on} vs {off}");
+        assert!(on < 2.0 * rigid_on.abs().max(1.0), "{on} vs {rigid_on}");
+        assert!(off > 2.0 * rigid_off.abs(), "{off} vs {rigid_off}");
+    }
+
     /// Mean speeds (cm/yr) at the trench cells along their normals: plate 0 (subducting) and
     /// plate 1 (overriding).
     fn trench_speeds(simulation: &Simulation) -> (f64, f64) {
