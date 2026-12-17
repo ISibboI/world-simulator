@@ -1378,6 +1378,9 @@ impl Simulation {
             weak = self.sheet_statistics.weak_samples,
             "Tectonic step (fastest rotation and deformation in cm/yr)"
         );
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            self.debug_fastest_plate();
+        }
         self.sheet_statistics.transport_cycles = 0;
         TectonicStep {
             dt,
@@ -1385,6 +1388,61 @@ impl Simulation {
             done: 0,
             start: self.felsic_and_sediment(),
         }
+    }
+
+    /// Logs the plate whose rotation moves a cell fastest (diagnostics, #297): its cells, the
+    /// speed (cm/yr) of that cell by the torque balance's rotation and by the frame that the
+    /// sheet's largest block added, the trench, collision and other boundary cells of the
+    /// plate, and the material speed (rotation and deformation) at the cell.
+    fn debug_fastest_plate(&self) {
+        let to_cm_per_yr = self.params.planet_radius * 100.0 / 1e6;
+        let Some(cell) = (0..self.mesh.len() as u32).max_by(|&a, &b| {
+            let speed = |cell: u32| {
+                self.plates[self.owners[cell as usize].plate as usize]
+                    .angular_velocity
+                    .cross(self.mesh.vertex(cell))
+                    .length()
+            };
+            speed(a).total_cmp(&speed(b))
+        }) else {
+            return;
+        };
+        let owner = self.owners[cell as usize];
+        let plate = &self.plates[owner.plate as usize];
+        let r = self.mesh.vertex(cell);
+        let frame = (plate.rotation * plate.sheet.frame)
+            * (dynamics::SECONDS_PER_MYR / self.params.planet_radius);
+        let total = plate.angular_velocity.cross(r);
+        let balance = (plate.angular_velocity - frame).cross(r);
+        let material = total + plate.rotation * plate.sheet.velocity[owner.local as usize];
+        let cells = self
+            .owners
+            .iter()
+            .filter(|o| o.plate == owner.plate)
+            .count();
+        let (mut trenches, mut collisions, mut others) = (0, 0, 0);
+        if let Some(balance) = self.force_balance.as_ref() {
+            for boundary in balance.boundaries.iter().filter(|b| b.plate == owner.plate) {
+                match boundary.kind {
+                    dynamics::BoundaryKind::Trench { .. } => trenches += 1,
+                    dynamics::BoundaryKind::Collision => collisions += 1,
+                    _ => others += 1,
+                }
+            }
+        }
+        tracing::debug!(
+            time = self.time,
+            plate = owner.plate,
+            cells,
+            total = total.length() * to_cm_per_yr,
+            torque_balance = balance.length() * to_cm_per_yr,
+            frame = frame.cross(r).length() * to_cm_per_yr,
+            material = material.length() * to_cm_per_yr,
+            trenches,
+            collisions,
+            others,
+            "Fastest plate"
+        );
     }
 
     /// Stops the run (#297) if a plate's rotation moves a cell faster than
