@@ -435,6 +435,9 @@ struct Mixture {
     carbonate: f64,
     /// Mafic sediment (rock-equivalent m, see [`Cohort::mafic`]).
     mafic: f64,
+    /// The sediment's heat-producing elements times its rock-equivalent thickness (#285, see
+    /// [`Cohort::elements`]).
+    sediment_elements: [f64; super::layers::ELEMENTS],
     orogenic: f64,
     rifted: f64,
     craton: f64,
@@ -481,6 +484,9 @@ impl Mixture {
         self.cohort[1] += cohort[1];
         self.carbonate += crust.cohort.carbonate_amount(sediment);
         self.mafic += sediment * crust.cohort.mafic;
+        for (sum, element) in self.sediment_elements.iter_mut().zip(crust.cohort.elements) {
+            *sum += sediment * element;
+        }
         self.orogenic += mass * crust.orogenic;
         self.rifted += mass * crust.rifted;
         self.craton += mass * crust.craton;
@@ -530,6 +536,7 @@ impl Mixture {
                     lifo: self.cohort[1] / self.sediment,
                     carbonate: (self.carbonate / self.sediment).clamp(0.0, 1.0),
                     mafic: (self.mafic / self.sediment).clamp(0.0, 1.0),
+                    elements: self.sediment_elements.map(|sum| sum / self.sediment),
                 }
             } else {
                 Cohort::NONE

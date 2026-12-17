@@ -32,6 +32,17 @@
 //! against today's composition per element, so the planet's inventory is as above.
 //! `thermal.crust_heat_layers=0` gives the bulk felsic heat with #263's profile.
 //!
+//! **Heat sources in the sediment (#285).** Sediment carries the elements of the crust it
+//! eroded from ([`super::Cohort::elements`]): erosion moves them into it, transport, deposition
+//! and every sediment path carry them, and the crust made from sediment (burial metamorphism,
+//! collision stacking, accretionary wedges) takes them along; subducted sediment returns them
+//! to the mantle. The sediment's heat is part of the crust's radiogenic heat at the surface (not
+//! of the Moho temperature: the sediment lies above the crystalline crust). Its felsic mass
+//! counts in the planet's inventory like felsic crust (`thermal.sediment_in_inventory`), so the
+//! sediment cycle moves elements without changing the planet's inventory.
+//! `thermal.sediment_elements=0` gives #278's model bit for bit (sediment holds none; crust made
+//! from it gets the epoch's composition).
+//!
 //! **Mantle temperature.** `C dT_p/dt = H_m(t) + Q_core − Q_loss`, once per step, with the heat
 //! loss from the model's own plates ([`Simulation::compute_heat_flow`]): the GDH1 plate model's
 //! heat flow of the sea floor's thermal ages (Stein & Stein 1992; the model's bathymetry uses
@@ -138,6 +149,17 @@ pub struct ThermalParams {
     /// `thermal.crust_heat_layers=0` gives #268's bulk felsic heat (the inventories are still
     /// carried, but nothing reads them).
     pub crust_heat_layers: bool,
+    /// Whether sediment carries the heat-producing elements of the crust it eroded from (#285,
+    /// see the module documentation; needs the layers' heat, `crust_heat_layers`).
+    /// `thermal.sediment_elements=0` gives #278's model bit for bit, in which sediment holds
+    /// none and crust made from sediment gets the epoch's composition.
+    pub sediment_elements: bool,
+    /// Whether the felsic sediment counts in the planet's inventory of heat-producing elements
+    /// like felsic crust (#285; only with `sediment_elements`): the mantle's complement then
+    /// covers it too, so the planet's inventory does not depend on how much felsic material is
+    /// sediment. `thermal.sediment_in_inventory=0` keeps #268's reference (felsic crust only),
+    /// so the planet's inventory falls with the sediment stock, as in main.
+    pub sediment_in_inventory: bool,
     /// Whether layer merges also compare the layers' heat production per unit mass, so
     /// element-rich and depleted layers of similar composition stay apart (#284, see
     /// [`super::layers::Merging`]; only with `crust_heat_layers`). `thermal.heat_aware_merges=0`
@@ -158,12 +180,25 @@ impl Default for ThermalParams {
             archean_felsic_enrichment: 0.465,
             crust_deficit_to_mantle: true,
             crust_heat_layers: true,
+            sediment_elements: true,
+            sediment_in_inventory: true,
             heat_aware_merges: true,
         }
     }
 }
 
 impl ThermalParams {
+    /// Whether the felsic crust's heat comes from its layers' element inventories (#278).
+    pub fn layer_heat_active(&self) -> bool {
+        self.crust_heat_layers && self.crust_heat_decay && self.crust_heat_composition
+    }
+
+    /// Whether sediment carries its heat-producing elements (#285): only with the layers'
+    /// heat.
+    pub fn sediment_elements_active(&self) -> bool {
+        self.sediment_elements && self.layer_heat_active()
+    }
+
     /// Sets the parameter `name` (without the `thermal.` prefix).
     pub fn set(&mut self, name: &str, value: f64) -> anyhow::Result<()> {
         match name {
@@ -177,6 +212,8 @@ impl ThermalParams {
             "archean_felsic_enrichment" => self.archean_felsic_enrichment = value.max(0.0),
             "crust_deficit_to_mantle" => self.crust_deficit_to_mantle = value != 0.0,
             "crust_heat_layers" => self.crust_heat_layers = value != 0.0,
+            "sediment_elements" => self.sediment_elements = value != 0.0,
+            "sediment_in_inventory" => self.sediment_in_inventory = value != 0.0,
             "heat_aware_merges" => self.heat_aware_merges = value != 0.0,
             _ => anyhow::bail!("unknown thermal parameter {name}"),
         }
@@ -239,7 +276,19 @@ pub struct LayerHeat {
     pub complete: [f64; ELEMENTS],
     /// Whether the complement heats the mantle (`thermal.crust_deficit_to_mantle`).
     pub deficit_to_mantle: bool,
+    /// Whether sediment carries its heat-producing elements (#285,
+    /// `thermal.sediment_elements`): its heat, and its felsic mass in the planet's inventory.
+    pub sediment: bool,
+    /// Whether the felsic sediment counts in the planet's inventory
+    /// (`thermal.sediment_in_inventory`).
+    pub sediment_in_inventory: bool,
 }
+
+/// Mass per unit volume (kg/m³) at which the sediment's element inventories produce heat
+/// (#285): that of continental crust, for which today's felsic heat production is defined, so
+/// that a unit of inventory produces the same heat in sediment as in normal continental crust
+/// (the crust's layers produce theirs at the column's density, 2800–2950 kg/m³).
+pub const SEDIMENT_HEAT_DENSITY: f64 = crate::isostasy::CONTINENTAL_DENSITY;
 
 /// Factors on today's radiogenic heat production of the crust in a step (#268).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -253,6 +302,36 @@ pub struct CrustHeatFactors {
     /// today's composition would hold but the crust of the epoch leaves in the mantle (0
     /// without composition).
     pub withheld: f64,
+}
+
+/// The radiogenic heat (W/m²) of sediment with the felsic mass `felsic` (kg/m²: neither mafic
+/// nor carbonate) and the element inventories `elements` (felsic-mass equivalents, kg/m²) at
+/// the layers' heat production `heat`, and the complement the mantle holds for it (#285): the
+/// felsic sediment counts in the planet's inventory like felsic crust, so moving felsic mass
+/// with its elements from the crust into sediment and back leaves the mantle's share alone.
+/// Both 0 without the sediment's element state.
+fn sediment_heat(heat: &LayerHeat, felsic: f64, elements: [f64; ELEMENTS]) -> (f64, f64) {
+    if !heat.sediment {
+        return (0.0, 0.0);
+    }
+    let produced: f64 = (0..ELEMENTS)
+        .map(|j| heat.production[j] * elements[j])
+        .sum::<f64>()
+        / SEDIMENT_HEAT_DENSITY;
+    let withheld = if heat.deficit_to_mantle && heat.sediment_in_inventory {
+        (0..ELEMENTS)
+            .map(|j| heat.complete[j] * felsic.max(0.0))
+            .sum::<f64>()
+            / SEDIMENT_HEAT_DENSITY
+            - produced
+    } else if heat.deficit_to_mantle {
+        // Without the felsic sediment in the reference, its elements are the crust's: the
+        // complement still loses what the sediment holds.
+        -produced
+    } else {
+        0.0
+    };
+    (produced, withheld)
 }
 
 /// Cumulative heat (mW/m² × Myr) lost by oceanic lithosphere from its formation to the age
@@ -287,14 +366,21 @@ pub struct HeatFlow {
     pub oceanic: f64,
     /// The mantle's heat loss through thick continental lithosphere (basal heat flow).
     pub continental: f64,
-    /// Radiogenic heat of the crust.
+    /// Radiogenic heat of the crust (with its sediment's, #285).
     pub crust: f64,
+    /// Part of [`HeatFlow::crust`]: the radiogenic heat of the sediment (#285; 0 without its
+    /// element state).
+    pub sediment: f64,
     /// Radiogenic heat of the mantle (without that of the mafic crust extracted from it, with
     /// [`HeatFlow::withheld`]).
     pub mantle_production: f64,
     /// Part of [`HeatFlow::mantle_production`]: the heat of the elements that the felsic crust
     /// of the epoch leaves in the mantle (#268).
     pub withheld: f64,
+    /// Part of [`HeatFlow::withheld`]: the complement held for the felsic sediment and the
+    /// material in transit (#285; negative where the sediment is richer than the epoch's new
+    /// crust; 0 without the sediment's element state).
+    pub withheld_sediment: f64,
     /// Heat flow from the core into the mantle.
     pub core: f64,
     /// Surface area (m²).
@@ -470,10 +556,7 @@ impl Simulation {
     /// composition).
     pub fn layer_heat(&self) -> Option<LayerHeat> {
         let thermal = &self.params.thermal;
-        if !(thermal.crust_heat_layers
-            && thermal.crust_heat_decay
-            && thermal.crust_heat_composition)
-        {
+        if !thermal.layer_heat_active() {
             return None;
         }
         let today = self.params.eclogite.felsic_heat_production;
@@ -483,6 +566,32 @@ impl Simulation {
             production: complete.map(|rate| enrichment * rate),
             complete,
             deficit_to_mantle: thermal.crust_deficit_to_mantle,
+            sediment: thermal.sediment_elements,
+            sediment_in_inventory: thermal.sediment_in_inventory,
+        })
+    }
+
+    /// The radiogenic heat (W/m²) of the sediment of `crust` (#285; 0 without the sediment's
+    /// element state).
+    pub fn sediment_heat(&self, crust: &Crust) -> f64 {
+        self.layer_heat().map_or(0.0, |heat| {
+            sediment_heat(
+                &heat,
+                crust.felsic_sediment_mass(),
+                crust.sediment_elements(),
+            )
+            .0
+        })
+    }
+
+    /// The heat (W) that the element inventories `elements` (felsic-mass equivalents, kg)
+    /// produce at the layers' heat production of the step (#285; 0 without it).
+    pub fn element_heat(&self, elements: [f64; ELEMENTS]) -> f64 {
+        self.layer_heat().map_or(0.0, |heat| {
+            (0..ELEMENTS)
+                .map(|j| heat.production[j] * elements[j])
+                .sum::<f64>()
+                / SEDIMENT_HEAT_DENSITY
         })
     }
 
@@ -522,8 +631,11 @@ impl Simulation {
         for plate in &mut self.plates {
             for crust in plate.crust.iter_mut().flatten() {
                 crust.layers.scale_elements(factor);
+                // The sediment's too (#285), and so it keeps its heat production.
+                crust.cohort.elements = crust.cohort.elements.map(|e| e * factor);
             }
         }
+        self.scale_sediment_element_books(factor);
         self.thermal.element_enrichment = now;
     }
 
@@ -535,9 +647,9 @@ impl Simulation {
         let layers = self.layer_heat();
         (0..self.mesh.len() as u32)
             .map(|cell| {
-                let [oceanic, continental, felsic, mafic, _] =
+                let [oceanic, continental, felsic, mafic, _, sediment, _] =
                     self.cell_heat_flow(cell, dt, factors, layers.as_ref());
-                oceanic + continental + felsic + mafic
+                oceanic + continental + felsic + mafic + sediment
             })
             .collect()
     }
@@ -547,14 +659,16 @@ impl Simulation {
     /// felsic and of the mafic crust; and (not part of the surface heat flow) the heat of what
     /// the felsic crust leaves in the mantle (#268), all with the crust's `factors`; with
     /// `layers`, the felsic heat from the layers' element inventories and the mantle's share the
-    /// complement of the inventories against today's composition (#278).
+    /// complement of the inventories against today's composition (#278); and the radiogenic
+    /// heat of the sediment and the complement held for it (#285, with `layers` and the
+    /// sediment's element state; part of the withheld heat).
     fn cell_heat_flow(
         &self,
         cell: u32,
         dt: f64,
         factors: CrustHeatFactors,
         layers: Option<&LayerHeat>,
-    ) -> [f64; 5] {
+    ) -> [f64; 7] {
         let crust = self.surface_crust(cell);
         let scale = (self.thermal.temperature - SURFACE_TEMPERATURE).max(0.0)
             / (REFERENCE_MANTLE_TEMPERATURE - SURFACE_TEMPERATURE);
@@ -572,7 +686,7 @@ impl Simulation {
                     thickness * column.share(i) * column.heat_production_of(i, &heat.production)
                 })
                 .sum();
-            let withheld = if heat.deficit_to_mantle {
+            let mut withheld = if heat.deficit_to_mantle {
                 let elements = column.elements();
                 (0..ELEMENTS)
                     .map(|j| {
@@ -583,7 +697,21 @@ impl Simulation {
             } else {
                 0.0
             };
-            return [oceanic, continental, crust_heat, mafic, withheld];
+            let (sediment_heat, sediment_withheld) = sediment_heat(
+                heat,
+                crust.felsic_sediment_mass(),
+                crust.sediment_elements(),
+            );
+            withheld += sediment_withheld;
+            return [
+                oceanic,
+                continental,
+                crust_heat,
+                mafic,
+                withheld,
+                sediment_heat,
+                sediment_withheld,
+            ];
         }
         [
             oceanic,
@@ -591,6 +719,8 @@ impl Simulation {
             factors.felsic * eclogite.felsic_heat_production * felsic,
             mafic,
             factors.withheld * eclogite.felsic_heat_production * felsic,
+            0.0,
+            0.0,
         ]
     }
 
@@ -615,13 +745,34 @@ impl Simulation {
         let factors = self.crust_heat_factors();
         let layers = self.layer_heat();
         for cell in 0..self.mesh.len() as u32 {
-            let [oceanic, continental, felsic, mafic, withheld] =
-                self.cell_heat_flow(cell, dt, factors, layers.as_ref());
+            let [
+                oceanic,
+                continental,
+                felsic,
+                mafic,
+                withheld,
+                sediment,
+                withheld_sediment,
+            ] = self.cell_heat_flow(cell, dt, factors, layers.as_ref());
+            flow.withheld_sediment += withheld_sediment * cell_area;
             flow.oceanic += oceanic * cell_area;
             flow.continental += continental * cell_area;
-            flow.crust += (felsic + mafic) * cell_area;
+            flow.crust += (felsic + mafic + sediment) * cell_area;
+            flow.sediment += sediment * cell_area;
             flow.mantle_production -= mafic * cell_area;
             flow.withheld += withheld * cell_area;
+        }
+        // The material in transit (#285): eroded, not deposited yet, at no cell.
+        if let Some(heat) = layers.as_ref() {
+            let (transit, withheld) = sediment_heat(
+                heat,
+                self.sediment_transit_felsic(),
+                self.sediment_transit_elements(),
+            );
+            flow.crust += transit * cell_area;
+            flow.sediment += transit * cell_area;
+            flow.withheld += withheld * cell_area;
+            flow.withheld_sediment += withheld * cell_area;
         }
         if flow.withheld != 0.0 {
             flow.mantle_production += flow.withheld;
@@ -948,6 +1099,61 @@ mod tests {
         assert!(simulation.layer_heat().is_none());
     }
 
+    /// The sediment's heat (#285): `P s m / ρ` per m², part of the crust's heat; with the felsic
+    /// sediment in the inventory, its complement makes the total `C F_s / ρ`, so moving elements
+    /// between crust and sediment leaves the planet's inventory; without it, the total is the
+    /// crust's alone (the sediment's heat comes out of the complement). A new reference epoch
+    /// keeps the sediment's heat; off, the sediment produces nothing.
+    #[test]
+    fn sediment_heat_and_its_complement() {
+        let mesh = crate::sphere::SphereMesh::icosphere(4);
+        let mut simulation = Simulation::new(mesh, 8, TectonicParams::default(), 3);
+        let flow = simulation.compute_heat_flow(1.0);
+        assert_eq!(flow.sediment, 0.0);
+        let cell_area = flow.area / simulation.mesh.len() as f64;
+        // 1 km of felsic sediment as rich as new crust (s = 1) on every sample.
+        for plate in &mut simulation.plates {
+            for crust in plate.crust.iter_mut().flatten() {
+                crust.sediment = 1000.0;
+                crust.cohort = Cohort {
+                    elements: [1.0; ELEMENTS],
+                    ..Cohort::NONE
+                };
+            }
+        }
+        let heat = simulation.layer_heat().unwrap();
+        let mass = 1000.0 * crate::isostasy::SEDIMENT_ROCK_DENSITY;
+        let cells = simulation.mesh.len() as f64;
+        let produced: f64 = heat.production.iter().sum::<f64>() * mass / SEDIMENT_HEAT_DENSITY;
+        let complete: f64 = heat.complete.iter().sum::<f64>() * mass / SEDIMENT_HEAT_DENSITY;
+        let relative = |a: f64, b: f64| (a / b - 1.0).abs();
+        let with = simulation.compute_heat_flow(1.0);
+        assert!(relative(with.sediment, produced * cells * cell_area) < 1e-9);
+        assert!(relative(with.crust - flow.crust, with.sediment) < 1e-9);
+        assert!(
+            relative(
+                with.withheld_sediment,
+                (complete - produced) * cells * cell_area
+            ) < 1e-9
+        );
+        assert!(relative(with.withheld - flow.withheld, with.withheld_sediment) < 1e-9);
+        // Outside the inventory: the complement gives up what the sediment produces.
+        simulation.params.thermal.sediment_in_inventory = false;
+        let outside = simulation.compute_heat_flow(1.0);
+        assert!(relative(outside.withheld_sediment, -outside.sediment) < 1e-9);
+        assert!(relative(outside.crust + outside.withheld, flow.crust + flow.withheld) < 1e-9);
+        simulation.params.thermal.sediment_in_inventory = true;
+        // A new reference epoch keeps the sediment's heat.
+        simulation.time = 1600.0;
+        let before = simulation.compute_heat_flow(1.0).sediment;
+        simulation.rescale_elements();
+        let after = simulation.compute_heat_flow(1.0).sediment;
+        assert!(relative(after, before) < 1e-12, "{before} {after}");
+        // Off: none.
+        simulation.params.thermal.sediment_elements = false;
+        assert_eq!(simulation.compute_heat_flow(1.0).sediment, 0.0);
+    }
+
     #[test]
     fn the_oceanic_heat_flow_follows_gdh1() {
         // Continuous at the branch point.
@@ -987,6 +1193,7 @@ mod tests {
             withheld: 2.0,
             core: 10.0,
             area: 43.0,
+            ..HeatFlow::default()
         };
         assert_eq!(flow.mantle_loss(), 36.0);
         assert_eq!(flow.surface(), 43.0);

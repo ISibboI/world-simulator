@@ -79,7 +79,7 @@ pub use mantle::{MantleParams, Plume};
 pub use matching::{MatchingParams, MatchingStatistics};
 pub use sheet::{SheetParams, SheetStatistics};
 pub use statistics::*;
-pub use thermal::{ThermalParams, radiogenic_factor};
+pub use thermal::{HeatFlow, SEDIMENT_HEAT_DENSITY, ThermalParams, radiogenic_factor};
 pub use volcanism::{PLUME_CRUST_DENSITY, VolcanismParams, VolcanismRecord};
 pub use weak_zones::{MIN_STRENGTH, combine_strength, fabric_strength, thermal_strength};
 
@@ -674,6 +674,45 @@ pub struct MaterialBudget {
     pub transit: f64,
 }
 
+/// The heat-producing elements U, Th and K of the sediment that erosion brought in and burial
+/// metamorphism took out so far (#285; felsic-mass equivalents of new felsic crust of the
+/// reference epoch, kg/m² summed over samples, see [`Cohort::elements`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SedimentElementFlows {
+    eroded: [f64; layers::ELEMENTS],
+    buried: [f64; layers::ELEMENTS],
+}
+
+/// The books of the heat-producing elements U, Th and K of the sediment (#285), per element in
+/// felsic-mass equivalents of new felsic crust of the reference epoch (kg; see
+/// [`Cohort::elements`]): the inventory and the flows in and out so far. Every run starts
+/// without sediment, so `inventory = eroded − buried − stacked − accreted − subducted −
+/// subduction_eroded − lost + residual`; the residual collects sediment of paths without a term
+/// (hidden crust of merged or removed plates, resampling).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SedimentElementBudget {
+    /// In the sediment of all samples (hidden ones included) and in transit.
+    pub inventory: [f64; layers::ELEMENTS],
+    /// Of the inventory, in transit (eroded, not deposited yet).
+    pub transit: [f64; layers::ELEMENTS],
+    /// Eroded from the crystalline crust.
+    pub eroded: [f64; layers::ELEMENTS],
+    /// Turned into crust by burial metamorphism.
+    pub buried: [f64; layers::ELEMENTS],
+    /// Stacked as metasediment into orogens in collisions and terrane accretion.
+    pub stacked: [f64; layers::ELEMENTS],
+    /// Scraped off into accretionary wedges.
+    pub accreted: [f64; layers::ELEMENTS],
+    /// Subducted with the slab (to the mantle).
+    pub subducted: [f64; layers::ELEMENTS],
+    /// Removed from the forearc by subduction erosion (to the mantle).
+    pub subduction_eroded: [f64; layers::ELEMENTS],
+    /// Dropped with additions (diffuse shortening) that found no crust of their plate.
+    pub lost: [f64; layers::ELEMENTS],
+    /// Inventory minus the sum of the flows.
+    pub residual: [f64; layers::ELEMENTS],
+}
+
 /// How the surface changes of crust samples shown at several cells were shared so far (Gt;
 /// see [`Simulation::apply_surface_changes`]).
 #[derive(Clone, Copy, Debug, Default)]
@@ -823,6 +862,7 @@ fn apply_surface_change(
 ) -> (f64, f64) {
     let column = *crust;
     let before = crust.mass();
+    let elements_before = (crust.crust_elements(), crust.sediment_elements());
     let expected = thickness * crust.density + sediment * SEDIMENT_ROCK_DENSITY;
     let new_sediment = crust.sediment + sediment;
     let mut new_thickness = crust.thickness + thickness;
@@ -848,6 +888,14 @@ fn apply_surface_change(
     let sediment_removed = (column.sediment - crust.sediment).max(0.0) * SEDIMENT_ROCK_DENSITY;
     eroded.mafic += (bedrock - felsic).max(0.0) + sediment_mafic;
     eroded.felsic += felsic + sediment_removed - sediment_mafic;
+    // The heat-producing elements eroded (#285): what the crust lost, and what the sediment
+    // lost (its deposits carry none yet). Zero in the sediment without its element state.
+    let (crust_after, sediment_after) = (crust.crust_elements(), crust.sediment_elements());
+    for j in 0..layers::ELEMENTS {
+        let from_crust = (elements_before.0[j] - crust_after[j]).max(0.0);
+        eroded.from_crust[j] += from_crust;
+        eroded.elements[j] += from_crust + (elements_before.1[j] - sediment_after[j]).max(0.0);
+    }
     cover.record_change(CoverTerm::Surface, &column, crust);
     // The carbonate removed with the sediment (#200; deposits carry none).
     carbonate[0] += (crust.carbonate() - column.carbonate()) * SEDIMENT_ROCK_DENSITY;
@@ -866,6 +914,11 @@ struct Eroded {
     felsic: f64,
     mafic: f64,
     deposited: f64,
+    /// The heat-producing elements removed with the crust and the sediment (#285; felsic-mass
+    /// equivalents, kg/m² summed over samples).
+    elements: [f64; layers::ELEMENTS],
+    /// The part of `elements` eroded from the crystalline crust.
+    from_crust: [f64; layers::ELEMENTS],
 }
 
 impl Plate {
@@ -956,6 +1009,12 @@ pub struct Simulation {
     /// [`Simulation::apply_surface_changes`]).
     sediment_transit: f64,
     sediment_transit_mafic: f64,
+    /// The heat-producing elements eroded but not deposited so far (#285; felsic-mass
+    /// equivalents, kg/m²·cells).
+    sediment_transit_elements: [f64; layers::ELEMENTS],
+    /// The heat-producing elements that entered and left the sediment by erosion and burial
+    /// metamorphism so far (#285; the trench terms are in [`TrenchSediment`]).
+    sediment_element_flows: SedimentElementFlows,
     /// How duplicated samples damped crustal flow and subduction erosion so far.
     shared_rates: SharedSampleRates,
     /// Simulated time in Myr.
@@ -1179,6 +1238,8 @@ impl Simulation {
             surface_sharing: SurfaceSharing::default(),
             sediment_transit: 0.0,
             sediment_transit_mafic: 0.0,
+            sediment_transit_elements: [0.0; layers::ELEMENTS],
+            sediment_element_flows: SedimentElementFlows::default(),
             shared_rates: SharedSampleRates::default(),
             time: 0.0,
             next_plate_id: plate_count as u32,
@@ -1881,6 +1942,131 @@ impl Simulation {
         }
         self.sediment_transit_mafic = mafic - given;
         self.sediment_transit = felsic - (deposited - given);
+        if self.params.thermal.sediment_elements_active() {
+            self.compose_deposit_elements(eroded, felsic + mafic, deposited, deposits);
+        }
+    }
+
+    /// Gives the deposits of a surface step their heat-producing elements (#285): the mean
+    /// concentration of what the step eroded and of what is still in transit (`available`: the
+    /// felsic and mafic mass of both, kg/m² summed over samples), at most what there is; the
+    /// rest stays in transit. Each element is conserved exactly, and none goes negative.
+    fn compose_deposit_elements(
+        &mut self,
+        eroded: Eroded,
+        available: f64,
+        deposited: f64,
+        deposits: &[(Ownership, f64)],
+    ) {
+        let flows = &mut self.sediment_element_flows;
+        for j in 0..layers::ELEMENTS {
+            flows.eroded[j] += eroded.from_crust[j];
+        }
+        let pool: [f64; layers::ELEMENTS] =
+            std::array::from_fn(|j| self.sediment_transit_elements[j] + eroded.elements[j]);
+        // The deposits' share of the pool: their mass over the available mass, all of it when
+        // they are more (the felsic transit can be negative, see `compose_deposits`).
+        let share = if deposited > 0.0 {
+            deposited / available.max(deposited)
+        } else {
+            0.0
+        };
+        let mut given = [0.0; layers::ELEMENTS];
+        if share > 0.0 {
+            for &(owner, amount) in deposits {
+                let Some(crust) =
+                    self.plates[owner.plate as usize].crust[owner.local as usize].as_mut()
+                else {
+                    continue;
+                };
+                if crust.sediment <= 0.0 {
+                    continue;
+                }
+                let mass = crust.sediment * SEDIMENT_ROCK_DENSITY;
+                let weight = amount * SEDIMENT_ROCK_DENSITY / deposited;
+                for j in 0..layers::ELEMENTS {
+                    let added = (pool[j] * share * weight).max(0.0);
+                    crust.cohort.elements[j] += added / mass;
+                    given[j] += added;
+                }
+            }
+        }
+        for j in 0..layers::ELEMENTS {
+            self.sediment_transit_elements[j] = (pool[j] - given[j]).max(0.0);
+        }
+    }
+
+    /// Felsic mass in transit (#285: eroded, not deposited; kg/m² summed over samples).
+    pub(super) fn sediment_transit_felsic(&self) -> f64 {
+        self.sediment_transit
+    }
+
+    /// The heat-producing elements in transit (#285; felsic-mass equivalents, kg/m² summed
+    /// over samples).
+    pub(super) fn sediment_transit_elements(&self) -> [f64; layers::ELEMENTS] {
+        self.sediment_transit_elements
+    }
+
+    /// Rescales the sediment's element books by `factor` (#285, a new reference epoch, see
+    /// [`Simulation::rescale_elements`]): the transit and the flows so far, so that the closure
+    /// holds in the new units.
+    pub(super) fn scale_sediment_element_books(&mut self, factor: f64) {
+        let scale = |values: &mut [f64; layers::ELEMENTS]| {
+            for value in values {
+                *value *= factor;
+            }
+        };
+        scale(&mut self.sediment_transit_elements);
+        scale(&mut self.sediment_element_flows.eroded);
+        scale(&mut self.sediment_element_flows.buried);
+        let trench = &mut self.trench_sediment;
+        scale(&mut trench.elements_stacked);
+        scale(&mut trench.elements_accreted);
+        scale(&mut trench.elements_subducted);
+        scale(&mut trench.elements_subduction_eroded);
+        scale(&mut trench.elements_lost);
+    }
+
+    /// The books of the sediment's heat-producing elements so far (#285, see
+    /// [`SedimentElementBudget`]; all zero with `thermal.sediment_elements=0`).
+    pub fn sediment_element_budget(&self) -> SedimentElementBudget {
+        let area = self.cell_area();
+        let mut inventory = self.sediment_transit_elements;
+        for crust in self
+            .plates
+            .iter()
+            .flat_map(|plate| plate.crust.iter().flatten())
+        {
+            for (sum, element) in inventory.iter_mut().zip(crust.sediment_elements()) {
+                *sum += element;
+            }
+        }
+        let flows = self.sediment_element_flows;
+        let trench = &self.trench_sediment;
+        let kg = |values: [f64; layers::ELEMENTS]| values.map(|value| value * area);
+        let mut budget = SedimentElementBudget {
+            inventory: kg(inventory),
+            transit: kg(self.sediment_transit_elements),
+            eroded: kg(flows.eroded),
+            buried: kg(flows.buried),
+            stacked: kg(trench.elements_stacked),
+            accreted: kg(trench.elements_accreted),
+            subducted: kg(trench.elements_subducted),
+            subduction_eroded: kg(trench.elements_subduction_eroded),
+            lost: kg(trench.elements_lost),
+            residual: [0.0; layers::ELEMENTS],
+        };
+        for j in 0..layers::ELEMENTS {
+            budget.residual[j] = budget.inventory[j]
+                - (budget.eroded[j]
+                    - budget.buried[j]
+                    - budget.stacked[j]
+                    - budget.accreted[j]
+                    - budget.subducted[j]
+                    - budget.subduction_eroded[j]
+                    - budget.lost[j]);
+        }
+        budget
     }
 
     /// Carbonate (kg) in the sediment of all samples, hidden ones included (#200).
@@ -1932,7 +2118,17 @@ impl Simulation {
             // Not recorded in the cover budget: the erosion's export does not see it, so it
             // falls into the budget's rest (`CoverTerm::Other`).
             let mass = crust.mass();
+            let elements = crust.sediment_elements();
             removed += crust.remove_clastic(exchange.clastic);
+            // The heat-producing elements of the dissolved clastic sediment go with the load
+            // and come down with the next deposits (#285; zero without their state).
+            for (transit, (before, after)) in self
+                .sediment_transit_elements
+                .iter_mut()
+                .zip(elements.into_iter().zip(crust.sediment_elements()))
+            {
+                *transit += (before - after).max(0.0);
+            }
             if exchange.carbonate > 0.0 {
                 crust.add_sediment(exchange.carbonate, Cohort::CARBONATE);
                 deposited += exchange.carbonate;
@@ -2246,6 +2442,8 @@ impl Simulation {
             (0.0, 0.0, 0.0);
         let marble = self.params.marble;
         let mut marble_formed = 0.0;
+        let elements_active = self.params.thermal.sediment_elements_active();
+        let mut buried = [0.0; layers::ELEMENTS];
         for plate in &mut self.plates {
             for crust in plate.crust.iter_mut().flatten() {
                 if crust.sediment <= keep {
@@ -2273,7 +2471,11 @@ impl Simulation {
                 metamorphosed_carbonate += carbonate;
                 decarbonated_carbonate += decarbonated;
                 released += co2;
+                let elements = crust.sediment_elements();
                 crust.remove_sediment_to(crust.sediment - mass / SEDIMENT_ROCK_DENSITY);
+                // Its heat-producing elements go into the new crust (#285).
+                let elements: [f64; layers::ELEMENTS] =
+                    std::array::from_fn(|j| (elements[j] - crust.sediment_elements()[j]).max(0.0));
                 // The rest stays in the new crust as marble (#233, mol per kg of it).
                 let carbon = if marble && mass - co2 > 0.0 {
                     let formed =
@@ -2294,11 +2496,19 @@ impl Simulation {
                 } else {
                     1.0
                 };
+                let layers_added = if elements_active && mass - co2 > 0.0 {
+                    for (sum, element) in buried.iter_mut().zip(elements) {
+                        *sum += element;
+                    }
+                    Layers::uniform_with_elements(felsic, elements.map(|e| e / (mass - co2)))
+                } else {
+                    Layers::uniform(felsic)
+                };
                 crust.add_crust_with(
                     &AddedCrust {
                         thickness: (mass - co2) / METASEDIMENT_DENSITY,
                         density: METASEDIMENT_DENSITY,
-                        layers: Layers::uniform(felsic),
+                        layers: layers_added,
                         metasediment: felsic * tracked,
                         carbon,
                         moho_temperature: f64::NAN,
@@ -2319,6 +2529,9 @@ impl Simulation {
         self.carbonate.metamorphosed -= metamorphosed_carbonate;
         self.carbonate.decarbonated += decarbonated_carbonate;
         self.marble.burial += marble_formed;
+        for (sum, element) in self.sediment_element_flows.buried.iter_mut().zip(buried) {
+            *sum += element;
+        }
         if released > 0.0 {
             self.ledger.record(ledger::Term::Decarbonation, -released);
         }
@@ -2329,7 +2542,7 @@ impl Simulation {
     }
 
     /// Area of one cell in m² (every crust sample counts as one cell of area).
-    fn cell_area(&self) -> f64 {
+    pub fn cell_area(&self) -> f64 {
         4.0 * std::f64::consts::PI * self.params.planet_radius.powi(2) / self.mesh.len() as f64
     }
 
@@ -3570,6 +3783,144 @@ mod tests {
             "{}",
             mafic_sediment / sediment
         );
+    }
+
+    /// The heat-producing elements (#285) are conserved through erosion, deposition, the
+    /// dissolved load and burial metamorphism, also when the felsic transit is negative: the
+    /// sum of crust, sediment and transit stays, per element, none goes negative, and the
+    /// sediment's books close exactly. Metasediment takes the sediment's elements.
+    #[test]
+    fn sediment_elements_are_conserved_by_the_surface() {
+        let mut simulation = simulation(3);
+        let cells = simulation.mesh.len();
+        let total = |simulation: &Simulation| -> [f64; layers::ELEMENTS] {
+            let mut sum = simulation.sediment_transit_elements;
+            for crust in simulation
+                .plates
+                .iter()
+                .flat_map(|plate| plate.crust.iter().flatten())
+            {
+                let (rock, sediment) = (crust.crust_elements(), crust.sediment_elements());
+                for (j, sum) in sum.iter_mut().enumerate() {
+                    *sum += rock[j] + sediment[j];
+                }
+            }
+            sum
+        };
+        for step in 0..12 {
+            if step == 6 {
+                // More was deposited than eroded so far (the felsic transit by design).
+                simulation.sediment_transit = -1e7;
+            }
+            let thickness: Vec<f64> = (0..cells).map(|c| -((c % 7) as f64) * 20.0).collect();
+            let sediment: Vec<f64> = (0..cells)
+                .map(|c| match c % 9 {
+                    0 => 4000.0,
+                    1..=4 => -30.0 * (c % 5) as f64,
+                    _ => 25.0,
+                })
+                .collect();
+            let before = total(&simulation);
+            simulation.apply_surface_changes(&thickness, &sediment, SurfaceSeaLevel::default());
+            // The dissolved load of a few samples.
+            let changes: Vec<CarbonateExchange> = (0..cells as u32)
+                .step_by(11)
+                .map(|cell| CarbonateExchange {
+                    cell,
+                    clastic: 10.0,
+                    carbonate: 5.0,
+                })
+                .collect();
+            simulation.exchange_carbonate(&changes);
+            let after = total(&simulation);
+            for j in 0..layers::ELEMENTS {
+                assert!(
+                    (after[j] - before[j]).abs() <= 1e-9 * before[j],
+                    "step {step}, element {j}: {} → {}",
+                    before[j],
+                    after[j]
+                );
+                assert!(simulation.sediment_transit_elements[j] >= 0.0);
+            }
+        }
+        let books = simulation.sediment_element_budget();
+        for j in 0..layers::ELEMENTS {
+            assert!(books.eroded[j] > 0.0 && books.buried[j] > 0.0, "{books:?}");
+            assert!(
+                books.residual[j].abs() <= 1e-9 * books.eroded[j],
+                "{books:?}"
+            );
+        }
+        assert!(
+            simulation
+                .plates
+                .iter()
+                .flat_map(|p| p.crust.iter().flatten())
+                .all(|crust| {
+                    crust
+                        .cohort
+                        .elements
+                        .iter()
+                        .all(|&e| e >= 0.0 && e.is_finite())
+                })
+        );
+        // The deposits carry elements, at most as rich as the richest eroded layer (here
+        // diluted: the test deposits far more than it erodes).
+        let deposits: Vec<f64> = simulation
+            .plates
+            .iter()
+            .flat_map(|p| p.crust.iter().flatten())
+            .filter(|crust| crust.sediment > 0.0)
+            .map(|crust| crust.cohort.elements[1])
+            .collect();
+        assert!(deposits.iter().any(|&e| e > 0.0), "{deposits:?}");
+        assert!(deposits.iter().all(|&e| e <= 1.5), "{deposits:?}");
+    }
+
+    /// Burial metamorphism hands the sediment's elements to the new crust (#285); off, the new
+    /// crust has the epoch's composition (w = f) and the sediment holds none.
+    #[test]
+    fn metasediment_takes_the_sediments_elements() {
+        for active in [true, false] {
+            let mut simulation = simulation(2);
+            simulation.params.thermal.sediment_elements = active;
+            let (p, l) = simulation
+                .plates
+                .iter()
+                .enumerate()
+                .find_map(|(p, plate)| {
+                    plate
+                        .crust
+                        .iter()
+                        .position(|crust| crust.is_some_and(|c| c.is_continental_origin()))
+                        .map(|l| (p, l))
+                })
+                .unwrap();
+            let crust = simulation.plates[p].crust[l].as_mut().unwrap();
+            crust.cohort = Cohort {
+                elements: if active { [0.9, 1.2, 0.6] } else { [0.0; 3] },
+                ..Cohort::NONE
+            };
+            crust.sediment = 30_000.0;
+            let before = *crust;
+            simulation.metamorphose_sediment();
+            let after = simulation.plates[p].crust[l].unwrap();
+            for j in 0..layers::ELEMENTS {
+                let total = |c: &Crust| c.crust_elements()[j] + c.sediment_elements()[j];
+                if active {
+                    assert!((total(&after) - total(&before)).abs() < 1e-9 * total(&before));
+                    assert!(after.crust_elements()[j] > before.crust_elements()[j]);
+                } else {
+                    // New felsic crust of the epoch: its felsic mass of each element.
+                    let added = after.crust_elements()[j] - before.crust_elements()[j];
+                    let felsic = after.felsic_mass() - before.felsic_mass();
+                    assert!((added - felsic).abs() < 1e-6 * felsic, "{added} {felsic}");
+                    assert_eq!(after.cohort.elements[j], 0.0);
+                }
+            }
+            let books = simulation.sediment_element_budget();
+            assert_eq!(books.buried[0] > 0.0, active);
+        }
     }
 
     /// The cover budget's recorded terms account for the whole change of the cover and of
