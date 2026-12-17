@@ -2807,6 +2807,31 @@ mod tests {
         Simulation::new(SphereMesh::icosphere(4), 8, TectonicParams::default(), seed)
     }
 
+    #[test]
+    #[should_panic(expected = "plate motion ran away")]
+    fn runaway_rotations_stop_the_run() {
+        // 2000 cm/yr at the fastest cell, in rad/Myr.
+        simulation(0).check_speed_limit(2000.0 / 637.1);
+    }
+
+    #[test]
+    #[should_panic(expected = "not finite")]
+    fn non_finite_rotations_stop_the_run_even_without_a_limit() {
+        let mut simulation = simulation(0);
+        simulation.params.speed_limit = 0.0;
+        simulation.plates[0].angular_velocity = DVec3::new(f64::NAN, 0.0, 0.0);
+        simulation.check_speed_limit(0.0);
+    }
+
+    #[test]
+    fn plausible_or_unlimited_speeds_pass() {
+        let mut simulation = simulation(0);
+        let (rotation, _) = simulation.check_speed_limit(100.0 / 637.1);
+        assert!((rotation - 100.0).abs() < 1.0, "{rotation}");
+        simulation.params.speed_limit = 0.0;
+        simulation.check_speed_limit(1e6);
+    }
+
     /// Alteration depth and alterable cations of the tests (#240): ~8.6 × 10⁶ mol/m² of
     /// capacity in 7 km crust.
     const DEPTH: f64 = 800.0;
