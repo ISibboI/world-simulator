@@ -13,24 +13,30 @@
 //! lateral crustal flow) mix **by relative depth**: both stacks are cut at the union of their
 //! layer boundaries (as mass fractions from the top), each interval mixes by mass, and the
 //! result is merged back to at most `k` layers ([`TectonicParams::crust_layers`]). A stack that
-//! grows beyond `k` merges the neighbouring pair whose merging loses the least compositional
-//! variance (Ward's criterion, `m_i m_j / (m_i + m_j) (f_i − f_j)²`): similar or thin layers
-//! merge first. Every operation conserves the column's mass and felsic mass exactly (up to
-//! rounding). See `notes/issue-267/plan.md`.
+//! grows beyond `k` merges the neighbouring pair whose merging loses the least variance of the
+//! layers' state (Ward's criterion, `m_i m_j / (m_i + m_j) |x_i − x_j|²`, see [`Merging`]):
+//! similar or thin layers merge first. Every operation conserves the column's mass and felsic
+//! mass exactly (up to rounding). See `notes/issue-267/plan.md`.
 //!
 //! Each layer also carries its **restite** (part of its felsic fraction: the granulitic residue
 //! of felsic melting, and the dry granulite of the start continents' lower crust and of arc
 //! cumulates) and the melt its restite has given up ([`Layers::melt`]). Both are masses: mixing,
 //! merging and removal carry them exactly like the felsic mass, foundering (mafic mass only)
 //! leaves them, and only melting turns fertile felsic material into restite. Merges use the
-//! felsic and the restite fraction in Ward's criterion. See `notes/issue-267/plan-restite.md`.
+//! felsic and the restite fraction in Ward's criterion (`x = (f, r)`). See
+//! `notes/issue-267/plan-restite.md`.
 //!
 //! And each layer carries its inventories of the **heat-producing elements** U, Th and K (#278,
-//! [`Layers::elements_of`]), also as masses: carried by every operation like the felsic mass
-//! (Ward's criterion does not read them), moved up by melting according to their partition
-//! between melt and residue ([`Layers::melt`]). See `notes/issue-278/plan.md`.
+//! [`Layers::elements_of`]), also as masses: carried by every operation like the felsic mass,
+//! moved up by melting according to their partition between melt and residue
+//! ([`Layers::melt`]). See `notes/issue-278/plan.md`. Heat-aware merges (#284,
+//! [`Merging::heat_weights`]) add the layers' heat anomaly to Ward's criterion
+//! (`x = (f, r, h − f)`), so element-rich and depleted layers of similar composition stay apart.
+//! See `notes/issue-284/plan.md`.
 //!
 //! [`TectonicParams::crust_layers`]: super::TectonicParams::crust_layers
+
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::crust::CONTINENTAL_FELSIC;
 
@@ -42,6 +48,50 @@ pub const ELEMENTS: usize = 3;
 
 /// Layers an accumulator of many columns keeps before it merges (see [`LayerMix`]).
 const MIX_CAPACITY: usize = 8;
+
+/// How a stack merges to fewer layers: at most `k` layers, and what Ward's criterion compares
+/// (see the module documentation).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Merging {
+    /// Most layers kept (1 to [`MAX_LAYERS`]).
+    pub k: usize,
+    /// Heat-aware merges (#284): each element's share of the heat production of new felsic
+    /// crust (they sum to 1). Ward's criterion then also compares the layers' heat anomaly
+    /// `h − f`: the heat production per unit mass in units of new felsic crust's, `h = Σ wⱼ eⱼ`,
+    /// less that of fertile new crust of the layer's felsic fraction `f` (0 for crust whose heat
+    /// follows its composition; enriched melt above, depleted restite and old crust below 0).
+    /// `None`: composition only (#282).
+    pub heat_weights: Option<[f64; ELEMENTS]>,
+}
+
+impl Merging {
+    /// Composition only (#282), at most `k` layers.
+    pub const fn composition(k: usize) -> Self {
+        Self {
+            k,
+            heat_weights: None,
+        }
+    }
+}
+
+/// Heat-aware merges since the last [`take_merge_counts`], and those of them whose pair differs
+/// from the composition-only choice (#284 diagnostics; they do not affect the state).
+static HEAT_AWARE_MERGES: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// Heat-aware merges since the last call and the share of them whose pair the heat changed
+/// (#284 diagnostics; process-wide), and resets the counts.
+pub fn take_merge_counts() -> (u64, f64) {
+    let all = HEAT_AWARE_MERGES[0].swap(0, Ordering::Relaxed);
+    let changed = HEAT_AWARE_MERGES[1].swap(0, Ordering::Relaxed);
+    (all, ratio(changed as f64, all as f64))
+}
+
+#[cfg(test)]
+impl From<usize> for Merging {
+    fn from(k: usize) -> Self {
+        Self::composition(k)
+    }
+}
 
 /// Mass share of the upper layer of the start continents (#267): Rudnick & Gao's (2003) upper
 /// (31.7% of the mass, all felsic) and middle crust (29.6%, ~0.8 felsic) together, over the
@@ -131,6 +181,15 @@ impl Layers {
         layers.share[0] = 1.0;
         layers.felsic[0] = felsic.clamp(0.0, 1.0);
         layers.elements[0] = [layers.felsic[0]; ELEMENTS];
+        layers
+    }
+
+    /// One layer of the felsic fraction `felsic`, all of it fertile, holding the inventories
+    /// `elements` of the heat-producing elements per unit of its mass (#285: crust made from
+    /// sediment, which brings its own).
+    pub fn uniform_with_elements(felsic: f64, elements: [f64; ELEMENTS]) -> Self {
+        let mut layers = Self::uniform(felsic);
+        layers.elements[0] = elements.map(|element| element.max(0.0));
         layers
     }
 
@@ -372,24 +431,26 @@ impl Layers {
     }
 
     /// Adds `added_mass` (areal mass) of crust with the layers `added` to this column of
-    /// `mass`, placed by `placement`, and merges to at most `k` layers.
+    /// `mass`, placed by `placement`, and merges by `merging`.
     pub fn add(
         &mut self,
         mass: f64,
         added_mass: f64,
         added: &Layers,
         placement: Placement,
-        k: usize,
+        merging: impl Into<Merging>,
     ) {
+        let merging = merging.into();
         if added_mass <= 0.0 {
             return;
         }
         if mass <= 0.0 {
             *self = *added;
-            self.merge_to(k);
+            self.merge_to(merging);
             return;
         }
         let mut profile = self.profile::<{ MIX_CAPACITY }>(mass);
+        profile.heat_weights = merging.heat_weights;
         match placement {
             Placement::Top => {
                 for i in (0..added.count()).rev() {
@@ -415,7 +476,7 @@ impl Layers {
                 profile = profile.mixed(&added.profile::<{ MIX_CAPACITY }>(added_mass));
             }
         }
-        *self = profile.to_layers(k);
+        *self = profile.to_layers(merging.k);
     }
 
     /// Removes the top `fraction` (0 to 1) of the column's mass and returns the felsic mass
@@ -606,11 +667,14 @@ impl Layers {
         *self = profile.to_layers(MAX_LAYERS);
     }
 
-    /// Merges neighbouring layers (Ward's criterion) until at most `k` (1 to
+    /// Merges neighbouring layers (Ward's criterion, see [`Merging`]) until at most `k` (1 to
     /// [`MAX_LAYERS`]) are left.
-    pub fn merge_to(&mut self, k: usize) {
-        if self.count() > k.max(1) {
-            *self = self.profile::<{ MAX_LAYERS }>(1.0).to_layers(k);
+    pub fn merge_to(&mut self, merging: impl Into<Merging>) {
+        let merging = merging.into();
+        if self.count() > merging.k.max(1) {
+            let mut profile = self.profile::<{ MAX_LAYERS }>(1.0);
+            profile.heat_weights = merging.heat_weights;
+            *self = profile.to_layers(merging.k);
         }
     }
 }
@@ -690,6 +754,19 @@ impl Part {
             ratio(self.restite, self.mass),
         )
     }
+
+    /// Heat production per unit mass in units of new felsic crust's, with each element's
+    /// share `weights` of it, less that of fertile new crust of the same felsic fraction
+    /// (#284, see [`Merging::heat_weights`]).
+    fn heat_anomaly(&self, weights: &[f64; ELEMENTS]) -> f64 {
+        let inventory: f64 = self
+            .elements
+            .iter()
+            .zip(weights)
+            .map(|(element, weight)| element * weight)
+            .sum();
+        ratio(inventory - self.felsic, self.mass)
+    }
 }
 
 /// A stack of layers as [`Part`]s, top first, with room for `N` layers: the working form of
@@ -698,6 +775,8 @@ impl Part {
 struct Profile<const N: usize> {
     len: usize,
     parts: [Part; N],
+    /// What merges compare besides the composition (see [`Merging::heat_weights`]).
+    heat_weights: Option<[f64; ELEMENTS]>,
 }
 
 impl<const N: usize> Profile<N> {
@@ -705,6 +784,7 @@ impl<const N: usize> Profile<N> {
         Self {
             len: 0,
             parts: [Part::default(); N],
+            heat_weights: None,
         }
     }
 
@@ -737,14 +817,20 @@ impl<const N: usize> Profile<N> {
         self.len += 1;
     }
 
-    /// Ward's cost of merging layers `i` and `i + 1`, in the felsic and restite fractions.
+    /// Ward's cost of merging layers `i` and `i + 1`, in the felsic and restite fractions
+    /// and, for heat-aware merges (#284), the heat production per unit mass (see
+    /// [`Merging::heat_weights`]).
     fn cost(&self, i: usize) -> f64 {
         let (a, b) = (self.parts[i], self.parts[i + 1]);
         if a.mass <= 0.0 || b.mass <= 0.0 {
             return 0.0;
         }
         let ((fa, ra), (fb, rb)) = (a.fractions(), b.fractions());
-        a.mass * b.mass / (a.mass + b.mass) * ((fa - fb).powi(2) + (ra - rb).powi(2))
+        let mut distance = (fa - fb).powi(2) + (ra - rb).powi(2);
+        if let Some(weights) = &self.heat_weights {
+            distance += (a.heat_anomaly(weights) - b.heat_anomaly(weights)).powi(2);
+        }
+        a.mass * b.mass / (a.mass + b.mass) * distance
     }
 
     fn merge_to(&mut self, k: usize) {
@@ -759,10 +845,35 @@ impl<const N: usize> Profile<N> {
                     best = i;
                 }
             }
+            if self.heat_weights.is_some() {
+                self.count_heat_aware_merge(best);
+            }
             let next = self.parts[best + 1];
             self.parts[best].add(&next);
             self.parts.copy_within(best + 2..self.len, best + 1);
             self.len -= 1;
+        }
+    }
+
+    /// Counts a heat-aware merge of the pair `best` for the diagnostics, and whether the
+    /// composition-only choice would have been another pair (#284).
+    fn count_heat_aware_merge(&self, best: usize) {
+        let composition = Self {
+            heat_weights: None,
+            ..*self
+        };
+        let mut other = 0;
+        let mut other_cost = f64::INFINITY;
+        for i in 0..self.len - 1 {
+            let cost = composition.cost(i);
+            if cost < other_cost {
+                other_cost = cost;
+                other = i;
+            }
+        }
+        HEAT_AWARE_MERGES[0].fetch_add(1, Ordering::Relaxed);
+        if other != best {
+            HEAT_AWARE_MERGES[1].fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -775,12 +886,14 @@ impl<const N: usize> Profile<N> {
         }
         if a <= 0.0 {
             let mut out = Self::new();
+            out.heat_weights = self.heat_weights;
             for part in &other.parts[..other.len] {
                 out.push_bottom(*part);
             }
             return out;
         }
         let mut out = Self::new();
+        out.heat_weights = self.heat_weights;
         // Walk both stacks at once in relative depth: `i`, `j` the current layers, `da`, `db`
         // the relative depths of their bottoms, `top` the depth reached.
         let (mut i, mut j) = (0, 0);
@@ -890,17 +1003,28 @@ fn ratio(a: f64, b: f64) -> f64 {
 #[derive(Clone, Copy, Debug)]
 pub struct LayerMix {
     profile: Profile<{ MIX_CAPACITY }>,
+    /// Most layers of the result.
+    k: usize,
 }
 
 impl Default for LayerMix {
+    /// An empty mixture that merges by composition to at most [`MAX_LAYERS`].
     fn default() -> Self {
-        Self {
-            profile: Profile::new(),
-        }
+        Self::new(Merging::composition(MAX_LAYERS))
     }
 }
 
 impl LayerMix {
+    /// An empty mixture that merges by `merging`.
+    pub fn new(merging: Merging) -> Self {
+        let mut profile = Profile::new();
+        profile.heat_weights = merging.heat_weights;
+        Self {
+            profile,
+            k: merging.k,
+        }
+    }
+
     /// Adds `mass` (areal mass) of a column with the layers `layers`.
     pub fn add(&mut self, mass: f64, layers: &Layers) {
         if mass <= 0.0 {
@@ -909,6 +1033,7 @@ impl LayerMix {
         let added = layers.profile::<{ MAX_LAYERS }>(mass);
         self.profile = if self.profile.len == 0 {
             let mut profile = Profile::new();
+            profile.heat_weights = self.profile.heat_weights;
             for part in &added.parts[..added.len] {
                 profile.push_bottom(*part);
             }
@@ -918,12 +1043,12 @@ impl LayerMix {
         };
     }
 
-    /// The mixture's layers, at most `k`.
-    pub fn layers(&self, k: usize) -> Layers {
+    /// The mixture's layers, merged by the mixture's [`Merging`].
+    pub fn layers(&self) -> Layers {
         if self.profile.len == 0 {
             return Layers::uniform(0.0);
         }
-        self.profile.to_layers(k)
+        self.profile.to_layers(self.k)
     }
 }
 
@@ -968,6 +1093,9 @@ mod tests {
     fn melt_residue(degree: f64) -> [f64; ELEMENTS] {
         residue_share(&EclogiteParams::default(), degree)
     }
+
+    /// Each element's share of new felsic crust's heat at 4.0 Ga (U, Th, K; #284).
+    const HEAT_WEIGHTS: [f64; ELEMENTS] = [0.434, 0.156, 0.410];
 
     fn felsic_mass(mass: f64, layers: &Layers) -> f64 {
         mass * layers.felsic()
@@ -1050,12 +1178,17 @@ mod tests {
         use rand::rngs::ChaCha8Rng;
         use rand::{RngExt, SeedableRng};
         let mut rng = ChaCha8Rng::seed_from_u64(2671);
-        for k in 1..=MAX_LAYERS {
+        // Composition-only and heat-aware merges (#284).
+        let merges = (1..=MAX_LAYERS).flat_map(|k| {
+            [None, Some(HEAT_WEIGHTS)].map(|heat_weights| Merging { k, heat_weights })
+        });
+        for merging in merges {
+            let k = merging.k;
             let mut layers = depleted(&mut rng);
-            layers.merge_to(k);
+            layers.merge_to(merging);
             let mut mass = 1.0;
             let mut sums = totals(mass, &layers);
-            let mut mix = LayerMix::default();
+            let mut mix = LayerMix::new(merging);
             let (mut mix_mass, mut mix_sums) = (0.0, [0.0; 6]);
             for _ in 0..300 {
                 let other = depleted(&mut rng);
@@ -1066,7 +1199,8 @@ mod tests {
                     Placement::Wrapped,
                     Placement::Mixed,
                 ][rng.random_range(0..4)];
-                layers.add(mass, added, &other, placement, k);
+                layers.add(mass, added, &other, placement, merging);
+                assert!(layers.count() <= k);
                 mass += added;
                 for (sum, value) in sums.iter_mut().zip(totals(added, &other)) {
                     *sum += value;
@@ -1141,7 +1275,7 @@ mod tests {
                     *sum += value;
                 }
             }
-            let mixed = mix.layers(k);
+            let mixed = mix.layers();
             assert_valid(&mixed);
             assert_totals(mix_mass, &mixed, mix_sums);
         }
@@ -1418,7 +1552,7 @@ mod tests {
             layers.merge_to(k);
             let mut mass = 1.0;
             let mut felsic = mass * layers.felsic();
-            let mut mix = LayerMix::default();
+            let mut mix = LayerMix::new(Merging::composition(k));
             let mut mix_mass = 0.0;
             let mut mix_felsic = 0.0;
             for _ in 0..500 {
@@ -1448,7 +1582,7 @@ mod tests {
                 mix_mass += added;
                 mix_felsic += added * other.felsic();
             }
-            let mixed = mix.layers(k);
+            let mixed = mix.layers();
             assert_valid(&mixed);
             assert!((mixed.felsic() * mix_mass - mix_felsic).abs() < 1e-9 * mix_mass);
         }
@@ -1462,5 +1596,137 @@ mod tests {
         heat.add(2.0, f64::NAN);
         assert!((heat.temperature() - 650.0).abs() < 1e-12);
         assert!(HeatMix::default().temperature().is_nan());
+    }
+
+    /// Heat-aware merges (#284) keep an element-rich and an element-poor layer of the same
+    /// composition apart, where composition-only merges (#282) join them.
+    #[test]
+    fn heat_aware_merges_keep_rich_and_depleted_layers_apart() {
+        // Fertile granite (rich in U, Th, K), the same granite depleted by melt extraction
+        // (same felsic and restite fraction, a third of the elements), and a slightly more mafic
+        // fertile layer at the base.
+        let mut profile = Profile::<{ MAX_LAYERS }>::new();
+        profile.push_bottom(unit_part(0.8, 0.0, 1.2));
+        profile.push_bottom(unit_part(0.8, 0.0, 0.4));
+        profile.push_bottom(unit_part(0.7, 0.0, 0.7));
+        let composition = profile.to_layers(2);
+        // Composition only: the two granites merge (cost 0), the heat is homogenised.
+        assert!((composition.share(0) - 2.0 / 3.0).abs() < 1e-12);
+        assert!((composition.elements_of(0)[0] - 0.8).abs() < 1e-12);
+        profile.heat_weights = Some(HEAT_WEIGHTS);
+        let heat_aware = profile.to_layers(2);
+        // Heat-aware: the depleted granite merges with the layer of similar heat below.
+        assert!((heat_aware.share(0) - 1.0 / 3.0).abs() < 1e-12);
+        assert!((heat_aware.elements_of(0)[0] - 1.2).abs() < 1e-12);
+        assert!((heat_aware.elements_of(1)[0] - 0.55).abs() < 1e-12);
+    }
+
+    /// Where the heat follows the composition (fertile crust of one epoch: elements = felsic
+    /// fraction), heat-aware merges choose the same pairs as composition-only merges (#284).
+    #[test]
+    fn fertile_stacks_merge_alike_with_and_without_heat() {
+        use rand::rngs::ChaCha8Rng;
+        use rand::{RngExt, SeedableRng};
+        let mut rng = ChaCha8Rng::seed_from_u64(284);
+        for _ in 0..200 {
+            let parts: Vec<(f64, f64)> = (0..MAX_LAYERS)
+                .map(|_| (rng.random_range(0.01..1.0), rng.random_range(0.0..1.0)))
+                .collect();
+            let layers = Layers::from_parts(&parts);
+            for k in 1..MAX_LAYERS {
+                let mut composition = layers;
+                composition.merge_to(k);
+                let mut heat_aware = layers;
+                heat_aware.merge_to(Merging {
+                    k,
+                    heat_weights: Some(HEAT_WEIGHTS),
+                });
+                assert_eq!(composition.count(), heat_aware.count());
+                for i in 0..composition.count() {
+                    assert!((composition.share(i) - heat_aware.share(i)).abs() < 1e-12);
+                }
+            }
+        }
+    }
+
+    /// A layer of unit mass with the felsic and restite fraction and the same inventory of
+    /// each element (#284 tests).
+    fn unit_part(felsic: f64, restite: f64, elements: f64) -> Part {
+        Part {
+            mass: 1.0,
+            felsic,
+            restite,
+            extracted: 0.0,
+            elements: [elements; ELEMENTS],
+        }
+    }
+
+    /// A stack of up to [`MAX_LAYERS`] parts, top first, as they are.
+    fn stack(parts: &[Part]) -> Layers {
+        let mut profile = Profile::<{ MAX_LAYERS }>::new();
+        for part in parts {
+            profile.push_bottom(*part);
+        }
+        profile.to_layers(MAX_LAYERS)
+    }
+
+    /// Heat-aware merges reach the placements (#284): fertile metasediment put on a melt-enriched
+    /// top layer of the same composition joins it by composition only (a tie with the next
+    /// pair, the upper pair wins), but stays apart when merges see the heat.
+    #[test]
+    fn heat_aware_merges_reach_placements() {
+        let column = stack(&[
+            unit_part(0.8, 0.0, 1.6),
+            unit_part(0.8, 0.0, 0.8),
+            unit_part(0.75, 0.0, 0.75),
+            unit_part(0.2, 0.2, 0.05),
+        ]);
+        let added = Layers::uniform(0.8);
+        let mut composition = column;
+        composition.add(4.0, 1.0, &added, Placement::Top, Merging::composition(4));
+        assert!((composition.share(0) - 0.4).abs() < 1e-12);
+        assert!((composition.elements_of(0)[0] - 1.2).abs() < 1e-12);
+        let mut heat_aware = column;
+        let merging = Merging {
+            k: 4,
+            heat_weights: Some(HEAT_WEIGHTS),
+        };
+        heat_aware.add(4.0, 1.0, &added, Placement::Top, merging);
+        assert!((heat_aware.share(0) - 0.2).abs() < 1e-12);
+        assert!((heat_aware.elements_of(0)[0] - 0.8).abs() < 1e-12);
+        assert!((heat_aware.elements_of(1)[0] - 1.6).abs() < 1e-12);
+        // The two fertile layers below merged instead.
+        assert!((heat_aware.share(2) - 0.4).abs() < 1e-12);
+    }
+
+    /// A [`LayerMix`] merges by the [`Merging`] it was made with, also after mixing (#284).
+    #[test]
+    fn layer_mixes_keep_their_merging() {
+        let column = stack(&[
+            unit_part(0.8, 0.0, 1.2),
+            unit_part(0.8, 0.0, 0.4),
+            unit_part(0.7, 0.0, 0.7),
+        ]);
+        for contributions in 1..=3 {
+            let mut composition = LayerMix::new(Merging::composition(2));
+            let mut heat_aware = LayerMix::new(Merging {
+                k: 2,
+                heat_weights: Some(HEAT_WEIGHTS),
+            });
+            for _ in 0..contributions {
+                composition.add(3.0, &column);
+                heat_aware.add(3.0, &column);
+            }
+            let (composition, heat_aware) = (composition.layers(), heat_aware.layers());
+            assert!(
+                (composition.share(0) - 2.0 / 3.0).abs() < 1e-9,
+                "{composition:?}"
+            );
+            assert!(
+                (heat_aware.share(0) - 1.0 / 3.0).abs() < 1e-9,
+                "{heat_aware:?}"
+            );
+            assert!((heat_aware.elements_of(0)[0] - 1.2).abs() < 1e-9);
+        }
     }
 }

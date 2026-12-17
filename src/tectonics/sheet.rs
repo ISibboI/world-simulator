@@ -42,7 +42,7 @@ use glam::{DMat2, DMat3, DVec2, DVec3};
 use super::crust::{age_for_thermal_fraction, thermal_fraction};
 use super::deformation::excess_potential_energy;
 use super::dynamics::{BoundaryKind, SECONDS_PER_MYR};
-use super::layers::{HeatMix, LayerMix};
+use super::layers::{HeatMix, LayerMix, Merging};
 use super::ledger::Term;
 use super::*;
 use crate::isostasy::MANTLE_DENSITY;
@@ -459,6 +459,9 @@ struct Mixture {
     carbonate: f64,
     /// Mafic sediment (rock-equivalent m, see [`Cohort::mafic`]).
     mafic: f64,
+    /// The sediment's heat-producing elements times its rock-equivalent thickness (#285, see
+    /// [`Cohort::elements`]).
+    sediment_elements: [f64; super::layers::ELEMENTS],
     orogenic: f64,
     rifted: f64,
     craton: f64,
@@ -474,8 +477,10 @@ struct Mixture {
 }
 
 impl Mixture {
-    fn new() -> Self {
+    /// An empty mixture whose layers merge by `merging` (#267, #284).
+    fn new(merging: Merging) -> Self {
         Self {
+            layers: LayerMix::new(merging),
             orogeny: NO_OROGENY,
             reheated: NO_REHEATING,
             oldest: f64::INFINITY,
@@ -503,6 +508,9 @@ impl Mixture {
         self.cohort[1] += cohort[1];
         self.carbonate += crust.cohort.carbonate_amount(sediment);
         self.mafic += sediment * crust.cohort.mafic;
+        for (sum, element) in self.sediment_elements.iter_mut().zip(crust.cohort.elements) {
+            *sum += sediment * element;
+        }
         self.orogenic += mass * crust.orogenic;
         self.rifted += mass * crust.rifted;
         self.craton += mass * crust.craton;
@@ -514,7 +522,7 @@ impl Mixture {
         self.floor.add(crust, thickness);
     }
 
-    fn crust(&self, time: f64, layers: usize) -> Crust {
+    fn crust(&self, time: f64) -> Crust {
         let mass = self.mass.max(1e-9);
         let fraction = if self.area > 0.0 {
             self.heat / self.area
@@ -538,7 +546,7 @@ impl Mixture {
             floor_birth: self.floor.birth(),
             excess_melt: self.floor.excess(),
             sediment: self.sediment,
-            layers: self.layers.layers(layers),
+            layers: self.layers.layers(),
             moho_temperature: self.moho.temperature(),
             metasediment: (self.metasediment / mass).clamp(0.0, 1.0),
             orogeny: NO_OROGENY,
@@ -552,6 +560,7 @@ impl Mixture {
                     lifo: self.cohort[1] / self.sediment,
                     carbonate: (self.carbonate / self.sediment).clamp(0.0, 1.0),
                     mafic: (self.mafic / self.sediment).clamp(0.0, 1.0),
+                    elements: self.sediment_elements.map(|sum| sum / self.sediment),
                 }
             } else {
                 Cohort::NONE
@@ -634,7 +643,7 @@ enum Node {
 /// Strength of freshly reworked continental lithosphere relative to undeformed lithosphere of
 /// the same thermal state in the sheet (see [`Simulation::sheet_strength`]): hot mobile belts
 /// and former back-arcs, 50–60 km thick against 150–300 km (Hyndman, Currie & Mazzotti 2005).
-const SHEET_OROGENIC_STRENGTH: f64 = 0.25;
+pub(super) const SHEET_OROGENIC_STRENGTH: f64 = 0.25;
 
 impl Simulation {
     /// The relative strength (0–1) of the lithosphere under `crust` for the sheet: the
@@ -1815,7 +1824,7 @@ impl Simulation {
         let cell_count = self.mesh.len();
         let time = self.time;
         let max_thickness = self.params.max_crust_thickness;
-        let layers = self.params.crust_layers;
+        let layers = self.layer_merging();
         let rift_fabric = self.params.rift_fabric;
         let orogenic_min_rate = self.params.sheet.orogenic_min_rate;
         let mut shortening_total = (0.0, 0.0);
@@ -1894,7 +1903,7 @@ impl Simulation {
                     for v in [from, to] {
                         if mixtures[v as usize].is_none() {
                             let crust = plate.crust[v as usize].expect("transfers between samples");
-                            let mut mixture = Mixture::new();
+                            let mut mixture = Mixture::new(layers);
                             mixture.add(&crust, 1.0 - outflow[v as usize], time);
                             mixtures[v as usize] = Some(mixture);
                             touched.push(v);
@@ -1911,7 +1920,7 @@ impl Simulation {
                 for &v in &touched {
                     let v = v as usize;
                     let old = plate.crust[v].expect("touched samples have crust");
-                    let mut new = mixtures[v].take().expect("set above").crust(time, layers);
+                    let mut new = mixtures[v].take().expect("set above").crust(time);
                     // Strain from the divergence of the velocity (not from the thickness
                     // change, which advection of a thickness gradient also causes).
                     let strain = plate.sheet.dilatation[v] as f64 * dt * scale * SECONDS_PER_MYR;
@@ -1970,7 +1979,7 @@ impl Simulation {
         let fronts = self.params.sheet.fronts;
         let geometry = &self.sheet_geometry;
         let max_thickness = self.params.max_crust_thickness;
-        let layers = self.params.crust_layers;
+        let layers = self.layer_merging();
         let time = self.time;
         let mut change = 0.0;
         let mut vacated: Vec<(u32, u32, u32)> = Vec::new();
@@ -2042,10 +2051,10 @@ impl Simulation {
                             best = (n, share);
                         }
                         let receiver = plate.crust[n as usize].expect("checked");
-                        let mut mixture = Mixture::new();
+                        let mut mixture = Mixture::new(layers);
                         mixture.add(&receiver, 1.0, time);
                         mixture.add(&crust, share, time);
-                        let mixed = mixture.crust(time, layers);
+                        let mixed = mixture.crust(time);
                         change += mixed.mass() - receiver.mass();
                         plate.crust[n as usize] = Some(mixed);
                     }
@@ -2241,10 +2250,10 @@ mod tests {
             excess_melt: 0.0,
             ..new_oceanic_crust(0.0)
         };
-        let mut mixture = Mixture::new();
+        let mut mixture = Mixture::new(Merging::composition(2));
         mixture.add(&ocean, 0.9, time);
         mixture.add(&continent, 0.1, time);
-        let age = mixture.crust(time, 2).age(time);
+        let age = mixture.crust(time).age(time);
         let expected =
             super::super::crust::age_for_thermal_fraction(0.9 * thermal_fraction(20.0)).unwrap();
         assert!((age - expected).abs() < 1e-9, "{age}");
@@ -2254,15 +2263,15 @@ mod tests {
             birth: -600.0,
             ..continent
         };
-        let mut mixture = Mixture::new();
+        let mut mixture = Mixture::new(Merging::composition(2));
         mixture.add(&continent, 0.5, time);
         mixture.add(&old, 0.5, time);
-        assert_eq!(mixture.crust(time, 2).birth, -1000.0);
+        assert_eq!(mixture.crust(time).birth, -1000.0);
         // Never older than the oldest contributor.
-        let mut mixture = Mixture::new();
+        let mut mixture = Mixture::new(Merging::composition(2));
         mixture.add(&new_oceanic_crust(time - 400.0), 0.5, time);
         mixture.add(&new_oceanic_crust(time - 450.0), 0.5, time);
-        assert!(mixture.crust(time, 2).age(time) <= 450.0);
+        assert!(mixture.crust(time).age(time) <= 450.0);
     }
 
     /// Crustal flow mixing continental crust into a sample of sea floor (#248): the thermal
@@ -2282,21 +2291,21 @@ mod tests {
             excess_melt: 0.0,
             ..new_oceanic_crust(0.0)
         };
-        let mut mixture = Mixture::new();
+        let mut mixture = Mixture::new(Merging::composition(2));
         mixture.add(&ocean, 1.0, time);
         mixture.add(&continent, 0.1, time);
-        let mixed = mixture.crust(time, 2);
+        let mixed = mixture.crust(time);
         assert!(mixed.felsic() > 0.2 && mixed.age(time) > 82.0);
         assert!((mixed.sea_floor_age(time).unwrap() - 80.0).abs() < 1e-9);
         // Continental crust alone has no sea floor.
-        let mut mixture = Mixture::new();
+        let mut mixture = Mixture::new(Merging::composition(2));
         mixture.add(&continent, 1.0, time);
-        assert_eq!(mixture.crust(time, 2).sea_floor_age(time), None);
+        assert_eq!(mixture.crust(time).sea_floor_age(time), None);
         // Two sea floors: the mean by mafic mass (here equal masses).
-        let mut mixture = Mixture::new();
+        let mut mixture = Mixture::new(Merging::composition(2));
         mixture.add(&ocean, 0.5, time);
         mixture.add(&new_oceanic_crust(time - 20.0), 0.5, time);
-        assert!((mixture.crust(time, 2).sea_floor_age(time).unwrap() - 50.0).abs() < 1e-9);
+        assert!((mixture.crust(time).sea_floor_age(time).unwrap() - 50.0).abs() < 1e-9);
     }
 
     #[test]

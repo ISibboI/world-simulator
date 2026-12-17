@@ -235,6 +235,8 @@ impl Simulation {
             // The carbonate stays (it is not a cohort tracer).
             crust.cohort = Cohort {
                 carbonate: crust.cohort.carbonate,
+                // And so do the heat-producing elements (#285).
+                elements: crust.cohort.elements,
                 ..if crust.is_continental_origin() {
                     Cohort::ALL
                 } else {
@@ -276,8 +278,7 @@ mod tests {
             cohort: Cohort {
                 mixed,
                 lifo,
-                carbonate: 0.0,
-                mafic: 0.0,
+                ..Cohort::NONE
             },
             ..super::super::crust::new_oceanic_crust(0.0)
         }

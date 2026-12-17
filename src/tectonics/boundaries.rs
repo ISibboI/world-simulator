@@ -8,7 +8,7 @@ use glam::{DQuat, DVec3};
 use crate::isostasy::{ARC_DENSITY, SEDIMENT_ROCK_DENSITY};
 
 use super::deformation;
-use super::layers::{HeatMix, LayerMix};
+use super::layers::{ELEMENTS, HeatMix, LayerMix, Merging};
 use super::ledger::Term;
 use super::matching;
 use super::*;
@@ -40,9 +40,10 @@ fn erode_overriding_samples(
     ledger: &mut MassLedger,
     cover_budget: &mut CoverBudget,
     rates: &mut SharedSampleRates,
-) -> (f64, f64, f64) {
+) -> (f64, f64, f64, [f64; ELEMENTS]) {
+    let mut elements = [0.0; ELEMENTS];
     if eroded.is_empty() {
-        return (0.0, 0.0, 0.0);
+        return (0.0, 0.0, 0.0, elements);
     }
     // Per eroded sample, in the order of its first event: (sample, events, cells showing it).
     let mut slots: HashMap<Ownership, usize> = HashMap::default();
@@ -113,6 +114,10 @@ fn erode_overriding_samples(
         let from_sediment = amount.min(crust.sediment);
         // Its carbonate goes down with the slab (#200).
         carbonate += crust.cohort.carbonate * from_sediment * SEDIMENT_ROCK_DENSITY;
+        // And its heat-producing elements (#285; zero without their state).
+        for (sum, element) in elements.iter_mut().zip(crust.cohort.elements) {
+            *sum += element * from_sediment * SEDIMENT_ROCK_DENSITY;
+        }
         crust.remove_sediment_to(crust.sediment - from_sediment);
         amount -= from_sediment;
         let (carbon, marble_before) = (crust.altered_carbon(), crust.marble_carbon());
@@ -130,7 +135,7 @@ fn erode_overriding_samples(
         ledger.record(Term::SubductionErosion, crust.mass() - before);
         cover_budget.record_change(CoverTerm::SubductionErosion, &column, crust);
     }
-    (carbonate, altered, marble)
+    (carbonate, altered, marble, elements)
 }
 
 impl Simulation {
@@ -195,7 +200,7 @@ impl Simulation {
         // Per receiving sample: the composition (by relative depth, #267) and the Moho
         // temperature of its incoming crust.
         let mut layers_in: HashMap<usize, (LayerMix, HeatMix)> = HashMap::default();
-        let crust_layers = params.crust_layers;
+        let crust_layers = self.layer_merging();
         // Per crust sample: incoming carbon times the incoming mass (#234).
         let mut carbon_in = vec![CrustCarbon::NONE; self.plates.len() * cell_count];
         // The formation age of the incoming oceanic crust (see `Crust::floor_birth`, #248).
@@ -320,7 +325,9 @@ impl Simulation {
                 flow.4 += scaled * density * metasediment;
                 carbon_in[to] += carbon * (scaled * density);
                 floor_in[to].add_parts(scaled, density, layers.felsic(), sea_floor);
-                let incoming = layers_in.entry(to).or_default();
+                let incoming = layers_in
+                    .entry(to)
+                    .or_insert_with(|| (LayerMix::new(crust_layers), HeatMix::default()));
                 incoming.0.add(scaled * density, &layers);
                 incoming.1.add(scaled * density, moho);
             }
@@ -334,7 +341,9 @@ impl Simulation {
             for &index in &touched {
                 let (plate, local) = (index / cell_count, index % cell_count);
                 let (outgoing, incoming, incoming_mass, _, incoming_metasediment) = flows[index];
-                let (incoming_layers, incoming_heat) = layers_in.remove(&index).unwrap_or_default();
+                let (incoming_layers, incoming_heat) = layers_in
+                    .remove(&index)
+                    .unwrap_or_else(|| (LayerMix::new(crust_layers), HeatMix::default()));
                 flows[index] = (0.0, 0.0, 0.0, 0.0, 0.0);
                 let incoming_carbon = std::mem::take(&mut carbon_in[index]);
                 let incoming_floor = std::mem::take(&mut floor_in[index]);
@@ -358,7 +367,7 @@ impl Simulation {
                         &AddedCrust {
                             thickness: incoming,
                             density: incoming_mass / incoming,
-                            layers: incoming_layers.layers(crust_layers),
+                            layers: incoming_layers.layers(),
                             metasediment: incoming_metasediment / incoming_mass.max(1e-9),
                             carbon: incoming_carbon * (1.0 / incoming_mass.max(1e-9)),
                             moho_temperature: incoming_heat.temperature(),
@@ -383,6 +392,7 @@ impl Simulation {
     /// Assigns every world cell to a plate, subducting crust at convergent boundaries and creating
     /// crust at divergent boundaries.
     pub(super) fn resolve_ownership(&mut self) -> ResolvedBoundaries {
+        let merging = self.layer_merging();
         let Self {
             mesh,
             params,
@@ -401,6 +411,8 @@ impl Simulation {
             ..
         } = self;
         let time = *time;
+        // Sediment carries its heat-producing elements into the crust it becomes (#285).
+        let elements_active = params.thermal.sediment_elements_active();
         // New sea floor melts from the mantle of the step (#208 phase 3).
         let mantle_excess = thermal.excess();
         // The subduct-or-resist decision at the step's mantle (#271).
@@ -638,13 +650,27 @@ impl Simulation {
                 }
                 let mafic_sediment =
                     loser_crust.sediment * SEDIMENT_ROCK_DENSITY * loser_crust.cohort.mafic;
+                // Its heat-producing elements go into the metasediment (#285).
+                let sediment_elements = loser_crust.sediment_elements();
+                add_elements(&mut trench_sediment.elements_stacked, sediment_elements);
                 if sediment_mass > 0.0 {
+                    let felsic = 1.0 - mafic_sediment / sediment_mass;
                     layers.add(
                         (crystalline - co2_marble).max(0.0),
                         sediment_mass,
-                        &Layers::uniform(1.0 - mafic_sediment / sediment_mass),
+                        &if elements_active {
+                            Layers::uniform_with_elements(
+                                felsic,
+                                sediment_elements.map(|element| element / sediment_mass),
+                            )
+                        } else {
+                            Layers::uniform(felsic)
+                        },
                         Placement::Top,
-                        MAX_LAYERS,
+                        Merging {
+                            k: MAX_LAYERS,
+                            ..merging
+                        },
                     );
                 }
                 additions.push(CrustAddition {
@@ -787,6 +813,21 @@ impl Simulation {
                     fraction * accreted_sediment * SEDIMENT_ROCK_DENSITY;
                 trench_sediment.carbonate_subducted +=
                     fraction * (loser_crust.sediment - accreted_sediment) * SEDIMENT_ROCK_DENSITY;
+                // The heat-producing elements likewise (#285): the wedge's into its crust, the
+                // rest to the mantle with the slab.
+                let accreted_elements = loser_crust
+                    .cohort
+                    .elements
+                    .map(|element| element * accreted_sediment * SEDIMENT_ROCK_DENSITY);
+                add_elements(&mut trench_sediment.elements_accreted, accreted_elements);
+                add_elements(
+                    &mut trench_sediment.elements_subducted,
+                    loser_crust.cohort.elements.map(|element| {
+                        element
+                            * (loser_crust.sediment - accreted_sediment).max(0.0)
+                            * SEDIMENT_ROCK_DENSITY
+                    }),
+                );
                 trench_sediment.record(
                     &loser_crust,
                     accreted_sediment * SEDIMENT_ROCK_DENSITY,
@@ -824,10 +865,28 @@ impl Simulation {
                         thickness: accreted_mass / METASEDIMENT_DENSITY,
                         density: METASEDIMENT_DENSITY,
                         // Metasediment (felsic) and sediment with its mafic part, on top.
-                        layers: Layers::uniform(
-                            1.0 - accreted_sediment * loser_crust.cohort.mafic
-                                / accreted_column.max(1e-12),
-                        ),
+                        layers: {
+                            let felsic = 1.0
+                                - accreted_sediment * loser_crust.cohort.mafic
+                                    / accreted_column.max(1e-12);
+                            if elements_active {
+                                // The sediment brings its elements (#285), and the
+                                // metasediment scraped off the top of the lower plate's crust
+                                // those of its top layer (per unit of mass).
+                                let metasediment = (accreted_column - accreted_sediment).max(0.0)
+                                    * SEDIMENT_ROCK_DENSITY;
+                                let top = loser_crust.layers.elements_of(0);
+                                Layers::uniform_with_elements(
+                                    felsic,
+                                    std::array::from_fn(|j| {
+                                        (accreted_elements[j] + metasediment * top[j])
+                                            / accreted_mass
+                                    }),
+                                )
+                            } else {
+                                Layers::uniform(felsic)
+                            }
+                        },
                         placement: Placement::Top,
                         moho_temperature: f64::NAN,
                         metasediment: 0.0,
@@ -881,15 +940,7 @@ impl Simulation {
                 template
             } else {
                 // A single-cell hole is surrounded by the plate.
-                heal_gap(
-                    mesh,
-                    plate,
-                    template,
-                    local,
-                    true,
-                    gap_statistics,
-                    params.crust_layers,
-                )
+                heal_gap(mesh, plate, template, local, true, gap_statistics, merging)
             });
         }
 
@@ -975,7 +1026,7 @@ impl Simulation {
                         params.breakup_thickness,
                         time,
                         params.rift_fabric,
-                        params.crust_layers,
+                        merging,
                     )
                 {
                     gap_statistics.stretched_cells += 1;
@@ -1033,7 +1084,7 @@ impl Simulation {
                             local,
                             true,
                             gap_statistics,
-                            params.crust_layers,
+                            merging,
                         ));
                     } else {
                         // Away from other plates, uncovered area without crust around it in the
@@ -1066,7 +1117,7 @@ impl Simulation {
                         local,
                         interior,
                         gap_statistics,
-                        params.crust_layers,
+                        merging,
                     ));
                 }
                 queue.push_back(neighbor);
@@ -1102,7 +1153,7 @@ impl Simulation {
         // overriding plate and carries it into the mantle, sediment first. On Earth this and
         // sediment subduction recycle about as much crust as arcs produce. It works on the
         // samples the cells finally show (see `erode_overriding_samples`).
-        let (carbonate, altered, marble) = erode_overriding_samples(
+        let (carbonate, altered, marble, elements) = erode_overriding_samples(
             mesh,
             plates,
             owners,
@@ -1115,7 +1166,10 @@ impl Simulation {
         trench_sediment.carbonate_subducted += carbonate;
         trench_sediment.altered_eroded += altered;
         trench_sediment.marble_eroded += marble;
-        mark_lower_plate_fronts(mesh, plates, owners, &collision_fronts);
+        add_elements(&mut trench_sediment.elements_subduction_eroded, elements);
+        let belt =
+            deformation::ThrustBelt::new(params, params.planet_radius * mesh.mean_edge_angle());
+        mark_lower_plate_fronts(mesh, plates, owners, &collision_fronts, belt);
         ResolvedBoundaries {
             additions,
             collisions,
@@ -1222,7 +1276,7 @@ impl Simulation {
         let mut first_seen: Vec<bool> = Vec::new();
         let mut seen: HashSet<Ownership> = HashSet::default();
         let max_thickness = self.params.max_crust_thickness;
-        let layers = self.params.crust_layers;
+        let layers = self.layer_merging();
         let band_rings = deformation::band_rings(
             self.params.collision_band_width,
             self.params.planet_radius * self.mesh.mean_edge_angle(),
@@ -1330,6 +1384,14 @@ impl Simulation {
             let total_weight: f64 = weights.iter().sum();
             if total_weight <= 0.0 {
                 self.ledger.additions_unplaced_events += 1;
+                // Its sediment's heat-producing elements are lost with it (#285).
+                add_elements(
+                    &mut self.trench_sediment.elements_lost,
+                    addition
+                        .cohort
+                        .elements
+                        .map(|element| element * addition.sediment * SEDIMENT_ROCK_DENSITY),
+                );
                 continue;
             }
             // Distribute by the weights; in a band, what did not fit is distributed again by
@@ -1479,18 +1541,21 @@ impl Simulation {
 const ARC_CUMULATE_RATIO: f64 = 2.0;
 
 /// Marks the lower plate's continental lithosphere next to continental collision contacts
-/// (`fronts`: contact cell and lower plate) as reworked ([`Crust::mark_reworked`]): its
-/// leading edge is bent, thrust and underthrust below the orogen (the Lesser and Sub-Himalaya
-/// are Indian crust, ~100–150 km wide; the foreland beyond stays strong, elastic thickness
-/// 40–80 km under the Ganges basin: Jackson, McKenzie & Priestley 2008). One ring of cells
-/// (~110 km) stands for this thrust belt; the stacking marks only the overriding plate's band
-/// (see [`Crust::mark_orogeny`]), and the lower plate's front keeps advancing into unmarked
-/// foreland as its contact cells are consumed (#144).
+/// (`fronts`: contact cell and lower plate) as reworked ([`Crust::mark_reworked`]) by the thrust
+/// belt `belt`, which covers the cell or a part of it (see
+/// [`super::TectonicParams::thrust_belt_width`]): its leading edge is bent, thrust and
+/// underthrust below the orogen (the Lesser and Sub-Himalaya are Indian crust, together
+/// ~70–105 km wide; the foreland beyond stays strong, elastic thickness 40–80 km under the
+/// Ganges basin: Jackson, McKenzie & Priestley 2008). One ring of cells stands for this thrust
+/// belt, marked by the share of the cell it covers; the stacking marks only the overriding
+/// plate's band (see [`Crust::mark_orogeny`]), and the lower plate's front keeps advancing
+/// into unmarked foreland as its contact cells are consumed (#144).
 fn mark_lower_plate_fronts(
     mesh: &SphereMesh,
     plates: &mut [Plate],
     owners: &[Ownership],
     fronts: &[(u32, u32)],
+    belt: deformation::ThrustBelt,
 ) {
     for &(cell, plate) in fronts {
         for &neighbor in mesh.neighbors(cell) {
@@ -1501,7 +1566,7 @@ fn mark_lower_plate_fronts(
             if let Some(crust) = plates[plate as usize].crust[owner.local as usize].as_mut()
                 && crust.is_continental_origin()
             {
-                crust.mark_reworked();
+                crust.mark_reworked(belt.deficit());
             }
         }
     }
@@ -1588,6 +1653,23 @@ pub struct TrenchSediment {
     pub marble_decarbonated: f64,
     pub marble_subducted: f64,
     pub marble_eroded: f64,
+    /// The heat-producing elements of the sediment (#285, felsic-mass equivalents in kg/m²
+    /// summed over cells, see [`Cohort::elements`]): stacked into orogens as metasediment,
+    /// scraped off into accretionary wedges, subducted with the slab and removed from the
+    /// forearc by subduction erosion (both to the mantle).
+    pub elements_stacked: [f64; ELEMENTS],
+    pub elements_accreted: [f64; ELEMENTS],
+    pub elements_subducted: [f64; ELEMENTS],
+    pub elements_subduction_eroded: [f64; ELEMENTS],
+    /// Of shortening additions that found no crust of their plate and were dropped (#285).
+    pub elements_lost: [f64; ELEMENTS],
+}
+
+/// Adds the element inventories `added` to `sum` (#285).
+pub(super) fn add_elements(sum: &mut [f64; ELEMENTS], added: [f64; ELEMENTS]) {
+    for (sum, added) in sum.iter_mut().zip(added) {
+        *sum += added;
+    }
 }
 
 impl TrenchSediment {
@@ -1789,8 +1871,9 @@ fn stretch_rift_marking(
     breakup_thickness: f64,
     time: f64,
     fabric: f64,
-    layers: usize,
+    layers: impl Into<Merging>,
 ) -> bool {
+    let layers = layers.into();
     // Donors with their ring, in ring order (deterministic).
     let mut donors = Vec::new();
     let mut seen = vec![local];
@@ -1847,9 +1930,10 @@ fn stretch_rift_marking(
         return false;
     }
     let (mut thickness, mut mass, mut sediment) = (0.0, 0.0, 0.0);
-    let (mut composition, mut heat) = (LayerMix::default(), HeatMix::default());
+    let (mut composition, mut heat) = (LayerMix::new(layers), HeatMix::default());
     let (mut metasediment, mut cohort) = (0.0, [0.0; 2]);
     let (mut carbonate, mut mafic) = (0.0, 0.0);
+    let mut sediment_elements = [0.0; super::layers::ELEMENTS];
     let mut carbon = CrustCarbon::NONE;
     // Mass-weighted thickness and thermal fraction of the donors after stretching (repeated
     // stretching compounds in the donors).
@@ -1890,6 +1974,9 @@ fn stretch_rift_marking(
         cohort[1] += given_cohort[1];
         carbonate += crust.cohort.carbonate_amount(crust.sediment * share);
         mafic += crust.sediment * share * crust.cohort.mafic;
+        for (sum, element) in sediment_elements.iter_mut().zip(crust.cohort.elements) {
+            *sum += crust.sediment * share * element;
+        }
         crust.thickness -= given;
         crust.sediment -= crust.sediment * share;
         // The stretching leaves an extension fabric (#54).
@@ -1906,7 +1993,7 @@ fn stretch_rift_marking(
         floor_birth: floor.birth(),
         excess_melt: floor.excess(),
         sediment,
-        layers: composition.layers(layers),
+        layers: composition.layers(),
         moho_temperature: heat.temperature(),
         metasediment: metasediment / mass.max(1e-9),
         orogeny: NO_OROGENY,
@@ -1919,6 +2006,7 @@ fn stretch_rift_marking(
             lifo: cohort[1] / sediment.max(1e-9),
             carbonate: (carbonate / sediment.max(1e-9)).clamp(0.0, 1.0),
             mafic: (mafic / sediment.max(1e-9)).clamp(0.0, 1.0),
+            elements: sediment_elements.map(|sum| sum / sediment.max(1e-9)),
         },
     };
     crust.mix_orogeny(
@@ -1955,8 +2043,9 @@ fn heal_gap(
     local: u32,
     interior: bool,
     statistics: &mut GapStatistics,
-    layers: usize,
+    layers: impl Into<Merging>,
 ) -> Ownership {
+    let layers = layers.into();
     let own = Ownership {
         plate: parent.plate,
         local,
@@ -1985,9 +2074,10 @@ fn heal_gap(
     // given (see `FloorMix`).
     let share = 1.0 / (neighbors.len() + 1) as f64;
     let (mut thickness, mut mass, mut sediment) = (0.0, 0.0, 0.0);
-    let (mut composition, mut heat) = (LayerMix::default(), HeatMix::default());
+    let (mut composition, mut heat) = (LayerMix::new(layers), HeatMix::default());
     let (mut metasediment, mut cohort) = (0.0, [0.0; 2]);
     let (mut carbonate, mut mafic) = (0.0, 0.0);
+    let mut sediment_elements = [0.0; super::layers::ELEMENTS];
     let mut carbon = CrustCarbon::NONE;
     let mut birth = f64::NEG_INFINITY;
     let (mut orogeny, mut orogenic, mut rifted) = (NO_OROGENY, 0.0, 0.0);
@@ -2018,6 +2108,9 @@ fn heal_gap(
         cohort[1] += given_cohort[1];
         carbonate += crust.cohort.carbonate_amount(crust.sediment * share);
         mafic += crust.sediment * share * crust.cohort.mafic;
+        for (sum, element) in sediment_elements.iter_mut().zip(crust.cohort.elements) {
+            *sum += crust.sediment * share * element;
+        }
         crust.thickness -= given;
         crust.sediment -= crust.sediment * share;
     }
@@ -2029,7 +2122,7 @@ fn heal_gap(
         floor_birth: floor.birth(),
         excess_melt: floor.excess(),
         sediment,
-        layers: composition.layers(layers),
+        layers: composition.layers(),
         moho_temperature: heat.temperature(),
         metasediment: metasediment / mass.max(1e-9),
         orogeny: NO_OROGENY,
@@ -2042,6 +2135,7 @@ fn heal_gap(
             lifo: cohort[1] / sediment.max(1e-9),
             carbonate: (carbonate / sediment.max(1e-9)).clamp(0.0, 1.0),
             mafic: (mafic / sediment.max(1e-9)).clamp(0.0, 1.0),
+            elements: sediment_elements.map(|sum| sum / sediment.max(1e-9)),
         },
     };
     crust.mix_orogeny(
@@ -2750,6 +2844,74 @@ mod tests {
             (given_thick / given_normal - (60.0f64 / 35.0).powi(2)).abs() < 1e-9,
             "{given_thick} vs {given_normal}"
         );
+    }
+
+    #[test]
+    fn lower_plate_fronts_mark_the_share_of_the_thrust_belt() {
+        // #292: the lower plate's cells next to a collision contact get the deficit over the
+        // share of the cell the thrust belt covers; repeated marks keep it, a larger deficit
+        // stays, and a share of 1 (no width) is the old full mark.
+        let mut simulation = single_continent();
+        let cell = 100u32;
+        let neighbors = simulation.mesh.neighbors(cell).to_vec();
+        let keep = neighbors[0];
+        simulation.plates[0].crust[keep as usize]
+            .as_mut()
+            .unwrap()
+            .orogenic = 0.8;
+        let deficits = |simulation: &Simulation| -> Vec<f64> {
+            neighbors
+                .iter()
+                .map(|&n| simulation.plates[0].crust[n as usize].unwrap().orogenic)
+                .collect()
+        };
+        let Simulation {
+            mesh,
+            plates,
+            owners,
+            ..
+        } = &mut simulation;
+        let belt = |share, series| deformation::ThrustBelt {
+            share,
+            series,
+            exponent: 6.0,
+        };
+        for _ in 0..3 {
+            mark_lower_plate_fronts(mesh, plates, owners, &[(cell, 0)], belt(0.3, false));
+        }
+        let marked = deficits(&simulation);
+        assert_eq!(marked[0], 0.8);
+        assert!(marked[1..].iter().all(|&d| d == 0.3), "{marked:?}");
+        // The contact cell itself is not part of the front.
+        assert_eq!(
+            simulation.plates[0].crust[cell as usize].unwrap().orogenic,
+            0.0
+        );
+        let Simulation {
+            mesh,
+            plates,
+            owners,
+            ..
+        } = &mut simulation;
+        // The series rule is idempotent too: repeated marks do not count the strip again.
+        let series = belt(0.3, true);
+        for _ in 0..3 {
+            mark_lower_plate_fronts(mesh, plates, owners, &[(cell, 0)], series);
+        }
+        let marked = deficits(&simulation);
+        assert_eq!(marked[0], 0.8f64.max(series.deficit()));
+        assert!(
+            marked[1..].iter().all(|&d| d == series.deficit()),
+            "{marked:?}"
+        );
+        let Simulation {
+            mesh,
+            plates,
+            owners,
+            ..
+        } = &mut simulation;
+        mark_lower_plate_fronts(mesh, plates, owners, &[(cell, 0)], belt(1.0, false));
+        assert!(deficits(&simulation).iter().all(|&d| d == 1.0));
     }
 
     #[test]
