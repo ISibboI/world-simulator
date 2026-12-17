@@ -31,7 +31,7 @@ LOG = {
     "continental heat flow mW/m²": r"surface heat flow continental ([\d.]+) mW/m²",
     "felsic melt up Gt/yr": r"felsic melt up ([\d.]+) Gt/yr",
     "mafic (tonalite) melt Gt/yr": r"mafic melt ([\d.]+) Gt/yr",
-    "eclogite foundering Gt/yr": r"eclogite foundering (-?[\d.]+), (?:underplating|surface)",
+    "eclogite foundering Gt/yr": r"eclogite foundering (-?[\d.]+), [a-z]",
     "foundering continental Gt/yr": r"eclogite foundering from continental crust (-?[\d.]+) Gt/yr",
     "felsic of continental (log)": r"felsic fraction of continental crust ([\d.]+)",
     "continental crust 1e10 Gt": r"\| continental crust ([\d.e+]+) Gt",

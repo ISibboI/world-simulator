@@ -47,34 +47,34 @@ detectably more mafic**; the effect is at most ~0.04, against the 0.2 the issue 
 | underplating, Gt/yr (rifts / foundered roots) | – | 5.32 (4.05 / 1.27) | | |
 | heat released at the Moho, TW | – | 0.09 | | |
 | eclogite foundering from continental crust, Gt/yr | 3.93 | 5.10 | +1.17 | 0.012 |
-| tonalite of foundering eclogite, Gt/yr | 1.66 | 2.86 | +1.21 | 3e−6 |
+| tonalite of foundering eclogite, Gt/yr | 1.66 | 2.86 | +1.21 (+72%) | 3e−6 |
+| subducted transitional crust, Gt/yr (evaluation, 600–1000 Myr) | 8.4 | 11.2 | +2.8 | 16/16 seeds |
 | continental crust mass, 10¹⁰ Gt | 1.813 | 1.952 | +7.7% | 1e−6 |
 | felsic fraction of continental crust | 0.581 | 0.561 | −0.021 | 0.003 |
-| continental columns with bulk felsic < 0.5 | 20.0% | 29.9% | +10 pts | 2e−7 |
+| continental columns with bulk felsic < 0.5 | 20.0% | 29.9% | +10 pts (+57% of cells) | 2e−7 |
 
-Felsic fraction by relative depth (continental columns, all dumps 500–1000 Myr, `tools/depth.py`):
-
-| depth (share of the mass from the top) | 0–25% | 25–50% | 50–61% | 61–80% | 80–100% |
-|---|---|---|---|---|---|
-| main | 0.744 | 0.672 | 0.600 | 0.418 | 0.406 |
-| up | 0.720 | 0.639 | 0.569 | 0.412 | 0.396 |
-| diff | −0.024 | −0.033 | −0.031 | −0.006 | −0.010 |
-
-The continents gain ~1.0 × 10⁹ Gt of mafic mass (+13%) and ~0.4 × 10⁹ Gt of felsic mass, but the
-mafic gain sits in the **upper and middle** crust, not at the base:
-- The **basalt of foundered roots** (1.3 Gt/yr) is added where crust has just foundered: thick,
-  hot columns whose base lies below the eclogite transition. It founders again within a few
-  steps (+1.2 Gt/yr continental foundering), and 40% of what founders hot rises as tonalite into
-  the top layer (the existing rule for foundering eclogite; +1.2 Gt/yr). So this source mostly
-  turns mantle melt into felsic upper crust and into continental growth, not into lower crust.
-- The **rift basalt** (4.1 Gt/yr) underplates thinned crust, which does not founder; but rifted
-  crust is later stacked over by collisions, arcs and underthrust crust (all `Placement::Bottom`
-  or `Wrapped`), which moves the old underplate up the column, and 1/11 erupts on top
-  (~0.4 Gt/yr, about half of the upper crust's extra mafic mass over 1 Gyr).
+The plan expected the lower crust to become 0.05–0.15 more mafic (box model, plan §8.9). It did
+not, because little of the basalt stays at the base of normal continental crust:
+- **Foundered roots** (1.3 Gt/yr): the basalt is added where crust has just foundered, thick and
+  hot columns whose base lies below the eclogite transition. Essentially all of it founders again
+  (+1.17 Gt/yr continental foundering), and 40% of what founders hot rises as tonalite into the
+  top layer (#270's rule for any foundering eclogite): tonalite production rises by 72%. In
+  effect this source is a pump from mantle melt to felsic upper crust, not a lower-crust source.
+- **Rifts** (4.1 Gt/yr): the basalt underplates thinned margins. Much of it leaves the continents
+  with them: about half of the underplate ends on margins and other crust that falls below the
+  continental classification and is subducted (subducted transitional crust +2.8 Gt/yr, higher in
+  all 16 seeds; transitional cells 5.9% → 6.8% of the surface). What stays makes more continental
+  columns that are mafic-rich (bulk felsic < 0.5: +57%), i.e. underplated margins.
+- **Normal continental crust keeps its lower crust.** Split by bulk felsic (`tools/depthabs.py`,
+  from the evaluation), the felsic profile within each class is unchanged: columns ≥ 0.5 felsic,
+  0–25 / 25–50 / 50–61 / 61–80 / 80–100% of the mass from the top: main 0.780 / 0.727 / 0.656 /
+  0.436 / 0.425, up 0.773 / 0.718 / 0.649 / 0.440 / 0.429. The small shift of the all-column
+  profile (`tools/depth.py`: −0.02…−0.03 in the upper half, −0.01 at the base) is the larger
+  share of mafic-rich margin columns, spread over all depths, not mafic material moved up.
 - In thick crust the lower crust stays as #270 left it: foundering removes the mafic part of each
   layer below the transition and leaves the felsic part and restite. That distillation, not a
-  missing supply, sets the lower crust's composition: whatever mafic material reaches the base of
-  thick crust leaves again.
+  missing supply, sets the lower crust's composition: mafic material that reaches the base of
+  thick crust founders again.
 
 **The rate.** 5.3 Gt/yr (~1.8 km³/yr) at T_p ≈ 1575 °C is plausible for a hot-mantle
 Earth-like planet: Earth's continental intraplate and rift magmatism today is ~0.1–0.5 km³/yr
@@ -100,13 +100,16 @@ bounded by the total thinning (no pumping since the change of plan §9).
 | T_p | 1574 °C | 1577 °C | +3 K | 0.087 | 0.044 |
 | T, pCO₂ | 23.3 °C, 0.90 bar | 23.4 °C, 0.92 bar | | ≥ 0.36 | |
 
-- **Plates**: 3.7 fewer (−11%, all 16 seeds' mean; MW 0.003), with fewer subduction initiations
-  (seeds 0–7: 54 against 61); breakups are unchanged (the review's worry that underplate delays
-  breakup is not borne out). The cause is not isolated; likely the larger continental area and
-  the thicker, more buoyant rifted margins, where passive-margin initiation is less likely.
+- **Plates**: 3.7 fewer at 500–1000 Myr (−11%; MW 0.003, but one of ~45 uncorrected secondary
+  metrics; lower in 12 of 16 seeds; no change over 0–500 Myr), with fewer subduction initiations
+  in seeds 0–7 (54 against 61). Suggestive, not established. Breakups are unchanged (the review's
+  worry that underplate delays breakup is not borne out). A likely cause, not isolated: the
+  larger continental area and thicker, more buoyant rifted margins, where passive-margin
+  initiation is less likely.
 - **Flooding (#299)**: the continents are 1.1 km thicker at the median, but the larger
   continental volume displaces ocean water and raises the sea level by 70 m, so the flooded share
-  of continental crust is unchanged (51.2% against 50.9%). Seed scatter of the flooded share is
+  of continental crust is unchanged (51.2% against 50.9%). Part of this comparison is a change of
+  population: more thin, underplated margins now count as continental. Seed scatter of the flooded share is
   large (20–72%; seeds 0–7 alone gave +7 points, seeds 8–15 −8). The static #299 budget
   (`budget.py` from `origin/agent/issue-299`, at 500 Myr) agrees: flooded 0.600 (main) against
   0.555, median thickness of flooded / dry continental crust 32.5 / 38.5 km against 33.3 / 38.9 km;
@@ -125,7 +128,7 @@ bounded by the total thinning (no pumping since the change of plan §9).
 | felsic melt up, Gt/yr | 5.5 | 6.3 | +0.8 | 0.40 | |
 | 0–500 Myr: Moho of crust > 50 km | 1159 °C | 1206 °C | +47 K | 0.008 | 0.011 |
 
-Underplating **does not fix #298**; it warms the lower crust somewhat (+30–40 K, significant for
+Underplating **does not fix #298; it makes it slightly worse**: it warms the lower crust somewhat (+30–40 K, significant for
 thin crust and the bottom layer's middle; 0.09 TW released at the Moho). On current main the
 continental Moho is 867 °C mean and 1192 °C under crust > 50 km (#298 measured 1046 °C before
 #287 thinned the continents).
@@ -148,13 +151,27 @@ continental Moho is 867 °C mean and 1192 °C under crust > 50 km (#298 measured
   above ~1000 °C); for basalt that has just crystallised this is plausible (amphibolite/eclogite
   melting), but it makes the root source a felsic-crust source in effect.
 - The activity view still shows its fixed rift magma share (display only).
+- Rift gaps melt at any opening rate, as instantaneous stretching (McKenzie & Bickle): an upper
+  bound for slow rifts, where the mantle cools while it rises (Bown & White 1995). The log does
+  not split the rift melt by hook (gaps, sheet) or by rate; re-melting by alternating stretching
+  and shortening of the sheet, or of crust thinned by other means, is not excluded by a
+  diagnostic (only the sheet's rifting threshold guards it).
+- The heat diagnostic (0.09 TW) counts the full heat even where the Moho is capped at the magma
+  temperature; the mantle does not lose the heat its melt takes into the crust (as for ridges
+  and arcs).
+- The rift hooks take the lithosphere's base from the crust's thinning, the foundered-roots hook
+  from the thermal fraction (only the source depth, which matters only if shallower than the
+  melting depth).
 - Grid: rifts are a few cells wide; values are ~110 km cell means.
 
 ## 7. Decisions for Sebastian
 
 1. **Keep it on, keep it off, or drop it.** The mechanism adds physically expected magmatism
    (rift and post-delamination melts of the hot early mantle, 5.3 Gt/yr), but it does not achieve
-   #277's aim, and it costs 11% of the plates and +8% continental mass. The branch has it on by
+   #277's aim; its side effects are +8% continental mass, +72% tonalite from foundering, +2.8
+   Gt/yr subducted transitional crust, slightly hotter lower crust and probably fewer plates.
+   A middle way: keep only the rift source (`underplating.delamination=0`), since the root source
+   is mostly a tonalite pump (not run here). The branch has it on by
    default; `underplating.enabled=0` restores main exactly.
 2. **The real lever is foundering**, not supply: foundering removes only the mafic component of
    each layer below the transition, so the base of thick crust distils towards restite, and any
