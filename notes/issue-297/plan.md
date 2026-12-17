@@ -146,3 +146,14 @@ planned: B (fixed 1600 °C, the hottest of the range) is the harder case and C c
 ## 6. Evaluation
 Independent subagent evaluation of the results (re-derive the key numbers from the logs, look
 for bugs in the diff) in `evaluation.md`, then `results.md`, then the PR to main.
+
+## 7. Changes after the plan was fixed (post hoc, reported as such in results.md)
+
+- Fixed-drag n(Q) reference with the switch (1450/1550 °C, 4 × 300 Myr each, 8 runs): needed
+  to read the derived arm's n(Q) against the current main (#279's base was an older commit).
+- B had 2 / 8 unstable → extended to 16 seeds as pre-stated; 4 / 16 (3 panics through the
+  speed limit at single-step spikes of 5–10-cell plates). Rule added afterwards: plates
+  smaller than the capture size are slowed to the speed limit instead of stopping the run
+  (no effect below the limit); the 3 panicked seeds re-run (identical state hashes up to the
+  spike). With it 2 / 16.
+- Run total 86 instead of 67.
