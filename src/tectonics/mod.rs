@@ -191,6 +191,22 @@ pub struct TectonicParams {
     /// the sheet's shortening), where it thickens at least at `sheet.orogenic_min_rate`
     /// (#230); 0 restores the full deficit for every sample thickened by ≥ 1% per addition.
     pub collision_orogeny_strain: bool,
+    /// Width (m) of the thrust belt that a continental collision builds from the lower plate's
+    /// leading edge, and of a suture zone on either side of a suture: the share of a contact
+    /// cell it covers, `min(1, width / spacing)`, gets the full thermotectonic deficit
+    /// ([`Crust::orogenic`], see `boundaries::mark_lower_plate_fronts` and
+    /// `Simulation::mark_suture`), so that the mark keeps its physical width when the cells are
+    /// larger than the belt (#292). The Sub- and Lesser Himalaya, the belt built from India's
+    /// leading edge, are 10–25 and 60–80 km wide (Upreti 1999; Hodges 2000), and the flat of the
+    /// Main Himalayan Thrust from the frontal thrust to the mid-crustal ramp below the High
+    /// Himalaya is ~100 km long (Cattin & Avouac 2000; Avouac 2003). 0 marks whole cells.
+    pub thrust_belt_width: f64,
+    /// How the reworked strip of a cell that a thrust belt or suture zone covers in part
+    /// becomes the cell's deficit (see [`deformation::ThrustBelt::deficit`]): by the series
+    /// average of the strip's and the rest's strength in the sheet (the strip and the rest
+    /// strain in series when the belt is shortened across or sheared along), or, with 0, the
+    /// reworked share itself (its mass fraction).
+    pub thrust_belt_series: bool,
     /// Factor on the resistance of a collision belt to further convergence from its excess
     /// gravitational potential energy (see [`deformation::excess_potential_energy`]); 1 is the
     /// physical value, 0 disables it.
@@ -429,6 +445,8 @@ impl Default for TectonicParams {
             collision_profile: vec![1.0, 0.75, 0.5, 0.25],
             collision_band_width: 500e3,
             collision_orogeny_strain: true,
+            thrust_belt_width: 100e3,
+            thrust_belt_series: true,
             belt_gpe_resistance: 1.0,
             max_crust_thickness: 75_000.0,
             crustal_flow_threshold: 40_000.0,
@@ -524,6 +542,10 @@ impl TectonicParams {
                 self.matching.distinct = value != 0.0;
                 return Ok(());
             }
+            "thrust_belt_series" => {
+                self.thrust_belt_series = value != 0.0;
+                return Ok(());
+            }
             "collision_orogeny_strain" => {
                 self.collision_orogeny_strain = value != 0.0;
                 return Ok(());
@@ -542,6 +564,7 @@ impl TectonicParams {
             "continental_drag_factor" => &mut self.continental_drag_factor,
             "collision_resistance" => &mut self.collision_resistance,
             "collision_band_width" => &mut self.collision_band_width,
+            "thrust_belt_width" => &mut self.thrust_belt_width,
             "belt_gpe_resistance" => &mut self.belt_gpe_resistance,
             "initiation_resistance" => &mut self.initiation_resistance,
             "neutral_buoyancy_age" => &mut self.neutral_buoyancy_age,

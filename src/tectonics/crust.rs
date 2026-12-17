@@ -772,17 +772,32 @@ impl Crust {
         }
     }
 
-    /// Marks the sample's lithosphere as freshly reworked (thermotectonic deficit 1, see
-    /// [`Crust::orogenic`]) without recording an orogeny of its crust ([`Crust::orogeny`]): the
-    /// lower plate's leading edge in a collision.
-    pub(super) fn mark_reworked(&mut self) {
-        self.orogenic = 1.0;
+    /// Marks the sample's lithosphere as freshly reworked, at least to the deficit `deficit`
+    /// (0 to 1, see [`Crust::orogenic`]), without recording an orogeny of its crust
+    /// ([`Crust::orogeny`]): the lower plate's leading edge in a collision, where a thrust belt
+    /// covers the cell or a part of it (see `deformation::ThrustBelt`). The mark repeats while
+    /// the sample stays at the front, so the same strip stays reworked rather than growing per
+    /// step, and a deficit the sample already has is taken to lie in that strip first. A deficit
+    /// of 1 is the full mark.
+    pub(super) fn mark_reworked(&mut self, deficit: f64) {
+        self.orogenic = if deficit >= 1.0 {
+            1.0
+        } else {
+            self.orogenic.max(deficit)
+        };
     }
 
     /// Marks the sample as deformed in an orogeny at `time` (Myr).
     pub(super) fn mark_orogeny(&mut self, time: f64) {
+        self.mark_orogeny_share(time, 1.0);
+    }
+
+    /// Records an orogeny of the sample at `time` (Myr) and reworks its lithosphere at least
+    /// to the deficit `deficit` (see [`Crust::mark_reworked`]): a suture zone that covers the
+    /// cell or a part of it.
+    pub(super) fn mark_orogeny_share(&mut self, time: f64, deficit: f64) {
         self.orogeny = time;
-        self.orogenic = 1.0;
+        self.mark_reworked(deficit);
     }
 
     /// Whether this is normal oceanic crust: thin and dense. Crust that is neither oceanic nor
@@ -1406,6 +1421,18 @@ mod tests {
         // A collision at the sample deforms all of it.
         crust.mark_orogeny(-100.0);
         assert_eq!((crust.orogeny, crust.orogenic), (-100.0, 1.0));
+        // A suture or thrust belt that covers part of the cell gives a deficit; repeated
+        // marks keep it, a larger deficit stays.
+        crust.orogenic = 0.1;
+        crust.mark_orogeny_share(-50.0, 0.4);
+        assert_eq!((crust.orogeny, crust.orogenic), (-50.0, 0.4));
+        crust.mark_reworked(0.4);
+        assert_eq!(crust.orogenic, 0.4);
+        crust.orogenic = 0.7;
+        crust.mark_reworked(0.4);
+        assert_eq!(crust.orogenic, 0.7);
+        crust.mark_reworked(1.0);
+        assert_eq!(crust.orogenic, 1.0);
         // Oceanic lithosphere carries no mark.
         let mut ocean = new_oceanic_crust(-50.0);
         ocean.mix_orogeny(-100.0, 0.5, 0.0, 0.8);
