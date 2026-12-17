@@ -1167,7 +1167,9 @@ impl Simulation {
         trench_sediment.altered_eroded += altered;
         trench_sediment.marble_eroded += marble;
         add_elements(&mut trench_sediment.elements_subduction_eroded, elements);
-        mark_lower_plate_fronts(mesh, plates, owners, &collision_fronts);
+        let belt =
+            deformation::ThrustBelt::new(params, params.planet_radius * mesh.mean_edge_angle());
+        mark_lower_plate_fronts(mesh, plates, owners, &collision_fronts, belt);
         ResolvedBoundaries {
             additions,
             collisions,
@@ -1539,18 +1541,21 @@ impl Simulation {
 const ARC_CUMULATE_RATIO: f64 = 2.0;
 
 /// Marks the lower plate's continental lithosphere next to continental collision contacts
-/// (`fronts`: contact cell and lower plate) as reworked ([`Crust::mark_reworked`]): its
-/// leading edge is bent, thrust and underthrust below the orogen (the Lesser and Sub-Himalaya
-/// are Indian crust, ~100–150 km wide; the foreland beyond stays strong, elastic thickness
-/// 40–80 km under the Ganges basin: Jackson, McKenzie & Priestley 2008). One ring of cells
-/// (~110 km) stands for this thrust belt; the stacking marks only the overriding plate's band
-/// (see [`Crust::mark_orogeny`]), and the lower plate's front keeps advancing into unmarked
-/// foreland as its contact cells are consumed (#144).
+/// (`fronts`: contact cell and lower plate) as reworked ([`Crust::mark_reworked`]) by the thrust
+/// belt `belt`, which covers the cell or a part of it (see
+/// [`super::TectonicParams::thrust_belt_width`]): its leading edge is bent, thrust and
+/// underthrust below the orogen (the Lesser and Sub-Himalaya are Indian crust, together
+/// ~70–105 km wide; the foreland beyond stays strong, elastic thickness 40–80 km under the
+/// Ganges basin: Jackson, McKenzie & Priestley 2008). One ring of cells stands for this thrust
+/// belt, marked by the share of the cell it covers; the stacking marks only the overriding
+/// plate's band (see [`Crust::mark_orogeny`]), and the lower plate's front keeps advancing
+/// into unmarked foreland as its contact cells are consumed (#144).
 fn mark_lower_plate_fronts(
     mesh: &SphereMesh,
     plates: &mut [Plate],
     owners: &[Ownership],
     fronts: &[(u32, u32)],
+    belt: deformation::ThrustBelt,
 ) {
     for &(cell, plate) in fronts {
         for &neighbor in mesh.neighbors(cell) {
@@ -1561,7 +1566,7 @@ fn mark_lower_plate_fronts(
             if let Some(crust) = plates[plate as usize].crust[owner.local as usize].as_mut()
                 && crust.is_continental_origin()
             {
-                crust.mark_reworked();
+                crust.mark_reworked(belt.deficit());
             }
         }
     }
@@ -2839,6 +2844,74 @@ mod tests {
             (given_thick / given_normal - (60.0f64 / 35.0).powi(2)).abs() < 1e-9,
             "{given_thick} vs {given_normal}"
         );
+    }
+
+    #[test]
+    fn lower_plate_fronts_mark_the_share_of_the_thrust_belt() {
+        // #292: the lower plate's cells next to a collision contact get the deficit over the
+        // share of the cell the thrust belt covers; repeated marks keep it, a larger deficit
+        // stays, and a share of 1 (no width) is the old full mark.
+        let mut simulation = single_continent();
+        let cell = 100u32;
+        let neighbors = simulation.mesh.neighbors(cell).to_vec();
+        let keep = neighbors[0];
+        simulation.plates[0].crust[keep as usize]
+            .as_mut()
+            .unwrap()
+            .orogenic = 0.8;
+        let deficits = |simulation: &Simulation| -> Vec<f64> {
+            neighbors
+                .iter()
+                .map(|&n| simulation.plates[0].crust[n as usize].unwrap().orogenic)
+                .collect()
+        };
+        let Simulation {
+            mesh,
+            plates,
+            owners,
+            ..
+        } = &mut simulation;
+        let belt = |share, series| deformation::ThrustBelt {
+            share,
+            series,
+            exponent: 6.0,
+        };
+        for _ in 0..3 {
+            mark_lower_plate_fronts(mesh, plates, owners, &[(cell, 0)], belt(0.3, false));
+        }
+        let marked = deficits(&simulation);
+        assert_eq!(marked[0], 0.8);
+        assert!(marked[1..].iter().all(|&d| d == 0.3), "{marked:?}");
+        // The contact cell itself is not part of the front.
+        assert_eq!(
+            simulation.plates[0].crust[cell as usize].unwrap().orogenic,
+            0.0
+        );
+        let Simulation {
+            mesh,
+            plates,
+            owners,
+            ..
+        } = &mut simulation;
+        // The series rule is idempotent too: repeated marks do not count the strip again.
+        let series = belt(0.3, true);
+        for _ in 0..3 {
+            mark_lower_plate_fronts(mesh, plates, owners, &[(cell, 0)], series);
+        }
+        let marked = deficits(&simulation);
+        assert_eq!(marked[0], 0.8f64.max(series.deficit()));
+        assert!(
+            marked[1..].iter().all(|&d| d == series.deficit()),
+            "{marked:?}"
+        );
+        let Simulation {
+            mesh,
+            plates,
+            owners,
+            ..
+        } = &mut simulation;
+        mark_lower_plate_fronts(mesh, plates, owners, &[(cell, 0)], belt(1.0, false));
+        assert!(deficits(&simulation).iter().all(|&d| d == 1.0));
     }
 
     #[test]

@@ -1259,9 +1259,15 @@ impl Simulation {
 
     /// Marks the crust along the contact of plates `a` and `b` (cells of either next to the
     /// other; on `a` only cells in `only`, if given) as a suture: an orogenic belt formed now
-    /// (see [`Crust::orogeny`]).
+    /// (see [`Crust::orogeny`]), whose lithosphere is reworked by a suture zone of
+    /// [`super::TectonicParams::thrust_belt_width`] on either side (see
+    /// [`super::deformation::ThrustBelt`]).
     fn mark_suture(&mut self, a: u32, b: u32, only: Option<&[bool]>) {
         let time = self.time;
+        let belt = super::deformation::ThrustBelt::new(
+            &self.params,
+            self.params.planet_radius * self.mesh.mean_edge_angle(),
+        );
         let selected = |cell: u32| only.is_none_or(|only| only[cell as usize]);
         let contact: Vec<Ownership> = (0..self.mesh.len() as u32)
             .filter(|&cell| {
@@ -1287,7 +1293,7 @@ impl Simulation {
                 self.plates[owner.plate as usize].crust[owner.local as usize].as_mut()
                 && crust.is_continental_origin()
             {
-                crust.mark_orogeny(time);
+                crust.mark_orogeny_share(time, belt.deficit());
             }
         }
     }
@@ -2820,6 +2826,42 @@ mod tests {
         }
         assert_eq!(simulation.plates.len(), 1);
         assert_eq!(simulation.event_counts.sutures, 1);
+    }
+
+    #[test]
+    fn sutures_rework_the_share_of_the_suture_zone() {
+        // #292: on 4 subdivisions (~480 km cells) a suture zone of 100 km covers ~a fifth of
+        // the contact cells on either side (share rule); without a width the whole cells are
+        // marked.
+        for (width, expected) in [(100e3, None), (0.0, Some(1.0))] {
+            let mut simulation = continental_collision(0.0);
+            simulation.params.thrust_belt_width = width;
+            simulation.params.thrust_belt_series = false;
+            simulation.time = 10.0;
+            let spacing = simulation.params.planet_radius * simulation.mesh.mean_edge_angle();
+            let expected = expected.unwrap_or(width / spacing);
+            assert!(expected < 0.3 || expected == 1.0, "{expected}");
+            simulation.mark_suture(0, 1, None);
+            let marked: Vec<Crust> = simulation
+                .plates
+                .iter()
+                .flat_map(|plate| plate.crust.iter().flatten())
+                .filter(|crust| crust.orogeny == 10.0)
+                .copied()
+                .collect();
+            assert!(marked.len() > 10, "{}", marked.len());
+            assert!(
+                marked
+                    .iter()
+                    .all(|crust| (crust.orogenic - expected).abs() < 1e-12)
+            );
+            let unmarked = simulation
+                .plates
+                .iter()
+                .flat_map(|plate| plate.crust.iter().flatten())
+                .filter(|crust| crust.orogeny != 10.0);
+            assert!(unmarked.into_iter().all(|crust| crust.orogenic == 0.0));
+        }
     }
 
     #[test]

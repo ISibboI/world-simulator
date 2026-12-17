@@ -630,7 +630,11 @@ fn build_planet(cli: &Cli) -> anyhow::Result<Planet> {
     }
 
     let mesh = SphereMesh::icosphere(cli.subdivisions);
-    info!(cells = mesh.len(), "Created planet mesh");
+    info!(
+        cells = mesh.len(),
+        spacing_km = EARTH_RADIUS * mesh.mean_edge_angle() / 1e3,
+        "Created planet mesh"
+    );
     let (parameters, overrides) = cli.parameters()?;
     if cli.co2.is_some_and(|co2| co2 > 36.0) {
         warn!(
