@@ -136,7 +136,8 @@ continental Moho is 867 °C mean and 1192 °C under crust > 50 km (#298 measured
 ## 5. Conservation, determinism, runtime
 
 - Crust mass ledger: the underplate is booked as its own term; no snapshot shows a residual.
-- Off: main bit for bit (hash above); hooks get `None`.
+- Off: main bit for bit (hash above); hooks get `None`. After merging main 9fe8062 (#292/#296)
+  again: seed 0, 20 Myr, off equals main (bbcc155ebc5a6858). The runs predate that merge.
 - Runtime: GitHub runners 1650–2140 s (main 1860–2230 s); runner batches dominate, no cost seen.
 
 ## 6. Caveats
