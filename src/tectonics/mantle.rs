@@ -430,8 +430,15 @@ impl MantleFlow {
     }
 
     /// The mantle flow velocity in m/s, tangent to the sphere, at every cell of `mesh`. The flow
-    /// is evaluated on a coarser grid and taken from the nearest grid cell.
-    pub fn velocities(&mut self, mesh: &SphereMesh, planet_radius: f64) -> Vec<DVec3> {
+    /// is evaluated on a coarser grid and taken from the nearest grid cell. The plumes' flow is
+    /// `plume_speed` times as fast as their flux gives (a buoyancy-driven flow under a weaker
+    /// asthenosphere, see [`super::lithosphere::Coupling::plume_speed`]); 1 for the flux alone.
+    pub fn velocities(
+        &mut self,
+        mesh: &SphereMesh,
+        planet_radius: f64,
+        plume_speed: f64,
+    ) -> Vec<DVec3> {
         let stale = self
             .evaluation
             .as_ref()
@@ -449,7 +456,7 @@ impl MantleFlow {
             self.evaluation = Some((grid, mapping));
         }
         let (grid, mapping) = self.evaluation.as_ref().expect("evaluation grid exists");
-        let coarse = self.evaluate(grid, planet_radius);
+        let coarse = self.evaluate(grid, planet_radius, plume_speed);
         mapping
             .iter()
             .enumerate()
@@ -570,12 +577,22 @@ impl MantleFlow {
     }
 
     /// Evaluates the flow at every cell of `mesh`.
-    fn evaluate(&self, mesh: &SphereMesh, planet_radius: f64) -> Vec<DVec3> {
+    fn evaluate(&self, mesh: &SphereMesh, planet_radius: f64, plume_speed: f64) -> Vec<DVec3> {
         // Sources (positive flux) and sinks (negative flux).
         let mut sources: Vec<(DVec3, f64)> = self
             .plumes
             .iter()
-            .map(|plume| (plume.position, plume.flux()))
+            .map(|plume| {
+                let flux = plume.flux();
+                (
+                    plume.position,
+                    if plume_speed == 1.0 {
+                        flux
+                    } else {
+                        flux * plume_speed
+                    },
+                )
+            })
             .collect();
         let strongest = self.downwelling.iter().copied().fold(0.0, f64::max);
         for cell in 0..self.grid.len() as u32 {
@@ -776,7 +793,7 @@ mod tests {
             lifetime: 200.0,
             peak_flux: 5e-3,
         });
-        let velocities = mantle.velocities(&mesh, 6.371e6);
+        let velocities = mantle.velocities(&mesh, 6.371e6, 1.0);
         let near = |target: DVec3| {
             (0..mesh.len() as u32)
                 .filter(|&cell| {

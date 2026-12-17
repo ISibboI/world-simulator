@@ -635,7 +635,9 @@ impl Simulation {
         for start in 0..cell_count as u32 {
             if !in_plate(start)
                 || component[start as usize] != u32::MAX
-                || !self.surface_crust(start).resists_subduction()
+                || !self
+                    .surface_crust(start)
+                    .resists_subduction(self.criterion())
             {
                 continue;
             }
@@ -647,7 +649,9 @@ impl Simulation {
                 for &neighbor in self.mesh.neighbors(cell) {
                     if in_plate(neighbor)
                         && component[neighbor as usize] == u32::MAX
-                        && self.surface_crust(neighbor).resists_subduction()
+                        && self
+                            .surface_crust(neighbor)
+                            .resists_subduction(self.criterion())
                     {
                         component[neighbor as usize] = id;
                         stack.push(neighbor);
@@ -873,7 +877,11 @@ impl Simulation {
     fn ocean_regions(&self) -> (Vec<u32>, Vec<usize>) {
         let cell_count = self.mesh.len();
         let ocean: Vec<bool> = (0..cell_count as u32)
-            .map(|cell| !self.surface_crust(cell).resists_subduction())
+            .map(|cell| {
+                !self
+                    .surface_crust(cell)
+                    .resists_subduction(self.criterion())
+            })
             .collect();
         let mut region = vec![u32::MAX; cell_count];
         let mut sizes = Vec::new();
@@ -979,6 +987,118 @@ impl Simulation {
             total.boundary[k] += tally.boundary[k];
             total.plates[k] += tally.plates[k];
         }
+        if tracing::enabled!(target: "split_boundary", tracing::Level::DEBUG) {
+            self.log_split_boundary(a, b, cause);
+        }
+    }
+
+    /// Diagnostic for #144 (enabled with `RUST_LOG=…,split_boundary=debug`; changes nothing):
+    /// the cells along the new boundary between plates `a` and `b` and over both plates by the
+    /// kind of lithosphere and its weakest strength term, with the sum of their strengths.
+    /// Categories: oceanic crust by thermal age (`oc<50`, `oc50-100`, `oc>100`), transitional
+    /// crust not of continental origin (`arc`), and continental-origin crust at full strength
+    /// (`c_full`, ≥ 0.95) or by its weakest term (`c_thermal`; `c_thick`, thick crust; `c_orog`,
+    /// a mobile belt with a thermotectonic deficit ≥ 0.1; `c_fert`, fertile lithosphere without
+    /// a recent event or keel; `c_fabric`);
+    /// `plume` counts cells whose thermal age a plume reset and `melt` cells that a plume head's
+    /// melt weakens now by more than 5 % (#216; both overlapping the others).
+    fn log_split_boundary(&self, a: u32, b: u32, cause: SplitCause) {
+        const NAMES: [&str; 10] = [
+            "oc<50",
+            "oc50-100",
+            "oc>100",
+            "arc",
+            "c_full",
+            "c_thermal",
+            "c_thick",
+            "c_orog",
+            "c_fabric",
+            "c_fert",
+        ];
+        let mut boundary = [0usize; 12];
+        let mut plates = [0usize; 12];
+        let mut strength = [0.0f64; 11];
+        for cell in 0..self.mesh.len() as u32 {
+            let plate = self.owners[cell as usize].plate;
+            if plate != a && plate != b {
+                continue;
+            }
+            let other = if plate == a { b } else { a };
+            let on_boundary = self
+                .mesh
+                .neighbors(cell)
+                .iter()
+                .any(|&neighbor| self.owners[neighbor as usize].plate == other);
+            let crust = self.surface_crust(cell);
+            let terms = self.lithosphere_strength_terms(cell);
+            let s = weak_zones::combine_strength(
+                terms.thermal,
+                terms.continental,
+                crust.rifted,
+                terms.melt,
+            );
+            let age = crust.strength_age(self.time);
+            let category = if !crust.is_continental_origin() {
+                if !crust.is_oceanic() {
+                    3
+                } else if age < 50.0 {
+                    0
+                } else if age < 100.0 {
+                    1
+                } else {
+                    2
+                }
+            } else if s >= 0.95 {
+                4
+            } else {
+                let lithosphere = weak_zones::continental_strength(
+                    crust.orogenic,
+                    crust.craton,
+                    crust.thickness.min(35e3),
+                );
+                let thick = terms.continental / lithosphere.max(1e-9);
+                let candidates = [
+                    (terms.thermal, 5),
+                    (thick, 6),
+                    (lithosphere, if crust.orogenic >= 0.1 { 7 } else { 9 }),
+                    (weak_zones::fabric_strength(crust.rifted), 8),
+                ];
+                candidates
+                    .into_iter()
+                    .min_by(|x, y| x.0.total_cmp(&y.0))
+                    .map_or(5, |(_, k)| k)
+            };
+            let reheated = usize::from(crust.reheated > crust.birth);
+            let melted = usize::from(terms.melt < 0.95);
+            plates[category] += 1;
+            plates[10] += reheated;
+            plates[11] += melted;
+            if on_boundary {
+                boundary[category] += 1;
+                boundary[10] += reheated;
+                boundary[11] += melted;
+                strength[category] += s;
+            }
+        }
+        let counts: Vec<String> = NAMES
+            .iter()
+            .enumerate()
+            .map(|(k, name)| format!("{name}={}/{}/{:.2}", boundary[k], plates[k], strength[k]))
+            .collect();
+        debug!(
+            target: "split_boundary",
+            a,
+            b,
+            ?cause,
+            time = self.time,
+            "Split boundary (boundary cells/plate cells/boundary strength sum): {} plume={}/{} \
+             melt={}/{}",
+            counts.join(" "),
+            boundary[10],
+            plates[10],
+            boundary[11],
+            plates[11],
+        );
     }
 
     /// Diagnostics of a new boundary between plates `a` and `b` (cells of `b` next to `a`): the
@@ -1116,13 +1236,17 @@ impl Simulation {
         let (mut total, mut far) = (0.0, 0.0);
         for cell in 0..self.mesh.len() as u32 {
             if self.owners[cell as usize].plate != a
-                || !self.surface_crust(cell).resists_subduction()
+                || !self
+                    .surface_crust(cell)
+                    .resists_subduction(self.criterion())
             {
                 continue;
             }
             if self.mesh.neighbors(cell).iter().any(|&neighbor| {
                 self.owners[neighbor as usize].plate == b
-                    && self.surface_crust(neighbor).resists_subduction()
+                    && self
+                        .surface_crust(neighbor)
+                        .resists_subduction(self.criterion())
             }) {
                 total += km_per_cell;
                 if math::angle_between(self.mesh.vertex(cell), anchor) > radius {
@@ -1135,9 +1259,15 @@ impl Simulation {
 
     /// Marks the crust along the contact of plates `a` and `b` (cells of either next to the
     /// other; on `a` only cells in `only`, if given) as a suture: an orogenic belt formed now
-    /// (see [`Crust::orogeny`]).
+    /// (see [`Crust::orogeny`]), whose lithosphere is reworked by a suture zone of
+    /// [`super::TectonicParams::thrust_belt_width`] on either side (see
+    /// [`super::deformation::ThrustBelt`]).
     fn mark_suture(&mut self, a: u32, b: u32, only: Option<&[bool]>) {
         let time = self.time;
+        let belt = super::deformation::ThrustBelt::new(
+            &self.params,
+            self.params.planet_radius * self.mesh.mean_edge_angle(),
+        );
         let selected = |cell: u32| only.is_none_or(|only| only[cell as usize]);
         let contact: Vec<Ownership> = (0..self.mesh.len() as u32)
             .filter(|&cell| {
@@ -1163,7 +1293,7 @@ impl Simulation {
                 self.plates[owner.plate as usize].crust[owner.local as usize].as_mut()
                 && crust.is_continental_origin()
             {
-                crust.mark_orogeny(time);
+                crust.mark_orogeny_share(time, belt.deficit());
             }
         }
     }
@@ -1757,7 +1887,10 @@ impl Simulation {
         let resists: Vec<bool> = (0..cell_count as u32)
             .map(|cell| {
                 let plate = self.owners[cell as usize].plate;
-                (plate == from || plate == to) && self.surface_crust(cell).resists_subduction()
+                (plate == from || plate == to)
+                    && self
+                        .surface_crust(cell)
+                        .resists_subduction(self.criterion())
             })
             .collect();
         // Components of subduction-resisting crust of both plates.
@@ -2003,11 +2136,14 @@ mod tests {
                     density: CONTINENTAL_DENSITY,
                     birth: -1000.0,
                     floor_birth: NO_SEA_FLOOR,
+                    excess_melt: 0.0,
                     sediment: 0.0,
-                    felsic: 1.0,
+                    layers: Layers::uniform(1.0),
+                    moho_temperature: f64::NAN,
                     metasediment: 0.0,
                     orogeny: NO_OROGENY,
                     orogenic: 0.0,
+                    craton: 0.0,
                     rifted: 0.0,
                     reheated: NO_REHEATING,
                     cohort: Cohort::NONE,
@@ -2218,11 +2354,14 @@ mod tests {
                     density: CONTINENTAL_DENSITY,
                     birth: -1000.0,
                     floor_birth: NO_SEA_FLOOR,
+                    excess_melt: 0.0,
                     sediment: 0.0,
-                    felsic: 1.0,
+                    layers: Layers::uniform(1.0),
+                    moho_temperature: f64::NAN,
                     metasediment: 0.0,
                     orogeny: NO_OROGENY,
                     orogenic: 0.0,
+                    craton: 0.0,
                     rifted: 0.0,
                     reheated: NO_REHEATING,
                     cohort: Cohort::NONE,
@@ -2284,11 +2423,14 @@ mod tests {
                     density: CONTINENTAL_DENSITY,
                     birth: -1000.0,
                     floor_birth: NO_SEA_FLOOR,
+                    excess_melt: 0.0,
                     sediment: 0.0,
-                    felsic: 1.0,
+                    layers: Layers::uniform(1.0),
+                    moho_temperature: f64::NAN,
                     metasediment: 0.0,
                     orogeny: NO_OROGENY,
                     orogenic: 0.0,
+                    craton: 0.0,
                     rifted: 0.0,
                     reheated: NO_REHEATING,
                     cohort: Cohort::NONE,
@@ -2490,11 +2632,14 @@ mod tests {
             density: CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
-            felsic: 1.0,
+            layers: Layers::uniform(1.0),
+            moho_temperature: f64::NAN,
             metasediment: 0.0,
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -2633,11 +2778,14 @@ mod tests {
                     density: CONTINENTAL_DENSITY,
                     birth: -1000.0,
                     floor_birth: NO_SEA_FLOOR,
+                    excess_melt: 0.0,
                     sediment: 0.0,
-                    felsic: 1.0,
+                    layers: Layers::uniform(1.0),
+                    moho_temperature: f64::NAN,
                     metasediment: 0.0,
                     orogeny: NO_OROGENY,
                     orogenic: 0.0,
+                    craton: 0.0,
                     rifted: 0.0,
                     reheated: NO_REHEATING,
                     cohort: Cohort::NONE,
@@ -2678,6 +2826,42 @@ mod tests {
         }
         assert_eq!(simulation.plates.len(), 1);
         assert_eq!(simulation.event_counts.sutures, 1);
+    }
+
+    #[test]
+    fn sutures_rework_the_share_of_the_suture_zone() {
+        // #292: on 4 subdivisions (~480 km cells) a suture zone of 100 km covers ~a fifth of
+        // the contact cells on either side (share rule); without a width the whole cells are
+        // marked.
+        for (width, expected) in [(100e3, None), (0.0, Some(1.0))] {
+            let mut simulation = continental_collision(0.0);
+            simulation.params.thrust_belt_width = width;
+            simulation.params.thrust_belt_series = false;
+            simulation.time = 10.0;
+            let spacing = simulation.params.planet_radius * simulation.mesh.mean_edge_angle();
+            let expected = expected.unwrap_or(width / spacing);
+            assert!(expected < 0.3 || expected == 1.0, "{expected}");
+            simulation.mark_suture(0, 1, None);
+            let marked: Vec<Crust> = simulation
+                .plates
+                .iter()
+                .flat_map(|plate| plate.crust.iter().flatten())
+                .filter(|crust| crust.orogeny == 10.0)
+                .copied()
+                .collect();
+            assert!(marked.len() > 10, "{}", marked.len());
+            assert!(
+                marked
+                    .iter()
+                    .all(|crust| (crust.orogenic - expected).abs() < 1e-12)
+            );
+            let unmarked = simulation
+                .plates
+                .iter()
+                .flat_map(|plate| plate.crust.iter().flatten())
+                .filter(|crust| crust.orogeny != 10.0);
+            assert!(unmarked.into_iter().all(|crust| crust.orogenic == 0.0));
+        }
     }
 
     #[test]

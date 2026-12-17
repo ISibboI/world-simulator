@@ -2,9 +2,10 @@
 //! the simulation uses to choose where plates break and where collision bands deform
 //! (`tectonics::weak_zones::lithosphere_strength`), relative to old, undeformed lithosphere: the
 //! product of a thermal term (thin, hot lithosphere: young sea floor, arcs, freshly rifted
-//! crust, and lithosphere a plume heated, carried with the plate), the thinning of stretched
-//! continental lithosphere, and the orogenic weakening of collision belts, sutures and accreted
-//! terranes, which heals over ~200 Myr; at least 0.05.
+//! crust, and lithosphere a plume heated, carried with the plate), the thermotectonic state of
+//! continental lithosphere (mobile belts: collision belts, sutures, accreted terranes and the
+//! young belts of the start, hot and thin; fertile lithosphere stays weaker than cratons, #214),
+//! the weakening by thick continental crust, and the rift fabric; at least 0.05.
 //!
 //! The mode shows the strength or one of its terms on a perceptual scale (viridis, reversed:
 //! weak is bright), or the weakest term of every weak cell as a category. Optional overlays:
@@ -12,7 +13,7 @@
 //! collisions can be compared with the weak zones, and the outline of the lithosphere weaker
 //! than the floor of the deforming-band weights.
 //!
-//! Everything comes from the cells every frame keeps (the thermal and thinning terms are
+//! Everything comes from the cells every frame keeps (the thermal and thick-crust terms are
 //! stored as shares, see `history::codec`), so past frames show alike.
 
 use super::super::overlay::{LineStyle, OverlayBuilder, isolines};
@@ -33,9 +34,9 @@ enum Shown {
     Strength,
     Weakest,
     Thermal,
-    Thinning,
-    Orogenic,
+    Continental,
     Fabric,
+    Melt,
 }
 
 impl Shown {
@@ -43,9 +44,9 @@ impl Shown {
         match options.get(SHOW) {
             1 => Shown::Weakest,
             2 => Shown::Thermal,
-            3 => Shown::Thinning,
-            4 => Shown::Orogenic,
-            5 => Shown::Fabric,
+            3 => Shown::Continental,
+            4 => Shown::Fabric,
+            5 => Shown::Melt,
             _ => Shown::Strength,
         }
     }
@@ -55,9 +56,9 @@ impl Shown {
         match self {
             Shown::Strength | Shown::Weakest => cell.lithosphere_strength(),
             Shown::Thermal => cell.strength_thermal,
-            Shown::Thinning => cell.strength_thinning,
-            Shown::Orogenic => cell.strength_orogenic(),
+            Shown::Continental => cell.strength_continental,
             Shown::Fabric => cell.strength_fabric(),
+            Shown::Melt => cell.strength_melt,
         }
     }
 }
@@ -72,16 +73,16 @@ const OPTIONS: [ModeOption; 4] = [
     ModeOption {
         label: "Show",
         hover: "The strength; the weakest of its terms (what weakens the lithosphere most); or \
-                one term: thermal (young or plume-heated lithosphere), thinning (stretched \
-                continental crust), orogenic (unhealed collision belts and sutures), rift \
-                fabric (rifted margins and failed rifts)",
+                one term: thermal (young or plume-heated lithosphere), continental (mobile belts, \
+                non-cratonic continents, thick crust), rift fabric (rifted margins and failed \
+                rifts), plume melt (below plume heads now)",
         kind: OptionKind::Choice(&[
             "Strength",
             "Weakest",
             "Thermal",
-            "Thinning",
-            "Orogenic",
+            "Continental",
             "Rift fabric",
+            "Plume melt",
         ]),
     },
     ModeOption {
@@ -121,8 +122,7 @@ fn weakness_color(weakness: Weakness) -> [u8; 3] {
     match weakness {
         Weakness::Young => [0, 114, 178],
         Weakness::Plume => [230, 159, 0],
-        Weakness::Thinned => [0, 158, 115],
-        Weakness::Orogenic => [204, 121, 167],
+        Weakness::Continental => [0, 158, 115],
         Weakness::Rifted => [213, 94, 0],
     }
 }
@@ -165,9 +165,9 @@ fn scale(shown: Shown) -> ColorScale {
         title: match shown {
             Shown::Strength | Shown::Weakest => "Lithosphere strength (relative to old)",
             Shown::Thermal => "Thermal term (√ of thermal age / 100 Myr)",
-            Shown::Thinning => "Thinning term (crystalline crust without metasediment / 35 km)",
-            Shown::Orogenic => "Orogenic term",
+            Shown::Continental => "Continental term (elastic thickness / old sea floor's)",
             Shown::Fabric => "Rift fabric term",
+            Shown::Melt => "Plume melt term",
         }
         .into(),
         ticks: [0.0, 0.25, 0.5, 0.75, 1.0]
@@ -272,9 +272,8 @@ impl RenderMode for LithosphereStrength {
                     weakness_color(weakness),
                     match weakness {
                         Weakness::Young => "Young lithosphere (sea floor, arcs, rifts)",
-                        Weakness::Plume => "Plume-heated",
-                        Weakness::Thinned => "Thinned continental crust",
-                        Weakness::Orogenic => "Orogenic belt, suture",
+                        Weakness::Plume => "Plume-heated or melt-pervaded",
+                        Weakness::Continental => "Mobile belt, non-cratonic continent",
                         Weakness::Rifted => "Rifted margin, failed rift",
                     }
                     .into(),
@@ -310,11 +309,11 @@ impl RenderMode for LithosphereStrength {
         }
         let description = match shown {
             Shown::Strength => format!(
-                "Strength of the lithosphere relative to old, undeformed lithosphere (at least \
-                 {MIN_STRENGTH}): where plates break and collisions deform. Young or \
-                 plume-heated lithosphere, stretched continental crust, unhealed orogenic \
-                 belts and sutures, and rifted margins and failed rifts are weak; old ocean and \
-                 cratons are strong."
+                "Strength of the lithosphere relative to old sea floor (at least \
+                 {MIN_STRENGTH}): where plates break and plates deform. Young or \
+                 plume-heated lithosphere, mobile belts and sutures, thick crust, and rifted \
+                 margins and failed rifts are weak, non-cratonic continents moderately; old \
+                 ocean and cratons are strong."
             ),
             Shown::Weakest => format!(
                 "What weakens the lithosphere most, where its strength is below \
@@ -325,17 +324,21 @@ impl RenderMode for LithosphereStrength {
                                lithosphere formed at a ridge, was rifted, or a plume last \
                                heated it, and is full after 100 Myr."
                 .to_owned(),
-            Shown::Thinning => "The thinning term: stretched continental lithosphere is \
-                                thinned with its crust, in proportion to the crust's thickness \
-                                below 35 km (1 for oceanic lithosphere)."
-                .to_owned(),
-            Shown::Orogenic => "The orogenic term: collision belts, sutures and accreted \
-                                terranes are weak (0.25 when fresh) and heal as they cool, \
-                                over ~200 Myr."
+            Shown::Continental => "The continental term: quartz-rich crust over a mantle lid \
+                                   whose thickness follows the time since the last orogeny, \
+                                   suturing or accretion. Fresh mobile belts are hot and thin \
+                                   (0.31), fertile lithosphere heals to ~0.63, lithosphere on a \
+                                   cratonic keel to 1; crust thicker than 35 km is weaker \
+                                   still (1 for other lithosphere)."
                 .to_owned(),
             Shown::Fabric => "The rift-fabric term: the faults and fabric of stretched \
                               continental lithosphere (rifted margins, failed rifts) weaken it \
                               (0.5 when fully stretched) and heal over ~200 Myr."
+                .to_owned(),
+            Shown::Melt => "The plume-melt term: the melt of a plume head pervades the \
+                            lithosphere above it while the head's magmatism lasts (a few Myr) \
+                            and weakens it in every mode (down to 0.3 at the centre); no melt \
+                            forms below thick cratonic keels."
                 .to_owned(),
         };
         Legend {
@@ -351,11 +354,12 @@ impl RenderMode for LithosphereStrength {
 mod tests {
     use super::*;
 
-    fn cell(thermal: f32, thinning: f32, orogenic: f32, age: f32) -> CellInfo {
+    fn cell(thermal: f32, continental: f32, rifted: f32, age: f32) -> CellInfo {
         CellInfo {
             strength_thermal: thermal,
-            strength_thinning: thinning,
-            orogenic,
+            strength_continental: continental,
+            strength_melt: 1.0,
+            rifted,
             age,
             ..bytemuck::Zeroable::zeroed()
         }
@@ -382,16 +386,21 @@ mod tests {
         let old = cell(1.0, 1.0, 0.0, 1000.0);
         assert_eq!(old.lithosphere_strength(), 1.0);
         assert_eq!(old.weakness(), None);
-        // A fresh suture: 0.25 of old.
-        let belt = cell(1.0, 1.0, 1.0, 1000.0);
-        assert!((belt.lithosphere_strength() - 0.25).abs() < 1e-6);
-        assert_eq!(belt.weakness(), Some(Weakness::Orogenic));
+        // A fresh suture: hot, thin lithosphere without a mantle lid.
+        let fresh = 0.31;
+        let belt = cell(1.0, fresh, 0.0, 1000.0);
+        assert!((belt.lithosphere_strength() - fresh).abs() < 1e-6);
+        assert_eq!(belt.weakness(), Some(Weakness::Continental));
+        // A fresh rift fabric: half the strength.
+        let rifted = cell(1.0, 1.0, 1.0, 1000.0);
+        assert!((rifted.lithosphere_strength() - 0.5).abs() < 1e-6);
+        assert_eq!(rifted.weakness(), Some(Weakness::Rifted));
         // The floor of the ridge axis.
         let ridge = cell(0.0, 1.0, 0.0, 0.0);
         assert_eq!(ridge.lithosphere_strength(), MIN_STRENGTH as f32);
         assert_eq!(ridge.weakness(), Some(Weakness::Young));
-        let rifted = cell(0.9, 0.5, 0.2, 10.0);
-        assert_eq!(rifted.weakness(), Some(Weakness::Thinned));
+        let thick = cell(0.9, 0.5, 0.2, 10.0);
+        assert_eq!(thick.weakness(), Some(Weakness::Continental));
         assert!(
             cell(f32::NAN, 1.0, 0.0, 1.0)
                 .lithosphere_strength()
@@ -422,13 +431,20 @@ mod tests {
             cell(terms(10.0), 1.0, 0.0, 20.0).weakness(),
             Some(Weakness::Plume)
         );
+        // Old ocean pervaded by a plume head's melt (#216).
+        let melted = CellInfo {
+            strength_melt: 0.4,
+            ..cell(1.0, 1.0, 0.0, 150.0)
+        };
+        assert!((melted.lithosphere_strength() - 0.4).abs() < 1e-6);
+        assert_eq!(melted.weakness(), Some(Weakness::Plume));
     }
 
     #[test]
     fn the_weakest_view_shows_categories_only_for_weak_cells() {
         assert_eq!(
-            weakest_color(&cell(1.0, 1.0, 1.0, 1000.0)),
-            weakness_color(Weakness::Orogenic)
+            weakest_color(&cell(1.0, 0.31, 0.0, 1000.0)),
+            weakness_color(Weakness::Continental)
         );
         // Strength 0.85: weakened, but not a weak zone.
         assert_eq!(

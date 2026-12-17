@@ -42,6 +42,7 @@ use glam::{DMat2, DMat3, DVec2, DVec3};
 use super::crust::{age_for_thermal_fraction, thermal_fraction};
 use super::deformation::excess_potential_energy;
 use super::dynamics::{BoundaryKind, SECONDS_PER_MYR};
+use super::layers::{HeatMix, LayerMix, Merging};
 use super::ledger::Term;
 use super::*;
 use crate::isostasy::MANTLE_DENSITY;
@@ -53,7 +54,7 @@ const SWELL_LITHOSPHERE_THICKNESS: f64 = 100e3;
 /// Dilatation rate (1/s) from which stretching marks the extension fabric ([`Crust::rifted`]):
 /// rifts stretch at 10⁻¹⁵–10⁻¹⁴ s⁻¹ (3–30% per Myr); slower creep of the sheet, which
 /// oscillates in sign, would otherwise add up to a fabric everywhere over the healing time.
-const RIFT_FABRIC_MIN_RATE: f64 = 1e-15;
+pub(super) const RIFT_FABRIC_MIN_RATE: f64 = 1e-15;
 
 /// Gravitational acceleration (m/s²).
 const SWELL_GRAVITY: f64 = 9.81;
@@ -112,6 +113,21 @@ pub struct SheetParams {
     pub tolerance: f64,
     /// Most conjugate-gradient iterations per step.
     pub max_iterations: usize,
+    /// Shortening rate (1/s) from which shortening adds to the thermotectonic deficit of
+    /// continental lithosphere ([`Crust::orogenic`], #230), by the sheet and in collision bands
+    /// (with `TectonicParams::collision_orogeny_strain`); 0 marks shortening at any rate. Like
+    /// the rift fabric ([`RIFT_FABRIC_MIN_RATE`]), only where the deformation localises: the
+    /// sheet's reference strain rate, above which power-law creep softens. Slower shortening
+    /// thickens the lid; it weakens the lithosphere through the thickened crust (see
+    /// [`Simulation::sheet_strength`]) and is outpaced by the healing (ε̇·τ < 1 below
+    /// ~1.6 × 10⁻¹⁶ s⁻¹; removal of thickened lithosphere needs thickening faster than
+    /// diffusion stabilises it: Conrad & Molnar 1997; Molnar, Houseman & Conrad 1998). The
+    /// sheet's slow creep also oscillates in sign and would add up to a deficit everywhere.
+    pub orogenic_min_rate: f64,
+    /// Whether the strain-rate estimate rejects ill-conditioned neighbourhoods (#230): a
+    /// sample whose neighbours in the plate lie nearly on a line has no strain rate across
+    /// it (0 restores the old, absolute test, which let such samples reach 10⁻¹⁰ s⁻¹).
+    pub strain_conditioning: bool,
 }
 
 impl Default for SheetParams {
@@ -134,6 +150,8 @@ impl Default for SheetParams {
             fronts: 2,
             tolerance: 1e-3,
             max_iterations: 200,
+            orogenic_min_rate: RIFT_FABRIC_MIN_RATE,
+            strain_conditioning: true,
         }
     }
 }
@@ -148,6 +166,10 @@ impl SheetParams {
             }
             "fronts" => {
                 self.fronts = value.clamp(0.0, 2.0) as u8;
+                return Ok(());
+            }
+            "strain_conditioning" => {
+                self.strain_conditioning = value != 0.0;
                 return Ok(());
             }
             "max_iterations" => {
@@ -168,6 +190,7 @@ impl SheetParams {
             "split_speed" => &mut self.split_speed,
             "split_time" => &mut self.split_time,
             "tolerance" => &mut self.tolerance,
+            "orogenic_min_rate" => &mut self.orogenic_min_rate,
             _ => anyhow::bail!("unknown sheet parameter {name}"),
         };
         *field = value;
@@ -399,7 +422,9 @@ pub struct SheetStatistics {
 struct Mixture {
     thickness: f64,
     mass: f64,
-    felsic: f64,
+    /// The composition by relative depth (#267) and the Moho temperature by mass.
+    layers: LayerMix,
+    moho: HeatMix,
     metasediment: f64,
     /// Carbon of the crystalline crust times its mass (mol/m², #234).
     carbon: CrustCarbon,
@@ -408,8 +433,14 @@ struct Mixture {
     cohort: [f64; 2],
     /// Carbonate (rock-equivalent m, see [`Cohort::carbonate`]).
     carbonate: f64,
+    /// Mafic sediment (rock-equivalent m, see [`Cohort::mafic`]).
+    mafic: f64,
+    /// The sediment's heat-producing elements times its rock-equivalent thickness (#285, see
+    /// [`Cohort::elements`]).
+    sediment_elements: [f64; super::layers::ELEMENTS],
     orogenic: f64,
     rifted: f64,
+    craton: f64,
     orogeny: f64,
     reheated: f64,
     /// Thermal uplift fractions of the contributors' lithosphere times their area (the share of
@@ -422,8 +453,10 @@ struct Mixture {
 }
 
 impl Mixture {
-    fn new() -> Self {
+    /// An empty mixture whose layers merge by `merging` (#267, #284).
+    fn new(merging: Merging) -> Self {
         Self {
+            layers: LayerMix::new(merging),
             orogeny: NO_OROGENY,
             reheated: NO_REHEATING,
             oldest: f64::INFINITY,
@@ -440,7 +473,8 @@ impl Mixture {
         let mass = thickness * crust.density;
         self.thickness += thickness;
         self.mass += mass;
-        self.felsic += mass * crust.felsic;
+        self.layers.add(mass, &crust.layers);
+        self.moho.add(mass, crust.moho_temperature);
         self.metasediment += mass * crust.metasediment;
         self.carbon += crust.carbon * mass;
         let sediment = crust.sediment * share;
@@ -449,8 +483,13 @@ impl Mixture {
         self.cohort[0] += cohort[0];
         self.cohort[1] += cohort[1];
         self.carbonate += crust.cohort.carbonate_amount(sediment);
+        self.mafic += sediment * crust.cohort.mafic;
+        for (sum, element) in self.sediment_elements.iter_mut().zip(crust.cohort.elements) {
+            *sum += sediment * element;
+        }
         self.orogenic += mass * crust.orogenic;
         self.rifted += mass * crust.rifted;
+        self.craton += mass * crust.craton;
         self.orogeny = self.orogeny.max(crust.orogeny);
         self.reheated = self.reheated.max(crust.reheated);
         self.heat += share * thermal_fraction(crust.age(time));
@@ -481,11 +520,14 @@ impl Mixture {
             },
             birth,
             floor_birth: self.floor.birth(),
+            excess_melt: self.floor.excess(),
             sediment: self.sediment,
-            felsic: (self.felsic / mass).clamp(0.0, 1.0),
+            layers: self.layers.layers(),
+            moho_temperature: self.moho.temperature(),
             metasediment: (self.metasediment / mass).clamp(0.0, 1.0),
             orogeny: NO_OROGENY,
             orogenic: 0.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: self.reheated,
             cohort: if self.sediment > 0.0 {
@@ -493,13 +535,20 @@ impl Mixture {
                     mixed: self.cohort[0] / self.sediment,
                     lifo: self.cohort[1] / self.sediment,
                     carbonate: (self.carbonate / self.sediment).clamp(0.0, 1.0),
+                    mafic: (self.mafic / self.sediment).clamp(0.0, 1.0),
+                    elements: self.sediment_elements.map(|sum| sum / self.sediment),
                 }
             } else {
                 Cohort::NONE
             },
         };
-        crust.metasediment = crust.metasediment.min(crust.felsic);
-        crust.mix_orogeny(self.orogeny, self.orogenic / mass, self.rifted / mass);
+        crust.metasediment = crust.metasediment.min(crust.felsic());
+        crust.mix_orogeny(
+            self.orogeny,
+            self.orogenic / mass,
+            self.rifted / mass,
+            self.craton / mass,
+        );
         crust
     }
 }
@@ -543,6 +592,20 @@ fn gradient(
     Some(e1 * g.x + e2 * g.y)
 }
 
+/// Whether the normal matrix `xx` (Σ x xᵀ over the neighbour offsets, m²) of a least-squares
+/// gradient determines it in every direction: with `relative`, its determinant is at least
+/// 0.1 of that of neighbours spread evenly (the test of [`gradient`]); neighbours nearly on a
+/// line leave the gradient across the line undetermined, so a velocity difference along it
+/// would give an arbitrarily large strain rate. Without `relative`, the old absolute test.
+fn well_conditioned(xx: DMat2, relative: bool) -> bool {
+    if relative {
+        let trace = xx.x_axis.x + xx.y_axis.y;
+        xx.determinant() >= 0.1 * 0.25 * trace * trace
+    } else {
+        xx.determinant().abs() >= 1e-6
+    }
+}
+
 /// One node of the linear system: a crust sample that is weak (two unknowns) or a rigid sample
 /// at the edge of its block (its velocity follows the block's rotation).
 #[derive(Clone, Copy)]
@@ -553,22 +616,33 @@ enum Node {
     Rigid(usize),
 }
 
+/// Strength of freshly reworked continental lithosphere relative to undeformed lithosphere of
+/// the same thermal state in the sheet (see [`Simulation::sheet_strength`]): hot mobile belts
+/// and former back-arcs, 50–60 km thick against 150–300 km (Hyndman, Currie & Mazzotti 2005).
+pub(super) const SHEET_OROGENIC_STRENGTH: f64 = 0.25;
+
 impl Simulation {
     /// The relative strength (0–1) of the lithosphere under `crust` for the sheet: the
     /// thermal state (thermal age since formation, stretching or plume reheating; see
-    /// [`Crust::strength_age`]) and the remaining orogenic weakening of the strength proxy
-    /// ([`super::weak_zones::lithosphere_strength`]), times the weaker creep of continental lithosphere and the
-    /// weakening by thickened crust, whose hot lower crust replaces the strong mantle lid
-    /// (`(h₀/h)²` above the reference thickness). Unlike the proxy for where plates break, thin
-    /// (stretched) continental crust is not weaker in itself: once its lithosphere has cooled
-    /// it carries less weak crust over the same mantle lid (passive margins are strong).
+    /// [`Crust::strength_age`]) and the thermotectonic deficit ([`Crust::orogenic`], linear,
+    /// [`SHEET_OROGENIC_STRENGTH`] when fresh) and rift fabric, times the weaker creep of
+    /// continental lithosphere and the weakening by thickened crust, whose hot lower crust
+    /// replaces the strong mantle lid (`(h₀/h)²` above the reference thickness). Unlike the
+    /// proxy for where plates break, thin (stretched) continental crust is not weaker in itself.
+    ///
+    /// The sheet keeps this recipe, on which its viscosities are calibrated, rather than the
+    /// elastic-thickness strength of [`super::weak_zones::lithosphere_strength`] (#214): with
+    /// that strength (cratonic keels at 1 instead of 0.5) thick crust on healed keels became
+    /// rigid (s⁶ ≥ the rigid viscosity) and a plateau with half of the continental crust above
+    /// 50 km persisted for 400 Myr in one of 8 seeds (`notes/issue-214/results.md`).
     pub(super) fn sheet_strength(&self, crust: &Crust) -> f64 {
-        let mut strength = super::weak_zones::combine_strength(
-            super::weak_zones::thermal_strength(crust.strength_age(self.time)),
-            1.0,
-            crust.orogenic,
-            crust.rifted,
-        );
+        let mut strength = (super::weak_zones::lid_strength(
+            crust.strength_age(self.time),
+            self.coupling().lid,
+            crust.is_continental_origin(),
+        ) * (1.0 - (1.0 - SHEET_OROGENIC_STRENGTH) * crust.orogenic)
+            * super::weak_zones::fabric_strength(crust.rifted))
+        .max(super::weak_zones::MIN_STRENGTH);
         if crust.is_continental_origin() {
             strength *= self.params.sheet.continental_strength;
             let thickness = crust.thickness.max(1.0);
@@ -634,7 +708,7 @@ impl Simulation {
             if !deforming[plate as usize] {
                 continue;
             }
-            let coefficient = params.basal_drag
+            let coefficient = self.basal_drag()
                 * if crusts[cell as usize].is_continental() {
                     params.continental_drag_factor
                 } else {
@@ -658,11 +732,36 @@ impl Simulation {
             if boundary.kind != BoundaryKind::Ridge {
                 force[cell] += self.boundary_force(boundary);
             }
-            let resistance = self.slab_resistance(boundary);
+            // Trench suction on the overriding plate and its resistance (#273).
+            if let Some(suction) = self.trench_suction(boundary) {
+                for (cell, d, pull, k) in suction.per_cell(&self.mesh) {
+                    let r = self.mesh.vertex(cell);
+                    let mantle = balance.mantle_velocity[cell as usize];
+                    let speed = (velocity(boundary.other, r) - mantle).dot(d);
+                    force[cell as usize] += d * (pull - k * speed);
+                }
+            }
+            let (resistance, bending) = self.slab_resistances(boundary);
             if resistance > 0.0 {
                 let mantle = balance.mantle_velocity[cell];
                 let speed = (velocity(boundary.plate, r) - mantle).dot(boundary.normal);
                 force[cell] -= boundary.normal * (resistance * speed);
+            }
+            if bending > 0.0 {
+                // The bending resists the convergence, on both plates (as in the torque balance),
+                // up to what the megathrust transmits; the rest on the subducting plate against
+                // the mantle flow.
+                let pair = balance.bending_pair.get(index).copied().unwrap_or(bending);
+                let relative = velocity(boundary.plate, r) - velocity(boundary.other, r);
+                let resisting = boundary.normal * (pair * relative.dot(boundary.normal));
+                force[cell] -= resisting;
+                force[boundary.neighbor as usize] += resisting;
+                let rest = bending - pair;
+                if rest > 0.0 {
+                    let mantle = balance.mantle_velocity[cell];
+                    let speed = (velocity(boundary.plate, r) - mantle).dot(boundary.normal);
+                    force[cell] -= boundary.normal * (rest * speed);
+                }
             }
             let k = 0.5 * params.basal_drag * params.boundary_coupling_width * length_per_cell;
             if k > 0.0 {
@@ -696,6 +795,7 @@ impl Simulation {
         // length transmitted at age a is `ridge_push · min(a / A, 1)`. And the potential energy
         // of thickened continental crust (`deformation::excess_potential_energy`).
         let sheet = &params.sheet;
+        let thermal = self.coupling().thermal;
         let mut neighbours: Vec<(DVec3, f64)> = Vec::new();
         for cell in 0..cell_count as u32 {
             let crust = &crusts[cell as usize];
@@ -705,11 +805,14 @@ impl Simulation {
             }
             let r = self.mesh.vertex(cell);
             let basis = self.sheet_geometry.basis[cell as usize];
+            // Scaled with the thermal contraction of the step's mantle (#208 step 2).
             let push = |crust: &Crust| {
                 if crust.is_oceanic() {
-                    params.ridge_push * (crust.age(self.time) / sheet.ridge_push_age).min(1.0)
-                } else {
                     params.ridge_push
+                        * thermal
+                        * (crust.age(self.time) / sheet.ridge_push_age).min(1.0)
+                } else {
+                    params.ridge_push * thermal
                 }
             };
             if crust.is_oceanic() && crust.age(self.time) < sheet.ridge_push_age {
@@ -769,8 +872,10 @@ impl Simulation {
                     continue;
                 }
                 let thickness = SWELL_LITHOSPHERE_THICKNESS
-                    * super::weak_zones::thermal_strength(
+                    * super::weak_zones::lid_strength(
                         crusts[cell as usize].strength_age(self.time),
+                        self.coupling().lid,
+                        crusts[cell as usize].is_continental_origin(),
                     );
                 force[cell as usize] -= g * (scale * thickness);
             }
@@ -842,6 +947,7 @@ impl Simulation {
                 self.magma_weakening_at(plate.rotation * mesh.vertex(local))
             }
         };
+        let basal_drag = self.basal_drag();
         for (plate, w) in self.plates.iter().zip(work.iter_mut()) {
             for (i, &local) in w.samples.iter().enumerate() {
                 let l = local as usize;
@@ -858,7 +964,7 @@ impl Simulation {
                 } else {
                     target
                 };
-                w.drag[i] = params.basal_drag
+                w.drag[i] = basal_drag
                     * if crust.is_continental() {
                         params.continental_drag_factor
                     } else {
@@ -1438,7 +1544,7 @@ impl Simulation {
                         vx += DMat2::from_cols(dv * dx.x, dv * dx.y);
                         count += 1;
                     }
-                    if count < 2 || xx.determinant().abs() < 1e-6 {
+                    if count < 2 || !well_conditioned(xx, sheet.strain_conditioning) {
                         continue;
                     }
                     let g = vx * xx.inverse();
@@ -1590,7 +1696,9 @@ impl Simulation {
         let cell_count = self.mesh.len();
         let time = self.time;
         let max_thickness = self.params.max_crust_thickness;
+        let layers = self.layer_merging();
         let rift_fabric = self.params.rift_fabric;
+        let orogenic_min_rate = self.params.sheet.orogenic_min_rate;
         let mut shortening_total = (0.0, 0.0);
         let (mut moved, mut change) = (0.0, 0.0);
         // Scratch per local vertex, reset after each use.
@@ -1659,7 +1767,7 @@ impl Simulation {
                     for v in [from, to] {
                         if mixtures[v as usize].is_none() {
                             let crust = plate.crust[v as usize].expect("transfers between samples");
-                            let mut mixture = Mixture::new();
+                            let mut mixture = Mixture::new(layers);
                             mixture.add(&crust, 1.0 - outflow[v as usize], time);
                             mixtures[v as usize] = Some(mixture);
                             touched.push(v);
@@ -1694,15 +1802,18 @@ impl Simulation {
                                 new.mark_extension(strain * rift_fabric);
                             }
                         } else if new.is_continental_origin() {
-                            // Shortening deforms it: orogenic in proportion to the strain.
                             let shortening = -strain;
                             shortening_total.0 += shortening;
                             if old.rifted >= events::WEAK_BELT_THRESHOLD {
                                 shortening_total.1 += shortening;
                             }
-                            new.orogenic = (new.orogenic + shortening).min(1.0);
-                            if shortening > 1e-3 {
-                                new.orogeny = time;
+                            // Shortening where it localises reworks the lithosphere: a
+                            // thermotectonic deficit in proportion to the strain.
+                            if -(plate.sheet.dilatation[v] as f64) >= orogenic_min_rate {
+                                new.orogenic = (new.orogenic + shortening).min(1.0);
+                                if shortening > 1e-3 {
+                                    new.orogeny = time;
+                                }
                             }
                         }
                     }
@@ -1732,6 +1843,7 @@ impl Simulation {
         let fronts = self.params.sheet.fronts;
         let geometry = &self.sheet_geometry;
         let max_thickness = self.params.max_crust_thickness;
+        let layers = self.layer_merging();
         let time = self.time;
         let mut change = 0.0;
         let mut vacated: Vec<(u32, u32, u32)> = Vec::new();
@@ -1803,7 +1915,7 @@ impl Simulation {
                             best = (n, share);
                         }
                         let receiver = plate.crust[n as usize].expect("checked");
-                        let mut mixture = Mixture::new();
+                        let mut mixture = Mixture::new(layers);
                         mixture.add(&receiver, 1.0, time);
                         mixture.add(&crust, share, time);
                         let mixed = mixture.crust(time);
@@ -1996,12 +2108,13 @@ mod tests {
         let continent = Crust {
             thickness: 35_000.0,
             density: crate::isostasy::CONTINENTAL_DENSITY,
-            felsic: 1.0,
+            layers: Layers::uniform(1.0),
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             ..new_oceanic_crust(0.0)
         };
-        let mut mixture = Mixture::new();
+        let mut mixture = Mixture::new(Merging::composition(2));
         mixture.add(&ocean, 0.9, time);
         mixture.add(&continent, 0.1, time);
         let age = mixture.crust(time).age(time);
@@ -2014,12 +2127,12 @@ mod tests {
             birth: -600.0,
             ..continent
         };
-        let mut mixture = Mixture::new();
+        let mut mixture = Mixture::new(Merging::composition(2));
         mixture.add(&continent, 0.5, time);
         mixture.add(&old, 0.5, time);
         assert_eq!(mixture.crust(time).birth, -1000.0);
         // Never older than the oldest contributor.
-        let mut mixture = Mixture::new();
+        let mut mixture = Mixture::new(Merging::composition(2));
         mixture.add(&new_oceanic_crust(time - 400.0), 0.5, time);
         mixture.add(&new_oceanic_crust(time - 450.0), 0.5, time);
         assert!(mixture.crust(time).age(time) <= 450.0);
@@ -2036,23 +2149,24 @@ mod tests {
         let continent = Crust {
             thickness: 35_000.0,
             density: crate::isostasy::CONTINENTAL_DENSITY,
-            felsic: 1.0,
+            layers: Layers::uniform(1.0),
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             ..new_oceanic_crust(0.0)
         };
-        let mut mixture = Mixture::new();
+        let mut mixture = Mixture::new(Merging::composition(2));
         mixture.add(&ocean, 1.0, time);
         mixture.add(&continent, 0.1, time);
         let mixed = mixture.crust(time);
-        assert!(mixed.felsic > 0.2 && mixed.age(time) > 82.0);
+        assert!(mixed.felsic() > 0.2 && mixed.age(time) > 82.0);
         assert!((mixed.sea_floor_age(time).unwrap() - 80.0).abs() < 1e-9);
         // Continental crust alone has no sea floor.
-        let mut mixture = Mixture::new();
+        let mut mixture = Mixture::new(Merging::composition(2));
         mixture.add(&continent, 1.0, time);
         assert_eq!(mixture.crust(time).sea_floor_age(time), None);
         // Two sea floors: the mean by mafic mass (here equal masses).
-        let mut mixture = Mixture::new();
+        let mut mixture = Mixture::new(Merging::composition(2));
         mixture.add(&ocean, 0.5, time);
         mixture.add(&new_oceanic_crust(time - 20.0), 0.5, time);
         assert!((mixture.crust(time).sea_floor_age(time).unwrap() - 50.0).abs() < 1e-9);
@@ -2182,6 +2296,10 @@ mod tests {
         // A rigid drift within the frame has no strain: crust moves, but no orogenic marking or
         // thermal reset from thickness changes of advected gradients.
         let mut simulation = with_velocity(|r| DVec3::Z.cross(r) * 0.01);
+        // No thermotectonic deficit from the start's belts, which advection would mix around.
+        for crust in simulation.plates[0].crust.iter_mut().flatten() {
+            crust.orogenic = 0.0;
+        }
         let marks = |s: &Simulation| {
             s.plates[0]
                 .crust
@@ -2235,6 +2353,61 @@ mod tests {
         let rifted = run(3e-15);
         assert!(rifted > 0.2 && rifted <= 1.0, "{rifted}");
         assert_eq!(run(3e-16), 0.0);
+    }
+
+    #[test]
+    fn fast_shortening_adds_a_deficit_but_creep_does_not() {
+        // Converging towards the centre of plate 0; the dilatation rate is set directly (#230).
+        let run = |rate: f64, min_rate: f64| {
+            let centre = DVec3::new(0.3, 0.4, 0.8).normalize();
+            let mut simulation = with_velocity(|r| (centre - r) * 0.005);
+            simulation.params.sheet.fronts = 0;
+            simulation.params.sheet.orogenic_min_rate = min_rate;
+            for crust in simulation.plates[0].crust.iter_mut().flatten() {
+                crust.orogenic = 0.0;
+            }
+            simulation.plates[0].sheet.dilatation.fill(-rate as f32);
+            for _ in 0..5 {
+                simulation.transport_crust(1.0);
+            }
+            simulation.plates[0]
+                .crust
+                .iter()
+                .flatten()
+                .filter(|c| c.is_continental_origin())
+                .map(|c| c.orogenic)
+                .fold(0.0, f64::max)
+        };
+        let default = SheetParams::default().orogenic_min_rate;
+        // 3 × 10⁻¹⁵ s⁻¹ for 5 Myr: a strain of ~0.5.
+        let fast = run(3e-15, default);
+        assert!(fast > 0.2 && fast <= 1.0, "{fast}");
+        assert_eq!(run(3e-16, default), 0.0);
+        // Without the threshold, creep adds its strain too (the old behaviour).
+        assert!(run(3e-16, 0.0) > 0.02);
+    }
+
+    #[test]
+    fn strain_rates_need_neighbours_spread_in_two_directions() {
+        // #230: two neighbours nearly on a line (opposite each other) leave the gradient across
+        // the line undetermined; the old absolute test (m⁴) accepted them.
+        let spacing = 110e3;
+        let normal = |offsets: &[DVec2]| {
+            offsets
+                .iter()
+                .fold(DMat2::ZERO, |m, &x| m + DMat2::from_cols(x * x.x, x * x.y))
+        };
+        let at = |degrees: f64| {
+            let (sin, cos) = crate::math::sin_cos(degrees.to_radians());
+            DVec2::new(cos, sin) * spacing
+        };
+        let line = normal(&[at(0.0), at(179.9)]);
+        assert!(!well_conditioned(line, true));
+        assert!(well_conditioned(line, false));
+        assert!(well_conditioned(normal(&[at(0.0), at(60.0)]), true));
+        assert!(well_conditioned(normal(&[at(0.0), at(120.0)]), true));
+        let hexagon: Vec<DVec2> = (0..6).map(|k| at(60.0 * k as f64)).collect();
+        assert!(well_conditioned(normal(&hexagon), true));
     }
 
     #[test]

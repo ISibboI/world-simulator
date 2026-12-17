@@ -496,7 +496,8 @@ mod tests {
                 rifted: 0.0,
                 since_orogeny: f32::NAN,
                 strength_thermal: 1.0,
-                strength_thinning: 1.0,
+                strength_continental: 1.0,
+                strength_melt: 1.0,
                 temperature: 10.0 + step as f32 * 0.1,
                 temperature_january: 0.0,
                 temperature_july: 20.0,
@@ -531,6 +532,12 @@ mod tests {
                 eruptions: 0.0,
                 activity: 0,
                 sea_floor_age: f32::NAN,
+                top_felsic: f32::NAN,
+                bottom_felsic: f32::NAN,
+                bottom_depletion: f32::NAN,
+                bottom_restite: f32::NAN,
+                bottom_heat: f32::NAN,
+                moho_temperature: f32::NAN,
             })
             .collect()
     }

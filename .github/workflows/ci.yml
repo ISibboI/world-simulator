@@ -1,12 +1,19 @@
 name: Tests and Lints
 
+# Pull requests (any base, so stacked pull requests are covered), main after each merge, and tags.
+# Pushes to other branches (agent branches without a pull request, the run scheduler's runs/*)
+# run nothing; a push to a pull request's branch runs once, as `pull_request`.
 on:
   push:
-    # runs/* are temporary branches the agents' run scheduler pushes only so that the sweep
-    # workflow can build a commit; they don't need CI or a pages build.
-    branches-ignore: ["runs/**"]
+    branches: ["main"]
     tags: ["**"]
   pull_request:
+
+# A newer push to the same pull request cancels the older run; runs on main and tags are never
+# cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Warnings are denied via CARGO_BUILD_WARNINGS=deny, which setup-rust-toolchain v2 sets by default.
 
@@ -98,8 +105,37 @@ jobs:
       - name: Install toolchain
         uses: actions-rust-lang/setup-rust-toolchain@v2
 
-      - name: cargo test
-        run: cargo test --all-features
+      # cargo-nextest runs each test in its own process and schedules the long ones well; the
+      # profile `ci` is in .config/nextest.toml. The crate has no library target, so there are no
+      # doctests (which nextest does not run) to cover with `cargo test --doc`.
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+
+      - name: cargo nextest
+        run: cargo nextest run --all-features --profile ci
+
+      # The slowest tests, on the run's summary page; the time of every test is in the artifact.
+      - name: Slowest tests
+        if: ${{ !cancelled() }}
+        run: |
+          python3 - target/nextest/ci/junit.xml >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import sys, xml.etree.ElementTree as ET
+          cases = [(float(c.get("time", 0)), c.get("name")) for c in ET.parse(sys.argv[1]).iter("testcase")]
+          cases.sort(reverse=True)
+          print(f"### Slowest tests ({len(cases)} run, {sum(t for t, _ in cases):.0f} s in total)\n")
+          print("| Time (s) | Test |\n| ---: | --- |")
+          for time, name in cases[:25]:
+              print(f"| {time:.1f} | `{name}` |")
+          PY
+
+      - name: Upload test times
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit
+          path: target/nextest/ci/junit.xml
 
   rust_doc:
     name: Rust doc

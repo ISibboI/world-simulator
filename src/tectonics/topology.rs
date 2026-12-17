@@ -49,35 +49,42 @@ const SPILL_RINGS: usize = 12;
 /// Adds `thickness` m of `crust` (its density and tracers) to `receiver`, mixing by mass. The
 /// receiver keeps its lithosphere: its `birth` and its plume reheating ([`Crust::reheated`]).
 /// The formation age of the oceanic crust ([`Crust::floor_birth`]) mixes by mafic mass.
-fn add_crystalline(receiver: &mut Crust, thickness: f64, crust: &Crust) {
+fn add_crystalline(
+    receiver: &mut Crust,
+    thickness: f64,
+    crust: &Crust,
+    layers: impl Into<Merging>,
+) {
     if thickness <= 0.0 {
         return;
     }
     let mut floor = FloorMix::default();
     floor.add(receiver, receiver.thickness);
     floor.add(crust, thickness);
-    receiver.floor_birth = floor.birth();
-    let mass = receiver.thickness * receiver.density + thickness * crust.density;
-    let orogenic = (receiver.thickness * receiver.density * receiver.orogenic
-        + thickness * crust.density * crust.orogenic)
-        / mass.max(1e-9);
-    let rifted = (receiver.thickness * receiver.density * receiver.rifted
-        + thickness * crust.density * crust.rifted)
-        / mass.max(1e-9);
-    receiver.felsic =
-        (receiver.felsic_mass() + thickness * crust.density * crust.felsic) / mass.max(1e-9);
-    receiver.metasediment = (receiver.metasediment_mass()
-        + thickness * crust.density * crust.metasediment)
-        / mass.max(1e-9);
-    receiver.carbon = CrustCarbon::mix(
-        receiver.thickness * receiver.density,
-        receiver.carbon,
-        thickness * crust.density,
-        crust.carbon,
+    let own = receiver.thickness * receiver.density;
+    let given = thickness * crust.density;
+    let mass = own + given;
+    let orogenic = (own * receiver.orogenic + given * crust.orogenic) / mass.max(1e-9);
+    let rifted = (own * receiver.rifted + given * crust.rifted) / mass.max(1e-9);
+    let craton = (own * receiver.craton + given * crust.craton) / mass.max(1e-9);
+    // The crust of the absorbed plate mixes in by relative depth (#267), its Moho temperature
+    // by mass.
+    receiver.add_crust_with(
+        &AddedCrust {
+            thickness,
+            density: crust.density,
+            layers: crust.layers,
+            metasediment: crust.metasediment,
+            carbon: crust.carbon,
+            moho_temperature: crust.moho_temperature,
+            placement: Placement::Mixed,
+        },
+        f64::INFINITY,
+        layers,
     );
-    receiver.thickness += thickness;
-    receiver.density = mass / receiver.thickness.max(1e-9);
-    receiver.mix_orogeny(crust.orogeny, orogenic, rifted);
+    // After the addition, which dilutes the receiver's extra melt (#208 phase 3).
+    floor.apply(receiver);
+    receiver.mix_orogeny(crust.orogeny, orogenic, rifted, craton);
 }
 
 /// Adds `crust` to the sample of `plate` at `target` and its neighbours with crust in equal
@@ -92,7 +99,9 @@ fn spread_crust(
     target: u32,
     crust: Crust,
     max_thickness: f64,
+    layers: impl Into<Merging>,
 ) {
+    let layers = layers.into();
     let receivers: Vec<u32> = std::iter::once(target)
         .chain(mesh.neighbors(target).iter().copied())
         .filter(|&vertex| plate.crust[vertex as usize].is_some())
@@ -105,7 +114,7 @@ fn spread_crust(
             .expect("receivers have crust");
         let added = crust.thickness * share;
         let fitting = added.min((max_thickness - receiver.thickness).max(0.0));
-        add_crystalline(receiver, fitting, &crust);
+        add_crystalline(receiver, fitting, &crust, layers);
         leftover += added - fitting;
         receiver.add_sediment(crust.sediment * share, crust.cohort);
     }
@@ -131,7 +140,7 @@ fn spread_crust(
             }
             if let Some(receiver) = plate.crust[vertex as usize].as_mut() {
                 let fitting = leftover.min((max_thickness - receiver.thickness).max(0.0));
-                add_crystalline(receiver, fitting, &crust);
+                add_crystalline(receiver, fitting, &crust, layers);
                 leftover -= fitting;
             }
         }
@@ -140,7 +149,7 @@ fn spread_crust(
     if leftover > 0.0
         && let Some(receiver) = plate.crust[target as usize].as_mut()
     {
-        add_crystalline(receiver, leftover, &crust);
+        add_crystalline(receiver, leftover, &crust, layers);
     }
 }
 
@@ -395,6 +404,7 @@ impl Simulation {
         let to_into =
             self.plates[into as usize].rotation.inverse() * self.plates[absorbed as usize].rotation;
         let cell_count = self.mesh.len();
+        let merging = self.layer_merging();
         // Where each sample of `absorbed` went in `into`.
         let mut destination = vec![u32::MAX; cell_count];
         let mut target = 0u32;
@@ -420,6 +430,7 @@ impl Simulation {
                         target,
                         crust,
                         self.params.max_crust_thickness,
+                        merging,
                     );
                     target
                 }
@@ -518,18 +529,21 @@ mod tests {
             density: crate::isostasy::CONTINENTAL_DENSITY,
             birth: -1000.0,
             floor_birth: NO_SEA_FLOOR,
+            excess_melt: 0.0,
             sediment: 0.0,
-            felsic: 1.0,
+            layers: Layers::uniform(1.0),
+            moho_temperature: f64::NAN,
             metasediment: 0.0,
             orogeny: 400.0,
             orogenic: 1.0,
+            craton: 0.0,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
         };
         // A sample of an orogenic belt spread over sea floor: the mixtures stay oceanic or
         // transitional and unweakened.
-        spread_crust(&simulation.mesh, plate, 0, suture, 75_000.0);
+        spread_crust(&simulation.mesh, plate, 0, suture, 75_000.0, 2);
         for crust in plate.crust.iter().flatten() {
             assert!(!crust.is_continental_origin());
             assert_eq!(crust.orogeny, NO_OROGENY);
@@ -540,12 +554,13 @@ mod tests {
             plate.crust[vertex as usize] = Some(Crust {
                 orogeny: NO_OROGENY,
                 orogenic: 0.0,
+                craton: 0.0,
                 rifted: 0.0,
                 reheated: NO_REHEATING,
                 ..suture
             });
         }
-        spread_crust(&simulation.mesh, plate, 0, suture, 75_000.0);
+        spread_crust(&simulation.mesh, plate, 0, suture, 75_000.0, 2);
         // The orogenic share is mixed by mass: every receiver gets a part of it, and their
         // parts add up to the belt that was spread.
         let mut orogenic_mass = 0.0;
@@ -669,7 +684,7 @@ mod tests {
             thickness: 60_000.0,
             ..plate.crust[target as usize].unwrap()
         };
-        spread_crust(mesh, plate, target, added, 75_000.0);
+        spread_crust(mesh, plate, target, added, 75_000.0, 2);
         assert!((thickness(plate) - before - 60_000.0).abs() < 1e-6);
         let thickest = plate
             .crust

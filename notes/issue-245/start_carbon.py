@@ -8,7 +8,7 @@ A = 4 * math.pi * R_PLANET**2  # m²
 G = 9.81                      # m/s² (the model's)
 M_CO2 = 0.04401               # kg/mol
 P = 10e5                      # Pa, CO₂ partial pressure
-OCEAN = 1.5 * 1.335e18 * 1025.0  # kg: the start's 1.5× ocean, the model's sea-water density
+OCEAN = 1.25 * 1.335e18 * 1025.0  # kg: the start's 1.25× ocean (#208 phase 3; 1.5× gave 2.02e21 mol)
 S = 35.0                      # salinity
 TA = 2.3e-3                   # mol/kg, total alkalinity: today's ocean (no carbonate at the start)
 
@@ -61,7 +61,7 @@ print(f"calcite-saturated alternative: DIC = {dic_cal:.4f} mol/kg, total = {n_at
 
 # What the model shows for the rounded constant (trace-gas conversion with air's molar mass,
 # its fixed solubility and buffer; carbon::exogenic_carbon).
-C = 2.02e21
+C = 1.884e21
 def model_exogenic(r):
     return r * 280e-6 * 1e5 * A / (G * 0.029) + OCEAN * (2e-3 * r ** (1 / 3) + 0.04 * r * 280e-6)
 lo, hi = 1.0, 1e8

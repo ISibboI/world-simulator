@@ -607,6 +607,7 @@ mod tests {
                             c.orogeny.to_bits(),
                             c.orogenic.to_bits(),
                             c.rifted.to_bits(),
+                            c.craton.to_bits(),
                             c.reheated.to_bits(),
                         ]
                     })
@@ -649,21 +650,40 @@ mod tests {
         incremental
     }
 
-    #[test]
-    fn incremental_matching_gives_the_same_result_as_full_scans() {
-        for seed in 0..4 {
-            let incremental = compare_modes(seed, TectonicParams::default(), 60);
-            let statistics = &incremental.matching_statistics;
-            // Most matchings were incremental.
-            assert!(
-                statistics.incremental > 4 * statistics.full_scans,
-                "{statistics:?}"
-            );
-        }
+    // The comparisons below are the slowest tests of the crate (#294). Each seed is a test of
+    // its own, so that the test runner spreads them over the cores.
+
+    fn incremental_matching_gives_the_same_result_as_full_scans(seed: u64) {
+        let incremental = compare_modes(seed, TectonicParams::default(), 60);
+        let statistics = &incremental.matching_statistics;
+        // Most matchings were incremental.
+        assert!(
+            statistics.incremental > 4 * statistics.full_scans,
+            "{statistics:?}"
+        );
     }
 
     #[test]
-    fn plates_moving_more_than_a_cell_fall_back_to_full_scans() {
+    fn incremental_matching_gives_the_same_result_as_full_scans_seed_0() {
+        incremental_matching_gives_the_same_result_as_full_scans(0);
+    }
+
+    #[test]
+    fn incremental_matching_gives_the_same_result_as_full_scans_seed_1() {
+        incremental_matching_gives_the_same_result_as_full_scans(1);
+    }
+
+    #[test]
+    fn incremental_matching_gives_the_same_result_as_full_scans_seed_2() {
+        incremental_matching_gives_the_same_result_as_full_scans(2);
+    }
+
+    #[test]
+    fn incremental_matching_gives_the_same_result_as_full_scans_seed_3() {
+        incremental_matching_gives_the_same_result_as_full_scans(3);
+    }
+
+    fn plates_moving_more_than_a_cell_fall_back_to_full_scans(seed: u64) {
         // Up to three cells per substep, and fast plates.
         let defaults = TectonicParams::default();
         let params = TectonicParams {
@@ -672,16 +692,30 @@ mod tests {
             slab_sinking_speed: 1000.0,
             ..defaults
         };
-        for seed in 0..3 {
-            let incremental = compare_modes(seed, params.clone(), 40);
-            // Some matchings had to fall back to full scans after the first one per plate.
-            let statistics = &incremental.matching_statistics;
-            assert!(statistics.full_scans > 20, "{statistics:?}");
-        }
+        let incremental = compare_modes(seed, params, 40);
+        // Some matchings had to fall back to full scans after the first one per plate.
+        let statistics = &incremental.matching_statistics;
+        assert!(statistics.full_scans > 20, "{statistics:?}");
     }
 
     #[test]
-    fn splits_and_merges_keep_both_modes_identical() {
+    fn plates_moving_more_than_a_cell_fall_back_to_full_scans_seed_0() {
+        plates_moving_more_than_a_cell_fall_back_to_full_scans(0);
+    }
+
+    #[test]
+    fn plates_moving_more_than_a_cell_fall_back_to_full_scans_seed_1() {
+        plates_moving_more_than_a_cell_fall_back_to_full_scans(1);
+    }
+
+    #[test]
+    fn plates_moving_more_than_a_cell_fall_back_to_full_scans_seed_2() {
+        plates_moving_more_than_a_cell_fall_back_to_full_scans(2);
+    }
+
+    /// With these parameters plates are born and die from the first steps on: each seed has
+    /// over 45 births and 25 deaths in 40 steps.
+    fn splits_and_merges_keep_both_modes_identical(seed: u64) {
         let mut params = TectonicParams::default();
         params.events.initiation_waiting_time = 1.0;
         params.events.boundary_initiation_waiting_time = 1.0;
@@ -693,13 +727,29 @@ mod tests {
         params.events.suture_time = 5.0;
         params.events.min_plate_area_before_capture = 0.02;
         params.mantle.plume_interval = 2.0;
-        let mut births_and_deaths = 0;
-        for seed in 0..3 {
-            let incremental = compare_modes(seed, params.clone(), 80);
-            births_and_deaths +=
-                incremental.event_counts.births() + incremental.event_counts.deaths();
-        }
-        assert!(births_and_deaths > 5, "{births_and_deaths} plate events");
+        let incremental = compare_modes(seed, params, 40);
+        let events = &incremental.event_counts;
+        assert!(
+            events.births() > 5 && events.deaths() > 5,
+            "seed {seed}: {} births, {} deaths",
+            events.births(),
+            events.deaths()
+        );
+    }
+
+    #[test]
+    fn splits_and_merges_keep_both_modes_identical_seed_0() {
+        splits_and_merges_keep_both_modes_identical(0);
+    }
+
+    #[test]
+    fn splits_and_merges_keep_both_modes_identical_seed_1() {
+        splits_and_merges_keep_both_modes_identical(1);
+    }
+
+    #[test]
+    fn splits_and_merges_keep_both_modes_identical_seed_2() {
+        splits_and_merges_keep_both_modes_identical(2);
     }
 
     /// Cells showing a sample that another cell also shows.

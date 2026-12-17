@@ -478,8 +478,8 @@ mod tests {
     fn a_planet_in_hydrology() {
         use super::super::super::plate_colors::PlateColors;
         use super::super::super::{Fields, arrows, cell_infos, surface_vertices};
-        use clap::Parser;
-        let cli = crate::Cli::parse_from(["world-simulator", "--subdivisions", "3"]);
+        // Land after one step: the test-only start with today's ocean and mantle.
+        let cli = crate::today_like_cli(&["--subdivisions", "3"]);
         let mut planet = crate::build_planet(&cli).unwrap();
         planet.step(cli.dt);
         let cells = cell_infos(&planet);
