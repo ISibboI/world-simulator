@@ -1174,7 +1174,14 @@ mod tests {
         // Hot foundering: a melt fraction of the eclogite stays as felsic crust.
         let mut hot = continent(65e3, time);
         let before = hot;
-        let foundered = founder(&params, &mut hot, time, 10.0, REFERENCE_MANTLE_TEMPERATURE, None);
+        let foundered = founder(
+            &params,
+            &mut hot,
+            time,
+            10.0,
+            REFERENCE_MANTLE_TEMPERATURE,
+            None,
+        );
         assert!(foundered.mafic_melt > 0.0);
         assert!(
             (hot.felsic_mass() - before.felsic_mass() - foundered.mafic_melt).abs()

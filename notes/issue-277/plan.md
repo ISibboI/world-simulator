@@ -245,3 +245,25 @@ Minor: the McKenzie & Bickle check is a recalibration to the model's own referen
 with the melt; the activity view keeps its fixed rift share (display only; noted); 0–500 Myr
 means are reported from the same runs; the main baseline is run and registered; off adds
 nothing (the hooks get `None`).
+
+## 9. Change after the sanity run (seed 0, 100 Myr)
+
+With the thermal fraction as the lithosphere's thickness, rifts made 12–14 Gt/yr of basalt in
+the first 50 Myr: φ heals within ~10 Myr, so every further stretch of a rift melted the same,
+re-cooled mantle again (the pumping of review finding 1, which the rate threshold did not stop).
+The lithosphere's thinning is now taken from the crust's: in uniform stretching the mantle
+lithosphere thins by the same β as the crust, `L = L_c h / h_c` (`h_c` = 35 km, the model's
+normal continental crust, `weak_zones::REFERENCE_CONTINENTAL_THICKNESS`; `L_c` = 130 km), and one
+increment melts `M(L_c h_after / h_c) − M(L_c h_before / h_c)`. The crust does not heal, so the
+total melt of a rift is bounded by its total thinning (the mantle that melted and cooled back
+does not melt again); underplate that thickens the crust lowers later increments (conservative,
+no pumping). Thermal fraction and its healing still set subsidence and strength as before.
+Sites: rift-gap donors (their thickness before and after giving), the new gap sample (the donors'
+mean thickness after their stretch → its own), the sheet (`β h` → `h`, rifting rates only).
+
+Sanity run after the change: underplating 13–15 Gt/yr over 0–50 Myr (the initial supercontinent
+rifts over 1550 °C mantle: 1187–3265 gap-stretched cells by 25–100 Myr, β up to ~2.3), 4.6 and
+3.2 Gt/yr at 75 and 100 Myr (rifts 2.7–4.2, foundered roots 0.2–0.6); the ledger closes; no
+breakup in 100 Myr in either main or this run. The early burst is bounded by the thinning; it is
+the hot-mantle regime (melting starts at ~115 km, under the 130 km lid), not a numerical
+artefact, but it is large and is reported separately (0–500 Myr window).

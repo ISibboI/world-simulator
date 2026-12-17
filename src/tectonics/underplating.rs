@@ -324,7 +324,10 @@ mod tests {
         let today = melting(1350.0).delamination_melt(1.0, 2950.0, 50e3, 130e3);
         assert!(today < 0.1 && today > 0.0, "{today}");
         // Below the melting depth nothing melts; a source above it melts less.
-        assert_eq!(melting(1350.0).delamination_melt(1.0, 2950.0, 70e3, 130e3), 0.0);
+        assert_eq!(
+            melting(1350.0).delamination_melt(1.0, 2950.0, 70e3, 130e3),
+            0.0
+        );
         assert!(hot.delamination_melt(1.0, 2950.0, 50e3, 80e3) < ratio);
     }
 
