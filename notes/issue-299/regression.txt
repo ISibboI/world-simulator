@@ -1,0 +1,3 @@
+/home/agent/worktrees/issue-277/agent-scratch/runs/main: r(sea) -0.25, r(thickness) -0.71, slope -7.0 points/km, n 72
+/home/agent/worktrees/issue-297/agent-scratch/runs/D-main: r(sea) -0.18, r(thickness) -0.79, slope -9.3 points/km, n 136
+pooled: r(sea) -0.21, r(thickness) -0.74, slope -8.2 points/km, n 208
