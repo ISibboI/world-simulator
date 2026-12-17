@@ -1,7 +1,10 @@
 # #297: deforming sheet under weak basal drag — results
 
 Plan: [plan.md](plan.md), plan review: [review-plan.md](review-plan.md), independent
-evaluation: [evaluation.md](evaluation.md). Raw outputs: [stability.txt](stability.txt),
+evaluation: [evaluation.md](evaluation.md) (it re-derived the stability counts, the default
+comparison, n(Q) and the speed ratios from the logs; its corrections are folded in here).
+Note: `analyse.py` applies Holm over 4 metrics (T_p, loss, age, speed), the plan named 6;
+continental area and felsic crust are not significant even unadjusted. Raw outputs: [stability.txt](stability.txt),
 [sweep.txt](sweep.txt), [analyse-default.txt](analyse-default.txt),
 [default-sd.txt](default-sd.txt). Earth-like planet, not Earth; grid effects (~110 km cells)
 accepted (#64). Runs in `agent-scratch/runs/` of the worktree (commits 957d1b3 … 545229f;
@@ -10,13 +13,17 @@ default runs of all of them have main's state hashes).
 ## Answer
 
 1. **The hangs were the tectonic substeps.** With the speed limit off, two E = 480 kJ/mol
-   seeds spun the fastest plate rotation up from ~50 cm/yr to 10³–10⁴ cm/yr over ~15 Myr
+   seeds spun the fastest plate rotation up from ~50 (seed 1) and a few hundred cm/yr
+   (seed 3) to 10³–10⁴ cm/yr over ~15 Myr
    and then to 5 × 10⁷ cm/yr within two steps; the last logged steps took 7.8 × 10⁶ and
    9.8 × 10⁶ substeps, then the log stopped (cancelled after > 1 h). The sheet's transport
    cycles stayed below ~100. The NaN panic of #275/#279 came two steps after such a spin-up
    (a consequence). **Now** a step whose rotations move a cell faster than `speed_limit`
-   (10 m/yr) or at a non-finite speed stops the run with a clear error (E 480 seed 1: after
-   6 min at t = 116 Myr instead of hanging); the transport cycles have a hard cap.
+   (10 m/yr) or at a non-finite speed stops the run with a clear error; the transport cycles
+   have a hard cap. Caveat: with the switch off, E 480 seed 1 now stops after 6 min at
+   116 Myr, at a one-step spike (2 391 cm/yr) that the unlimited run survived (back to
+   111 cm/yr) before its real runaway and hang at 134 Myr. With the switch off, weak-drag runs
+   therefore stop at such spikes too; at today's drag the limit is never reached.
 2. **Cause: the trench resistances did not act on the sheet's deformation.** In the sheet's
    solve the slab resistance, the bending (and megathrust pair) and suction's resistance acted
    on the plates' rotations only; the shear and yielding couplings acted on both. These
@@ -50,26 +57,32 @@ default runs of all of them have main's state hashes).
    sea-floor age (+3.5 Myr, 1.5 seed SDs, p 0.19) are below one seed SD. By the criterion set
    before the runs (every difference below one SD) the switch therefore **stays off** by
    default; main is unchanged bit for bit.
-6. **n(Q) with the derived drag, now measurable: 1.71 (90 % 1.00…2.23), classical** — against
-   0.37 (0.10…0.84) for the fixed drag with the fix (neutral; #279's main on an older commit:
-   −0.20). Per area of sea floor 1.38 (0.81…1.78) vs 0.41. #279's 1.51 survives the fix: the
-   derived drag's speed-up was not an artefact of the runaways.
+6. **n(Q) with the derived drag, now measurable: 1.71 (90 % 1.00…2.23)** — against 0.37
+   (0.10…0.84) for the fixed drag with the fix (#279's main on an older commit: −0.20). By
+   #279's labels (`sweep.py`: classical only if the interval lies above 1) this is formally
+   "neutral", with the lower bound exactly at 1.00; by the point estimate and the excess over
+   the fixed drag (+1.34) it leans classical. Per area of sea floor 1.38 (0.81…1.78) vs 0.41.
+   #279's 1.51 survives the fix: the derived drag's speed-up was not an artefact of the
+   runaways.
 7. **How much of the classical speed-up passes through the sheet** (1550 °C, mean speed
    200–300 Myr): with the sheet off, the classical bracket moves 1.57× faster than the fixed
-   drag (4.18 vs 2.66 cm/yr, 3 seeds each); with the sheet and the fix 1.7× (4.9 vs
-   2.86 cm/yr); without the fix 2.2× (6.6 cm/yr, with runaways). So with the fix the speed-up is
-   almost all the rigid plates'; before, about half of it came from the unstable sheet.
+   drag (4.18 vs 2.66 cm/yr, 3 seeds each); with the sheet and the fix 1.71× (4.90 vs
+   2.86 cm/yr; 1.63× for the screen seeds at 1cf384a, 1.80× for seeds 4–7 at 545229f);
+   without the fix 2.30× (6.58 cm/yr, with runaways; against the same 2.86 reference). So with
+   the fix the speed-up is mostly the rigid plates'; before, roughly half of the excess came
+   from the unstable sheet.
 
 ## Tiny plates under weak drag (added after the 1600 °C arm, decision for Sebastian)
 
 With the fix, single-step spikes of one plate's rotation remain under weak drag, scaling with
 the weakness of the drag: steps with > 100 cm/yr at the fastest cell are 0 in 3 600 steps at
-today's drag (fixed mantle 1350–1550 °C), 0.3 % of steps for the classical bracket and the
-derived drag at 1450–1550 °C, 0.8 % at 1600 °C ([spikes.txt](spikes.txt)). They last one step.
+today's drag (fixed mantle 1350–1550 °C), 0.17 % of steps for the derived drag at
+1450–1550 °C, 0.3 % for the classical bracket, 0.4 % at 1600 °C (20 of 4 725;
+[spikes.txt](spikes.txt)). They last one step.
 Not tied to plate events (60 % of all steps have one within a step). The plate is a remnant
 being consumed: at the three steps that crossed the speed limit (1600 °C, seeds 6, 8, 15)
-5–10 cells, all of its boundary in collisions; the fastest weak sample on it had force/drag of
-3 × 10³–2 × 10⁵ cm/yr. Forces that scale with a plate's perimeter against a drag that scales
+5–10 cells with mostly collision boundaries and a few trench cells; the fastest weak sample on
+it had force/drag of 10⁴–2 × 10⁵ cm/yr. Forces that scale with a plate's perimeter against a drag that scales
 with its area spin such a sub-grid remnant up (a grid effect, #64); it is captured or consumed
 within a few steps.
 
@@ -78,7 +91,9 @@ These three steps stopped their runs through the speed limit: without a rule for
 criterion (≤ 2 / 16). **Added after seeing this** (so not pre-registered): plates smaller than
 the capture size (`events.min_plate_area_before_capture`, ~120 cells) are slowed to the speed
 limit instead of stopping the run, with a warning and a counter in the log; resolved plates
-still stop the run. Below the limit it does nothing, so the 13 seeds that never reached it
+still stop the run. It scales the rotation only (after the sheet's solve): the material and
+the sheet's deformation on such a remnant still spike for that step (352–2 655 cm/yr), so it is
+a numerical guard for sub-grid remnants, not a physical limit. Below the limit it does nothing, so the 13 seeds that never reached it
 are unchanged, and the re-runs of seeds 6, 8, 15 have the same state hashes as before up to
 the spike (25, 29, 30 snapshots) ([stability.txt](stability.txt), `B-derived-1600-tiny`). All
 three then finish; seed 6's snapshot at 250 Myr (the step of the spike) has a sheet RMS of
@@ -88,8 +103,8 @@ rule added post hoc for sub-grid plates. Default runs never reached the limit (1
 
 ## Remaining weakness (caveat)
 
-- The spikes themselves (above) are not removed, only kept from stopping runs. Larger small
-  plates (77–211 cells) also spike to 100–500 cm/yr for a step, their rotation and the sheet's
+- The spikes themselves (above) are not removed, only kept from stopping runs. Larger plates
+  (77–211 cells, once 493 and 765) also spike to 100–500 cm/yr for a step, their rotation and the sheet's
   deformation nearly cancelling (material speed 9–100 cm/yr). A candidate cause is the lagged
   coupling of the torque balance and the sheet for small plates held by locked contacts
   (review 1.2: the locked yielding couplings are ~10²⁸ N·s/m per cell, above the sheet's
