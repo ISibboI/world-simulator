@@ -57,7 +57,7 @@ const PLATE_THICKNESS: f64 = 110e3;
 
 /// Temperature (°C) at the base of the thermal lithosphere (as in the plate model of the sea
 /// floor; McKenzie, Jackson & Priestley 2005 use 1315 °C).
-const LITHOSPHERE_BASE_TEMPERATURE: f64 = 1330.0;
+pub(super) const LITHOSPHERE_BASE_TEMPERATURE: f64 = 1330.0;
 
 /// Temperature (°C) down to which quartz–feldspar crust is competent at plate-tectonic strain
 /// rates (Burov & Diament 1995: ~350–400 °C).
@@ -284,7 +284,7 @@ pub fn continental_strength(orogenic: f64, craton: f64, thickness: f64) -> f64 {
 
 /// Thickness (m) of continental lithosphere with the thermotectonic deficit `orogenic` and the
 /// cratonic keel `craton` (see [`continental_strength`]).
-fn continental_lithosphere_thickness(orogenic: f64, craton: f64) -> f64 {
+pub(super) fn continental_lithosphere_thickness(orogenic: f64, craton: f64) -> f64 {
     let steady = PLATE_THICKNESS
         + (CRATONIC_LITHOSPHERE_THICKNESS - PLATE_THICKNESS) * craton.clamp(0.0, 1.0);
     steady - (steady - HOT_LITHOSPHERE_THICKNESS) * orogenic.clamp(0.0, 1.0)
