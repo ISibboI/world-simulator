@@ -29,7 +29,7 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)Z")
 PATTERNS = [
     (re.compile(r"world_simulator: t = +" + N + r" Myr \| continental +" + N + r"% \| land +" + N
-                + r"% .*mean speed +" + N + r" cm/yr \| " + N + r" plates .*largest " + N + r"%"),
+                + r"% .*mean speed +" + N + r" cm/yr \| " + N + r" plates .*largest +" + N + r"%"),
      ["time", "continental", "land", "speed", "plates", "largest"]),
     (re.compile(r"    sea level +" + N + r" m .*ocean volume " + N + r" km³ \| crust of continental "
                 r"origin +" + N + r"% of the surface, " + N + r"% flooded, freeboard +" + N
