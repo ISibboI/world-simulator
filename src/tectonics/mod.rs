@@ -1053,9 +1053,6 @@ pub struct Simulation {
     shared_rates: SharedSampleRates,
     /// Simulated time in Myr.
     time: f64,
-    /// How often a tiny plate was slowed to the speed limit (see
-    /// [`Self::restrain_tiny_plates`]).
-    restrained_plates: u64,
     /// The id of the next plate born (see [`Plate::id`]).
     next_plate_id: u32,
     /// The forces of the last torque balance, for the deformation of the plates.
@@ -1279,7 +1276,6 @@ impl Simulation {
             sediment_element_flows: SedimentElementFlows::default(),
             shared_rates: SharedSampleRates::default(),
             time: 0.0,
-            restrained_plates: 0,
             next_plate_id: plate_count as u32,
             force_balance: None,
             sheet_geometry: sheet::SheetGeometry::default(),
@@ -1437,7 +1433,6 @@ impl Simulation {
         );
         self.update_plate_velocities(&mantle_velocity);
         self.deform_plates(dt);
-        self.restrain_tiny_plates();
         // The farthest any cell moves (a small plate turning about a pole inside it moves its
         // cells much less than its angular speed suggests).
         let max_angle = (0..self.mesh.len() as u32)
@@ -1476,50 +1471,6 @@ impl Simulation {
             substeps,
             done: 0,
             start: self.felsic_and_sediment(),
-        }
-    }
-
-    /// Slows down plates smaller than the capture size
-    /// ([`PlateEventParams::min_plate_area_before_capture`], ~120 cells at 6 subdivisions) whose
-    /// rotation moves a cell faster than [`TectonicParams::speed_limit`], to that speed (#297).
-    /// Such remnants (a few cells left of a plate being consumed) are hardly resolved by the
-    /// grid: under a weak basal drag, boundary forces that scale with their perimeter against
-    /// a drag that scales with their area spin them up for a step to 10³–10⁴ cm/yr. The run
-    /// should not stop for them (see [`Self::check_speed_limit`]); plates of resolved size
-    /// are not touched. Never happens below the limit, so runs that stay below it are
-    /// unchanged.
-    fn restrain_tiny_plates(&mut self) {
-        let limit = self.params.speed_limit;
-        if limit <= 0.0 {
-            return;
-        }
-        let to_cm_per_yr = self.params.planet_radius * 100.0 / 1e6;
-        let cell_count = self.mesh.len();
-        let tiny = self.params.events.min_plate_area_before_capture * cell_count as f64;
-        let mut cells = vec![0usize; self.plates.len()];
-        let mut fastest = vec![0.0f64; self.plates.len()];
-        for cell in 0..cell_count as u32 {
-            let plate = self.owners[cell as usize].plate as usize;
-            cells[plate] += 1;
-            let speed = self.plates[plate]
-                .angular_velocity
-                .cross(self.mesh.vertex(cell))
-                .length()
-                * to_cm_per_yr;
-            fastest[plate] = fastest[plate].max(speed);
-        }
-        for (index, plate) in self.plates.iter_mut().enumerate() {
-            if (cells[index] as f64) < tiny && fastest[index] > limit {
-                tracing::warn!(
-                    time = self.time,
-                    plate = index,
-                    cells = cells[index],
-                    speed = fastest[index],
-                    "Slowed a tiny plate to the speed limit (cm/yr)"
-                );
-                plate.angular_velocity *= limit / fastest[index];
-                self.restrained_plates += 1;
-            }
         }
     }
 
@@ -3106,36 +3057,6 @@ mod tests {
         simulation.params.speed_limit = 0.0;
         simulation.plates[0].angular_velocity = DVec3::new(f64::NAN, 0.0, 0.0);
         simulation.check_speed_limit(0.0);
-    }
-
-    #[test]
-    fn tiny_plates_are_slowed_to_the_limit_but_resolved_ones_are_not() {
-        let spin = |capture: f64| {
-            let mut simulation = simulation(0);
-            simulation.params.events.min_plate_area_before_capture = capture;
-            simulation.plates[0].angular_velocity = DVec3::new(0.0, 0.0, 50.0);
-            simulation.restrain_tiny_plates();
-            let fastest = (0..simulation.mesh.len() as u32)
-                .map(|cell| {
-                    let plate = simulation.owners[cell as usize].plate as usize;
-                    simulation.plates[plate]
-                        .angular_velocity
-                        .cross(simulation.mesh.vertex(cell))
-                        .length()
-                })
-                .fold(0.0, f64::max)
-                * 637.1;
-            (fastest, simulation.restrained_plates)
-        };
-        // Every plate counts as tiny: slowed to 1000 cm/yr.
-        let (fastest, restrained) = spin(1.0);
-        assert!(
-            (fastest - 1000.0).abs() < 1.0 && restrained == 1,
-            "{fastest}"
-        );
-        // None does: left alone (and the speed limit stops the run instead).
-        let (fastest, restrained) = spin(0.0);
-        assert!(fastest > 10_000.0 && restrained == 0, "{fastest}");
     }
 
     #[test]

@@ -139,7 +139,7 @@ pub struct SheetParams {
     /// shear coupling does (#297): they resist the motion of the material at the trench, not
     /// only of the plate's rotation. Off (0) reproduces the model before #297, in which a weak
     /// zone at a trench moved under its slab pull against nothing but the basal drag and its
-    /// own viscosity, so that under a weak drag it ran away.
+    /// own viscosity, so that under a weak drag it ran away. On by default (2026-12-19).
     pub implicit_resistances: bool,
 }
 
@@ -165,7 +165,7 @@ impl Default for SheetParams {
             max_iterations: 200,
             orogenic_min_rate: RIFT_FABRIC_MIN_RATE,
             strain_conditioning: true,
-            implicit_resistances: false,
+            implicit_resistances: true,
         }
     }
 }

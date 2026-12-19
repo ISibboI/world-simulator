@@ -133,8 +133,6 @@ pub struct Statistics {
     /// Velocity solves so far whose resistances did not settle (collisions, subduction
     /// initiation), which then used the last iterate.
     pub unsettled_solves: u64,
-    /// How often a tiny plate was slowed to the speed limit so far (#297).
-    pub restrained_plates: u64,
     pub incipient_convergence: f64,
     pub mature_convergence: f64,
     /// Length (km) of the converging lower side of diffuse convergent zones (distributed
@@ -733,7 +731,6 @@ impl Simulation {
             mean_slab_length: trench_slab / trench_cells.max(1) as f64 / 1000.0,
             incipient_trench_length: by_stage[0].0 as f64 * boundary_length,
             unsettled_solves: self.unsettled_solves,
-            restrained_plates: self.restrained_plates,
             incipient_convergence: by_stage[0].1 / by_stage[0].0.max(1) as f64
                 * self.params.planet_radius
                 * 100.0

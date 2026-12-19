@@ -1606,7 +1606,7 @@ fn snapshot(
          converging at {:.2} cm/yr; {} shortened, mean {:.0} km, max {:.0} km) | created {}, merged {}, expired {}, \
          flips {}, continental overrides {}, initiation segments {} ({} grew to 300 km), \
          failed initiations {}, resumed subductions {}, localisations {} (stacked before so far {:.0} Gt), \
-         subducted at diffuse zones so far {:.0} Gt, weak thrusts {} | unsettled velocity solves {}, tiny plates slowed to the speed limit {}",
+         subducted at diffuse zones so far {:.0} Gt, weak thrusts {} | unsettled velocity solves {}",
         statistics.segments,
         statistics.slab_segments,
         statistics.mean_slab_length,
@@ -1632,7 +1632,6 @@ fn snapshot(
         segments.diffuse_subducted * cell_area / 1e12,
         statistics.weak_thrust_segments,
         statistics.unsettled_solves,
-        statistics.restrained_plates,
     );
     info!(
         "    crust mass (Gt): continental {:.3e}, transitional {:.3e}, oceanic {:.3e}, \

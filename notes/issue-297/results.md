@@ -1,5 +1,11 @@
 # #297: deforming sheet under weak basal drag — results
 
+**Decided (Sebastian, 2026-12-19):** `sheet.implicit_resistances` is **on by default** (the
+sea-floor age shift of +3.5 Myr, 1.5 SD, is not significant); the tiny-plate rule is
+**removed**, so plates are never slowed artificially and the 1600 °C arm counts 4 / 16 (the
+spikes are evaluated in #303). The runaway abort and a physical speed limit follow in #302.
+Statements below about the switch staying off or the tiny-plate rule are superseded.
+
 Plan: [plan.md](plan.md), plan review: [review-plan.md](review-plan.md), independent
 evaluation: [evaluation.md](evaluation.md) (it re-derived the stability counts, the default
 comparison, n(Q) and the speed ratios from the logs; its corrections are folded in here).
