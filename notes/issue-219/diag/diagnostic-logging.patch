@@ -1,0 +1,107 @@
+diff --git a/src/tectonics/mantle.rs b/src/tectonics/mantle.rs
+index 30c853c..1bfff36 100644
+--- a/src/tectonics/mantle.rs
++++ b/src/tectonics/mantle.rs
+@@ -252,6 +252,33 @@ impl MantleFlow {
+         }
+     }
+ 
++    /// Diagnostics (#219): per slab stage, the mass (kg) and the second moments
++    /// `Σ m r̂ᵢ r̂ⱼ` (xx, yy, zz, xy, xz, yz) of the sunken slabs.
++    pub fn slab_moments(&self) -> Vec<[f64; 7]> {
++        self.slab_mass
++            .iter()
++            .map(|masses| {
++                let mut out = [0.0; 7];
++                for (cell, &m) in masses.iter().enumerate() {
++                    let r = self.slab_grid.vertex(cell as u32);
++                    out[0] += m;
++                    out[1] += m * r.x * r.x;
++                    out[2] += m * r.y * r.y;
++                    out[3] += m * r.z * r.z;
++                    out[4] += m * r.x * r.y;
++                    out[5] += m * r.x * r.z;
++                    out[6] += m * r.y * r.z;
++                }
++                out
++            })
++            .collect()
++    }
++
++    /// Diagnostics (#219): the swell height (m) of a plume.
++    pub fn swell_height_of(&self, plume: &Plume) -> f64 {
++        self.plume_swell_height(plume)
++    }
++
+     pub fn plumes(&self) -> &[Plume] {
+         &self.plumes
+     }
+diff --git a/src/tectonics/mod.rs b/src/tectonics/mod.rs
+index 5abbd94..e59b02a 100644
+--- a/src/tectonics/mod.rs
++++ b/src/tectonics/mod.rs
+@@ -1678,6 +1678,64 @@ impl Simulation {
+             // The first solve's trenches fill the mantle's memory (#213).
+             self.mantle.prime(dt, &subduction, &slabs, &mut self.rng);
+         }
++        // Diagnostics for #219 (true polar wander): moments of the mantle's and the surface's
++        // mass distribution, for an offline estimate.
++        for (stage, m) in self.mantle.slab_moments().iter().enumerate() {
++            tracing::info!(
++                time = self.time,
++                stage,
++                mass = m[0],
++                xx = m[1],
++                yy = m[2],
++                zz = m[3],
++                xy = m[4],
++                xz = m[5],
++                yz = m[6],
++                "TPWDIAG slab"
++            );
++        }
++        for plume in self.mantle.plumes() {
++            tracing::info!(
++                time = self.time,
++                x = plume.position.x,
++                y = plume.position.y,
++                z = plume.position.z,
++                swell = self.mantle.swell_height_of(plume),
++                age = plume.age,
++                "TPWDIAG plume"
++            );
++        }
++        {
++            // Continental crust, and the lithosphere's isostatic dipole proxy: counts and
++            // second moments of continental cells, and of the crust thickness.
++            let mut c = [0.0; 7];
++            let mut h = [0.0; 7];
++            for cell in 0..self.mesh.len() as u32 {
++                let r = self.mesh.vertex(cell);
++                let crust = self.surface_crust(cell);
++                let w = if crust.is_continental() { 1.0 } else { 0.0 };
++                let t = crust.thickness;
++                for (acc, v) in [(&mut c, w), (&mut h, t)] {
++                    acc[0] += v;
++                    acc[1] += v * r.x * r.x;
++                    acc[2] += v * r.y * r.y;
++                    acc[3] += v * r.z * r.z;
++                    acc[4] += v * r.x * r.y;
++                    acc[5] += v * r.x * r.z;
++                    acc[6] += v * r.y * r.z;
++                }
++            }
++            tracing::info!(
++                time = self.time,
++                n = c[0], xx = c[1], yy = c[2], zz = c[3], xy = c[4], xz = c[5], yz = c[6],
++                "TPWDIAG continents"
++            );
++            tracing::info!(
++                time = self.time,
++                n = h[0], xx = h[1], yy = h[2], zz = h[3], xy = h[4], xz = h[5], yz = h[6],
++                "TPWDIAG thickness"
++            );
++        }
+         let before_deep = self.felsic_and_sediment();
+         // The plumes' crust: LIPs of the heads that arrived, tails of the older plumes.
+         self.volcanism_step(dt);
