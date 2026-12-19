@@ -31,7 +31,7 @@
 //!
 //! See `notes/issue-154/plan.md` for the values and their sources.
 
-use crate::carbonate::{CARBONATE_MOLAR_MASS, PrecipitationParams};
+use crate::carbonate::{CARBONATE_MOLAR_MASS, CO2_MOLAR_MASS, PrecipitationParams};
 use crate::isostasy::OCEANIC_DENSITY;
 use crate::math;
 use crate::presets::{co2_forcing, co2_ratio_for_forcing};
@@ -79,12 +79,25 @@ pub struct CarbonParams {
     /// Arc degassing per kg of subducted sediment (mol/kg): its carbonate, about half returns.
     pub slab_sediment_carbon: f64,
     /// Plume degassing per m²/s of plume flux ([`crate::tectonics::Plume::flux`]), mol/yr per
-    /// m²/s: 1 Tmol/yr for the model's typical ~9 plumes (0.036 m²/s).
+    /// m²/s: 1 Tmol/yr for the model's typical ~9 plumes (0.036 m²/s). Only used with
+    /// [`Self::tail_magma_carbon`] off.
     pub plume_carbon: f64,
+    /// Whether the plume tails degas the CO₂ of the magma they actually add (#229):
+    /// [`Self::tail_carbon`] per kg of tail crust ([`TectonicDrivers::tail_crust`]), so the
+    /// source follows the tail magmatism (its lid factor, the plumes' fluxes). Off
+    /// (`tail_magma_carbon=0`): #196's fixed [`Self::plume_carbon`] per plume flux, which
+    /// implies ~0.8 mol C (~3.5 wt% CO₂) per kg of the tails' magma.
+    pub tail_magma_carbon: bool,
+    /// Degassing per kg of plume-tail crust (mol/kg; #229): 0.5 wt% CO₂, the middle of the
+    /// 0.3–1 wt% of plume-enriched primary basalt (Dasgupta & Hirschmann 2010; Kīlauea ~0.7 wt%,
+    /// Gerlach et al. 2002). More than the LIPs' [`Self::lip_carbon`]: tails melt less, so their
+    /// melt is richer in the incompatible CO₂.
+    pub tail_carbon: f64,
     /// Degassing per kg of crust emplaced by large igneous provinces (mol/kg; #106): the CO₂ of
     /// a plume head's magma, erupted and intruded (~0.3 wt% CO₂; basaltic magmas carry
     /// 0.1–0.5 wt%). Booked into the plume source in the step of the LIP, as a pulse. The tails'
-    /// magma is [`Self::plume_carbon`]'s, so their crust adds no carbon of its own.
+    /// magma is [`Self::tail_carbon`]'s (or, with [`Self::tail_magma_carbon`] off,
+    /// [`Self::plume_carbon`]'s, so their crust adds no carbon of its own).
     pub lip_carbon: f64,
     /// Metamorphic decarbonation per kg of sediment metamorphosed by burial or stacked in
     /// collisions (mol/kg).
@@ -233,6 +246,8 @@ impl Default for CarbonParams {
             slab_age: 100.0,
             slab_sediment_carbon: 0.15,
             plume_carbon: 1e12 / 0.036,
+            tail_magma_carbon: true,
+            tail_carbon: 0.005 / CO2_MOLAR_MASS,
             lip_carbon: 0.07,
             metamorphic_carbon: 0.5,
             land_weathering: 0.073,
@@ -283,6 +298,10 @@ impl CarbonParams {
             self.altered_crust_samples = value != 0.0;
             return Ok(());
         }
+        if name == "tail_magma_carbon" {
+            self.tail_magma_carbon = value != 0.0;
+            return Ok(());
+        }
         if name == "marble" {
             self.marble = value != 0.0;
             return Ok(());
@@ -320,6 +339,7 @@ impl CarbonParams {
             "slab_age" => &mut self.slab_age,
             "slab_sediment_carbon" => &mut self.slab_sediment_carbon,
             "plume_carbon" => &mut self.plume_carbon,
+            "tail_carbon" => &mut self.tail_carbon,
             "lip_carbon" => &mut self.lip_carbon,
             "metamorphic_carbon" => &mut self.metamorphic_carbon,
             "land_weathering" => &mut self.land_weathering,
@@ -457,6 +477,8 @@ pub struct TectonicDrivers {
     pub metamorphic_sediment: f64,
     /// Crust emplaced by large igneous provinces (#106).
     pub lip_crust: f64,
+    /// Crust emplaced by the plume tails (#221; #229 degasses its CO₂).
+    pub tail_crust: f64,
     /// Sum of the current plume fluxes in m²/s.
     pub plume_flux: f64,
     /// Carbonate (kg, #200) subducted (with the slab and by subduction erosion), and
@@ -895,6 +917,19 @@ impl CarbonCycle {
         let drivers = input.drivers;
         // LIPs degas in the step they erupt (a pulse, not smoothed).
         let lip_crust = rate(drivers.lip_crust, previous.lip_crust);
+        // The plumes' degassing from the mantle (mol/yr): their tails' (#229: the CO₂ of the
+        // tail magma of the step, as it erupts and intrudes; else #196's per plume flux) and
+        // their heads' LIPs. Neither is smoothed: the tail crust follows the plume fluxes, which
+        // change over Myr, not with the grid, and the LIPs are pulses.
+        let (tail_degassing, lip_degassing) = {
+            let params = &self.params;
+            let tails = if params.tail_magma_carbon {
+                params.tail_carbon * rate(drivers.tail_crust, previous.tail_crust)
+            } else {
+                params.plume_carbon * drivers.plume_flux
+            };
+            (tails, params.lip_carbon * lip_crust)
+        };
         let raw = Rates {
             ridge: rate(drivers.new_sea_floor, previous.new_sea_floor),
             ridge_melt: rate(
@@ -973,7 +1008,7 @@ impl CarbonCycle {
         // Degassing without the slab's seafloor carbon (which depends on φ). With the carbonate
         // sediment, the sediment's carbon follows its carbonate (the buffers above).
         let degassing_of = |rates: &Rates| {
-            let plumes = params.plume_carbon * drivers.plume_flux + params.lip_carbon * lip_crust;
+            let plumes = tail_degassing + lip_degassing;
             if carbonate {
                 Sources {
                     ridges: params.ridge_carbon * rates.ridge_melt,
@@ -1131,8 +1166,8 @@ impl CarbonCycle {
             weathering_intensity: intensity,
             new_sea_floor: rates.ridge_area,
             arc_plume_mantle_degassing: params.wedge_carbon * rates.wedge
-                + params.plume_carbon * drivers.plume_flux
-                + params.lip_carbon * lip_crust,
+                + tail_degassing
+                + lip_degassing,
             land_burial,
             seafloor_burial,
             arc_wedge: params.wedge_carbon * rates.wedge,
@@ -1416,6 +1451,8 @@ mod tests {
             subducted_sediment: step * 2e18,
             metamorphic_sediment: step * 1e18,
             lip_crust: 0.0,
+            // ~1 × 10¹² kg/yr of tail magma over steps of 1 Myr.
+            tail_crust: step * 1e18,
             plume_flux: 0.03,
             subducted_carbonate: 0.0,
             decarbonated_carbonate: 0.0,
@@ -1465,6 +1502,67 @@ mod tests {
                 (b.ridges, b.arcs, b.metamorphic)
             );
         }
+    }
+
+    /// With `tail_magma_carbon` (#229) the tails degas `tail_carbon` per kg of the step's tail
+    /// crust, whatever the plume flux; off, #196's `plume_carbon` per plume flux.
+    #[test]
+    fn plume_tails_degas_the_carbon_of_their_magma() {
+        let land = vec![cell(15.0); 10];
+        let params = CarbonParams {
+            degassing_smoothing: 0.0,
+            ..CarbonParams::default()
+        };
+        assert!(params.tail_magma_carbon);
+        // 0.5 wt% CO₂.
+        assert!((params.tail_carbon * CO2_MOLAR_MASS - 0.005).abs() < 1e-12);
+        let sources = |params: &CarbonParams, tail: f64, flux: f64| {
+            let mut cycle = CarbonCycle::new(params.clone(), 20.0, OCEAN, AREA);
+            cycle.start(drivers(0.0, 1.0));
+            let base = drivers(1.0, 1.0);
+            cycle.step(&input(
+                &land,
+                TectonicDrivers {
+                    tail_crust: tail,
+                    plume_flux: flux,
+                    ..base
+                },
+                0.0,
+            ));
+            *cycle.state()
+        };
+        let tail = 3e18;
+        for flux in [0.0, 0.03, 0.1] {
+            let state = sources(&params, tail, flux);
+            let expected = params.tail_carbon * tail / 1e6;
+            assert!(
+                (state.sources.plumes - expected).abs() <= 1e-12 * expected,
+                "{flux}"
+            );
+            assert!(
+                (state.arc_plume_mantle_degassing - state.arc_wedge - expected).abs()
+                    <= 1e-9 * expected
+            );
+        }
+        let off = CarbonParams {
+            tail_magma_carbon: false,
+            ..params.clone()
+        };
+        for tail in [0.0, 3e18] {
+            let state = sources(&off, tail, 0.03);
+            let expected = off.plume_carbon * 0.03;
+            assert!((state.sources.plumes - expected).abs() <= 1e-12 * expected);
+            // Main's order of the sum, bit for bit.
+            assert_eq!(
+                state.arc_plume_mantle_degassing.to_bits(),
+                (state.arc_wedge + off.plume_carbon * 0.03 + off.lip_carbon * 0.0).to_bits()
+            );
+        }
+        let mut set = CarbonParams::default();
+        set.set("tail_magma_carbon", 0.0).unwrap();
+        set.set("tail_carbon", 0.2).unwrap();
+        assert!(!set.tail_magma_carbon);
+        assert_eq!(set.tail_carbon, 0.2);
     }
 
     /// The cycle acts from the first step (#232): the CO₂ moves at once where the sinks do not
@@ -1948,6 +2046,7 @@ mod tests {
             ridge_carbon: 0.0,
             wedge_carbon: 0.0,
             plume_carbon: 0.0,
+            tail_carbon: 0.0,
             slab_sediment_carbon: 0.0,
             metamorphic_carbon: 0.0,
             ..CarbonParams::default()
