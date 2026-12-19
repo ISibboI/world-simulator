@@ -105,8 +105,8 @@ production that is the physics (Archean thick crust could not stay cool; England
 
 ## 4. Tests
 
-- `moho_temperature` with the switch: reference column → q_m ≈ 30.7 mW/m², keel → ~14; thicker
-  crust → lower q_m; young strength age → hotter Moho but below main's half-space value; never
+- `moho_temperature` with the switch: reference column → q_m ≈ 30.9 mW/m², keel → ~14; thicker
+  crust → lower q_m; young strength age → hotter Moho, at most main's half-space value, and more mantle heat flow; never
   above T_p; R/k > T_L − T_s → q_m = 0; oceanic crust unchanged.
 - Off switch: identical to main's function (unit) and state hash (run).
 - Heat flow: continental surface heat flow uses the same q_m as the Moho.
