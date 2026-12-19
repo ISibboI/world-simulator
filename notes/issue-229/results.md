@@ -72,15 +72,17 @@ The runs diverge chaotically after the first steps, so the arms are compared as 
 ## Findings
 
 - **Plume source**: 1.0 → 0.19–0.24 Tmol/yr (−0.75 to −0.85). Of the late 0.24, ~0.13 Tmol/yr
-  are the tails (0.39 km³/yr × 2950 kg/m³ × 0.114 mol/kg) and ~0.1 the LIPs (unchanged). With
+  are the tails (0.39 km³/yr × 2950 kg/m³ × 0.114 mol/kg) and the rest the LIPs (unchanged;
+  an approximate split inferred from the logged tail magma, as the log shows only the sum, and
+  the LIPs are pulses). With
   the literature range 0.3–1 wt% the tails would give 0.08–0.26 Tmol/yr (linear; not run). The
   plume source now follows the tail magma; its seed scatter falls from ±0.24 to ±0.03 late.
 - **Total degassing**: −0.8 to −1.3 Tmol/yr (−6 to −10 %; the arcs fall a little too, as less
   carbon cycles through the altered sea floor).
 - **pCO₂** −6 % in the first 100 Myr, −19 % at 100–500 Myr and −19 % at 500–1000 Myr
-  (0.85 ± 0.12 → 0.69 ± 0.06 bar; Welch t ≈ 3.4). **Global mean temperature** −1.0 K at
-  100–500 Myr and −1.9 K late (23.6 ± 0.8 → 21.7 ± 0.8 °C; t ≈ 4.8). Conclusive at 8 seeds;
-  no further seeds run.
+  (0.85 ± 0.12 → 0.69 ± 0.06 bar; Welch t ≈ 3.4). **Global mean temperature** −1.9 K late
+  (23.6 ± 0.8 → 21.7 ± 0.8 °C; t ≈ 4.8); at 100–500 Myr −1.0 K is not significant (t ≈ 1.5;
+  pCO₂ there t ≈ 2.9). Conclusive late at 8 seeds; no further seeds run.
 - **φ** stays 1: since #232 nothing calibrates it; the CO₂ re-balances instead (the issue's
   "φ re-calibrates" no longer applies).
 - **#223's volcanic gases** scale with the arc + plume mantle CO₂: the volcanic O₂-sink capacity
@@ -88,7 +90,9 @@ The runs diverge chaotically after the first steps, so the arms are compared as 
   (−0.30 → −0.29 W/m²). **#204's volcanic aerosol source** falls ~30 % (1.19 → 0.84 × Earth) for
   the same reason. Both are side effects of scaling H₂, S and aerosol per mol of mantle CO₂: the
   plume share of H₂/S/aerosol falls with the CO₂ per kg of magma, although S and H₂ per kg of
-  basalt do not follow its CO₂ enrichment. Not changed here; a possible follow-up is to scale them
+  basalt do not follow its CO₂ enrichment. Main's ~3.5 wt% CO₂ in the tail magma inflated the
+  plume share of H₂, S and aerosol too, so these drops largely remove a main artifact. Not changed
+  here; a possible follow-up is to scale them
   per kg of magma.
 - **Tail magma cap**: over all 16 runs the emplaced tail mass is 98 % of the nominal tail volume
   (the 2 % include the rounding of the logged numbers), so booking the emplaced mass loses next to

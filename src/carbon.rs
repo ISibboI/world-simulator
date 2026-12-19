@@ -919,7 +919,8 @@ impl CarbonCycle {
         let lip_crust = rate(drivers.lip_crust, previous.lip_crust);
         // The plumes' degassing from the mantle (mol/yr): their tails' (#229: the CO₂ of the
         // tail magma of the step, as it erupts and intrudes; else #196's per plume flux) and
-        // their heads' LIPs.
+        // their heads' LIPs. Neither is smoothed: the tail crust follows the plume fluxes, which
+        // change over Myr, not with the grid, and the LIPs are pulses.
         let (tail_degassing, lip_degassing) = {
             let params = &self.params;
             let tails = if params.tail_magma_carbon {
