@@ -413,14 +413,16 @@ pub struct TectonicParams {
     pub polarity_memory: f64,
     /// Maximum fraction of a cell spacing that a plate may move in one substep.
     pub max_substep_movement: f64,
-    /// Fastest motion of a cell by the plates' rotations (cm/yr) that a run accepts (#297):
-    /// beyond it the run stops with an error instead of taking ever more substeps (their
-    /// number grows with the speed without bound; runaways reached 10⁷ substeps per step and
-    /// spun for days). At the limit a 1 Myr step takes ~200 substeps. Earth's fastest plates
-    /// move at ~10–25 cm/yr, but small plates spinning about a nearby pole reach ~70 cm/yr at
-    /// a cell in stable runs under a weak drag, so the limit only catches runaways: 10 m/yr, a
-    /// cell spacing in ~10 kyr. The sheet's transport cycles have their own cap. 0 disables
-    /// the check (not the one for non-finite speeds).
+    /// Speed limit (cm/yr) of the plates at today's mantle (1350 °C), scaled with the mantle
+    /// temperature like [`lithosphere::free_sinking_speed`] (#297, #302): if a plate's rotation
+    /// moves one of its cells, or its deforming sheet moves one of its samples, faster than the
+    /// limit at the step's mantle temperature, the run stops with an error naming the plate.
+    /// An abort threshold for runaways, never a clamp: nothing slows plates down. Default: the
+    /// free-sinking speed of a slab in the asthenosphere, an upper bound on what slab pull can
+    /// drive (~106 cm/yr at 1350 °C, ~1400 at 1550 °C, ~4200 at 1650 °C; Earth's fastest
+    /// plates move at 15–25 cm/yr). Runaways reached 10⁷ cm/yr and 10⁷ substeps per step
+    /// (#297); the limit also caps the substeps of a step. 0 disables the limit (not the
+    /// checks for non-finite speeds, nor the caps within a step, see [`Simulation::begin_step`]).
     pub speed_limit: f64,
     /// Deformation of the plates (non-rigid plates, see [`sheet`]).
     pub sheet: SheetParams,
@@ -510,7 +512,7 @@ impl Default for TectonicParams {
             segment_radius: 500e3,
             polarity_flip_time: 3.0,
             max_substep_movement: 0.5,
-            speed_limit: 1000.0,
+            speed_limit: lithosphere::free_sinking_speed(eclogite::REFERENCE_MANTLE_TEMPERATURE),
             sheet: SheetParams::default(),
             breakup: BreakupParams::default(),
         }
@@ -1062,6 +1064,11 @@ pub struct Simulation {
     shared_rates: SharedSampleRates,
     /// Simulated time in Myr.
     time: f64,
+    /// Tectonic steps begun so far (for the speed limit's error, #302).
+    steps: u64,
+    /// The fastest deformation velocity (rad/Myr) of the sheet at the start of the step under
+    /// way, which caps the sheet's transport cycles within the step (#302); `None` between steps.
+    step_deformation: Option<f64>,
     /// The id of the next plate born (see [`Plate::id`]).
     next_plate_id: u32,
     /// The forces of the last torque balance, for the deformation of the plates.
@@ -1085,6 +1092,23 @@ pub struct TectonicStep {
     done: usize,
     /// Felsic crust and sediment at the start, for the material budget.
     start: (f64, f64, f64),
+}
+
+/// The fastest motions at the start of a step (see [`Simulation::check_speeds`]).
+#[derive(Clone, Copy, Debug)]
+struct StepSpeeds {
+    /// Fastest motion of a cell by its plate's rotation (cm/yr).
+    rotation: f64,
+    /// The same in rad/Myr.
+    rotation_angle: f64,
+    /// Fastest deformation velocity of a moving sample of the sheet (cm/yr).
+    deformation: f64,
+    /// Fastest motion of a moving sample of the sheet, rotation and deformation (cm/yr).
+    material: f64,
+    /// Fastest deformation velocity of any sample (rad/Myr), for the transport's cap.
+    max_deformation: f64,
+    /// The speed limit (cm/yr; infinite if disabled).
+    limit: f64,
 }
 
 impl TectonicStep {
@@ -1285,6 +1309,8 @@ impl Simulation {
             sediment_element_flows: SedimentElementFlows::default(),
             shared_rates: SharedSampleRates::default(),
             time: 0.0,
+            steps: 0,
+            step_deformation: None,
             next_plate_id: plate_count as u32,
             force_balance: None,
             sheet_geometry: sheet::SheetGeometry::default(),
@@ -1442,25 +1468,34 @@ impl Simulation {
         );
         self.update_plate_velocities(&mantle_velocity);
         self.deform_plates(dt);
+        self.steps += 1;
+        let speeds = self.check_speeds(dt);
         // The farthest any cell moves (a small plate turning about a pole inside it moves its
-        // cells much less than its angular speed suggests).
-        let max_angle = (0..self.mesh.len() as u32)
-            .map(|cell| {
-                self.plates[self.owners[cell as usize].plate as usize]
-                    .angular_velocity
-                    .cross(self.mesh.vertex(cell))
-                    .length()
-                    * dt
-            })
-            .fold(0.0, f64::max);
+        // cells much less than its angular speed suggests), a cell spacing per two substeps.
+        let to_cm_per_yr = self.params.planet_radius * 100.0 / 1e6;
+        let max_angle = speeds.rotation_angle * dt;
         let max_substep_angle = self.params.max_substep_movement * self.mesh.mean_edge_angle();
-        let (rotation, deformation) = self.check_speed_limit(max_angle / dt);
         let substeps = (max_angle / max_substep_angle).ceil().max(1.0) as usize;
+        // The speed limit caps the substeps (CFL): ~20 per Myr at 1350 °C, ~250 at 1550 °C.
+        let cap = (speeds.limit / to_cm_per_yr * dt / max_substep_angle * (1.0 + 1e-9))
+            .ceil()
+            .max(1.0);
+        assert!(
+            substeps as f64 <= cap,
+            "plate motion ran away in step {} at t = {:.2} Myr: {substeps} substeps, more than \
+             the {cap:.0} of the speed limit (#302)",
+            self.steps,
+            self.time
+        );
+        self.step_deformation = Some(speeds.max_deformation);
+        let (rotation, deformation) = (speeds.rotation, speeds.deformation);
         tracing::debug!(
             time = self.time,
             substeps,
             rotation,
             deformation,
+            material = speeds.material,
+            limit = speeds.limit,
             last_transport_cycles = self.sheet_statistics.transport_cycles,
             sheet_rms = self.sheet_statistics.rms_speed,
             sheet_max = self.sheet_statistics.max_speed,
@@ -1538,57 +1573,138 @@ impl Simulation {
         );
     }
 
-    /// Stops the run (#297) if a plate's rotation moves a cell faster than
-    /// [`TectonicParams::speed_limit`], or the plates or the sheet move at a non-finite speed:
-    /// the substeps of a step grow with the speed without bound, so a runaway would otherwise
-    /// spin for days (an infinite speed forever). `max_rotation` is the fastest
-    /// motion of a cell by the plates' rotations (rad/Myr).
-    /// Returns the fastest rotation and deformation speed (cm/yr).
-    fn check_speed_limit(&self, max_rotation: f64) -> (f64, f64) {
-        let to_cm_per_yr = self.params.planet_radius * 100.0 / 1e6;
-        let rotation = max_rotation * to_cm_per_yr;
-        let deformation = self
-            .plates
-            .iter()
-            .flat_map(|plate| {
-                plate
-                    .sheet
-                    .active
-                    .iter()
-                    .map(|&local| plate.sheet.velocity[local as usize].length())
-            })
-            .fold(0.0, |a: f64, b| {
-                if a.is_nan() || b.is_nan() {
-                    f64::NAN
-                } else {
-                    a.max(b)
-                }
-            })
-            * to_cm_per_yr;
+    /// The speed limit (cm/yr) at the mantle temperature of the step (see
+    /// [`TectonicParams::speed_limit`]); infinite if disabled.
+    pub fn speed_limit(&self) -> f64 {
         let limit = self.params.speed_limit;
-        // `f64::max` above (and in `begin_step`) skips NaN: check the rotations themselves.
-        let finite = rotation.is_finite()
-            && deformation.is_finite()
-            && self
-                .plates
-                .iter()
-                .all(|plate| plate.angular_velocity.is_finite());
-        if !finite || (limit > 0.0 && rotation > limit) {
-            let note = if finite { "" } else { " (not finite)" };
-            panic!(
-                "plate motion ran away at t = {:.2} Myr{note}: fastest plate rotation \
-                 {rotation:.1} cm/yr (limit {limit} cm/yr), fastest deformation of the sheet \
-                 {deformation:.1} cm/yr (`--set speed_limit=…`, 0 disables the \
-                 limit but not the check for non-finite speeds); see #297",
-                self.time
-            );
+        if limit > 0.0 {
+            limit * lithosphere::free_sinking_speed(self.coupling().mantle_temperature)
+                / lithosphere::free_sinking_speed(eclogite::REFERENCE_MANTLE_TEMPERATURE)
+        } else {
+            f64::INFINITY
         }
-        (rotation, deformation)
+    }
+
+    /// Stops the run (#297, #302) with an error naming the plate if a plate's rotation moves
+    /// one of its cells, or its sheet moves one of its samples (rotation and deformation), faster
+    /// than the speed limit ([`Self::speed_limit`]), or if a plate or the sheet moves at a
+    /// non-finite speed (with or without the limit): the substeps of a step grow with the speed
+    /// without bound, so a runaway would otherwise spin for days (an infinite speed forever).
+    /// Only reads the state. `dt` (Myr) is the step's, for the error.
+    fn check_speeds(&self, dt: f64) -> StepSpeeds {
+        let to_cm_per_yr = self.params.planet_radius * 100.0 / 1e6;
+        let limit = self.speed_limit();
+        let count = self.plates.len();
+        let mut cells = vec![0usize; count];
+        // Per plate: fastest rotation at an owned cell, fastest material speed of a moving
+        // sample (rad/Myr); NaN marks a non-finite speed.
+        let mut rotation = vec![0.0f64; count];
+        let mut material = vec![0.0f64; count];
+        let fastest = |a: f64, b: f64| {
+            if a.is_nan() || b.is_nan() {
+                f64::NAN
+            } else {
+                a.max(b)
+            }
+        };
+        for cell in 0..self.mesh.len() as u32 {
+            let plate = self.owners[cell as usize].plate as usize;
+            cells[plate] += 1;
+            let speed = self.plates[plate]
+                .angular_velocity
+                .cross(self.mesh.vertex(cell))
+                .length();
+            rotation[plate] = fastest(rotation[plate], speed);
+        }
+        let (mut deformation, mut max_deformation) = (0.0f64, 0.0f64);
+        for (index, plate) in self.plates.iter().enumerate() {
+            if !plate.angular_velocity.is_finite() {
+                rotation[index] = f64::NAN;
+            }
+            for &local in &plate.sheet.active {
+                let u = plate.rotation * plate.sheet.velocity[local as usize];
+                let r = plate.rotation * self.mesh.vertex(local);
+                let speed = (plate.angular_velocity.cross(r) + u).length();
+                material[index] = fastest(material[index], speed);
+                deformation = fastest(deformation, u.length());
+            }
+            // Every sample's velocity can enter the transport (its cap, see `transport_crust`).
+            for u in &plate.sheet.velocity {
+                max_deformation = fastest(max_deformation, u.length());
+            }
+        }
+        let speeds = StepSpeeds {
+            rotation: rotation.iter().copied().fold(0.0, fastest) * to_cm_per_yr,
+            rotation_angle: rotation.iter().copied().fold(0.0, fastest),
+            deformation: deformation * to_cm_per_yr,
+            material: material.iter().copied().fold(0.0, fastest) * to_cm_per_yr,
+            max_deformation,
+            limit,
+        };
+        let finite = speeds.rotation.is_finite()
+            && speeds.material.is_finite()
+            && max_deformation.is_finite();
+        // Also stops on a NaN limit (a non-finite mantle temperature).
+        let over = |speed: f64| limit.is_nan() || speed * to_cm_per_yr > limit;
+        if finite
+            && !over(speeds.rotation_angle)
+            && !over(material.iter().copied().fold(0.0, f64::max))
+        {
+            return speeds;
+        }
+        // The plate that is farthest over the limit (or not finite).
+        let excess = |index: usize| {
+            let speed = rotation[index].max(material[index]);
+            if rotation[index].is_nan() || material[index].is_nan() {
+                f64::INFINITY
+            } else {
+                speed
+            }
+        };
+        let index = (0..count)
+            .max_by(|&a, &b| excess(a).total_cmp(&excess(b)))
+            .expect("a run has plates");
+        let plate = &self.plates[index];
+        let (by, speed) = if rotation[index].is_nan() || rotation[index] >= material[index] {
+            ("its rotation at one of its cells", rotation[index])
+        } else {
+            (
+                "its deforming sheet at one of its samples (rotation and deformation)",
+                material[index],
+            )
+        };
+        let note = if finite {
+            ""
+        } else {
+            " (a speed is not finite)"
+        };
+        panic!(
+            "plate motion ran away in step {} (t = {:.2} to {:.2} Myr){note}: plate {index} \
+             (id {}, {} cells, {:.2}% of the surface) moves at {:.1} cm/yr by {by}, above the \
+             speed limit of {limit:.0} cm/yr at T_p = {:.0} °C (the free-sinking speed of a \
+             slab; `--set speed_limit=…` sets it at 1350 °C, 0 disables it but not the check \
+             for non-finite speeds). Fastest of all plates: rotation {:.1} cm/yr, sheet \
+             {:.1} cm/yr (deformation alone {:.1} cm/yr); see #302",
+            self.steps,
+            self.time,
+            self.time + dt,
+            plate.id,
+            cells[index],
+            100.0 * cells[index] as f64 / self.mesh.len() as f64,
+            speed * to_cm_per_yr,
+            self.coupling().mantle_temperature,
+            speeds.rotation,
+            speeds.material,
+            speeds.deformation,
+        );
     }
 
     /// Takes the next substep of `step`.
     pub fn next_substep(&mut self, step: &mut TectonicStep) {
-        debug_assert!(step.substeps_left() > 0);
+        assert!(
+            step.substeps_left() > 0,
+            "a step took more substeps than it planned"
+        );
         self.substep(step.dt / step.substeps as f64);
         step.done += 1;
     }
@@ -1596,6 +1712,7 @@ impl Simulation {
     /// Ends `step` after its substeps: crustal flow, plate events, the mantle and the sea level.
     pub fn end_step(&mut self, step: TectonicStep) {
         debug_assert_eq!(step.substeps_left(), 0);
+        self.step_deformation = None;
         let TectonicStep { dt, start, .. } = step;
         let after_substeps = self.felsic_and_sediment();
         let rotations = self.rotations();
@@ -3052,29 +3169,166 @@ mod tests {
         Simulation::new(SphereMesh::icosphere(4), 8, TectonicParams::default(), seed)
     }
 
-    #[test]
-    #[should_panic(expected = "plate motion ran away")]
-    fn runaway_rotations_stop_the_run() {
-        // 2000 cm/yr at the fastest cell, in rad/Myr.
-        simulation(0).check_speed_limit(2000.0 / 637.1);
+    /// The message of the panic of `f` (which must panic).
+    fn panic_message(f: impl FnOnce()) -> String {
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+            .expect_err("should have stopped the run");
+        payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default()
+    }
+
+    /// Spins plate 0 about the z axis so that its fastest cell moves at about `speed` cm/yr.
+    fn spin(simulation: &mut Simulation, speed: f64) {
+        let fastest = (0..simulation.mesh.len() as u32)
+            .filter(|&cell| simulation.owners[cell as usize].plate == 0)
+            .map(|cell| DVec3::Z.cross(simulation.mesh.vertex(cell)).length())
+            .fold(0.0, f64::max);
+        let to_cm_per_yr = simulation.params.planet_radius * 100.0 / 1e6;
+        simulation.plates[0].angular_velocity = DVec3::Z * speed / to_cm_per_yr / fastest;
     }
 
     #[test]
-    #[should_panic(expected = "not finite")]
+    fn the_speed_limit_is_the_free_sinking_speed_scaled_with_the_mantle() {
+        let simulation = simulation(0);
+        let at = lithosphere::free_sinking_speed;
+        assert!((simulation.params.speed_limit - at(1350.0)).abs() < 1e-9);
+        assert!((at(1350.0) - 106.1).abs() < 0.5, "{}", at(1350.0));
+        assert!((at(1550.0) - 1397.0).abs() < 5.0, "{}", at(1550.0));
+        assert!((at(1650.0) - 4163.0).abs() < 20.0, "{}", at(1650.0));
+        let mantle = simulation.coupling().mantle_temperature;
+        let limit = simulation.speed_limit();
+        assert!((limit / at(mantle) - 1.0).abs() < 1e-12, "{limit}");
+    }
+
+    #[test]
+    fn runaway_rotations_stop_the_run_naming_the_plate() {
+        let mut simulation = simulation(0);
+        let limit = simulation.speed_limit();
+        spin(&mut simulation, 3.0 * limit);
+        let cells = simulation.owners.iter().filter(|o| o.plate == 0).count();
+        let message = panic_message(|| {
+            simulation.check_speeds(1.0);
+        });
+        assert!(
+            message.contains("plate motion ran away in step 0"),
+            "{message}"
+        );
+        assert!(
+            message.contains(&format!("plate 0 (id 0, {cells} cells")),
+            "{message}"
+        );
+        assert!(message.contains("by its rotation"), "{message}");
+        let speed = format!("moves at {}", (3.0 * limit).round() as u64 / 10);
+        assert!(message.contains(&speed), "{message}");
+    }
+
+    #[test]
+    fn runaway_sheets_stop_the_run_naming_the_plate() {
+        let mut simulation = simulation(0);
+        let limit = simulation.speed_limit();
+        let to_cm_per_yr = simulation.params.planet_radius * 100.0 / 1e6;
+        let local = simulation
+            .owners
+            .iter()
+            .find(|o| o.plate == 1)
+            .unwrap()
+            .local;
+        let plate = &mut simulation.plates[1];
+        plate.sheet.active = vec![local];
+        let r = simulation.mesh.vertex(local);
+        plate.sheet.velocity[local as usize] =
+            r.any_orthonormal_vector() * 2.0 * limit / to_cm_per_yr;
+        let message = panic_message(|| {
+            simulation.check_speeds(1.0);
+        });
+        assert!(message.contains("plate 1 (id 1,"), "{message}");
+        assert!(message.contains("by its deforming sheet"), "{message}");
+    }
+
+    #[test]
     fn non_finite_rotations_stop_the_run_even_without_a_limit() {
         let mut simulation = simulation(0);
         simulation.params.speed_limit = 0.0;
-        simulation.plates[0].angular_velocity = DVec3::new(f64::NAN, 0.0, 0.0);
-        simulation.check_speed_limit(0.0);
+        simulation.plates[2].angular_velocity = DVec3::new(f64::NAN, 0.0, 0.0);
+        let message = panic_message(|| {
+            simulation.check_speeds(1.0);
+        });
+        assert!(
+            message.contains("not finite") && message.contains("plate 2 "),
+            "{message}"
+        );
     }
 
     #[test]
     fn plausible_or_unlimited_speeds_pass() {
         let mut simulation = simulation(0);
-        let (rotation, _) = simulation.check_speed_limit(100.0 / 637.1);
-        assert!((rotation - 100.0).abs() < 1.0, "{rotation}");
+        let limit = simulation.speed_limit();
+        spin(&mut simulation, 0.9 * limit);
+        let speeds = simulation.check_speeds(1.0);
+        assert!((speeds.rotation / limit - 0.9).abs() < 1e-6, "{speeds:?}");
         simulation.params.speed_limit = 0.0;
-        simulation.check_speed_limit(1e6);
+        spin(&mut simulation, 1e3 * limit);
+        simulation.check_speeds(1.0);
+    }
+
+    /// A step just below the limit plans the substeps that the limit allows; a step cannot take
+    /// more than it planned.
+    #[test]
+    fn steps_take_the_planned_substeps_and_no_more() {
+        let mut simulation = simulation(0);
+        let limit = simulation.speed_limit();
+        for plate in &mut simulation.plates {
+            plate.angular_velocity = DVec3::ZERO;
+        }
+        spin(&mut simulation, 0.99 * limit);
+        // `begin_step` sets the rotations from the forces: check the count it plans from these.
+        let to_cm_per_yr = simulation.params.planet_radius * 100.0 / 1e6;
+        let spacing = simulation.params.max_substep_movement * simulation.mesh.mean_edge_angle();
+        let cap = (limit / to_cm_per_yr / spacing).ceil() as usize;
+        let speeds = simulation.check_speeds(1.0);
+        let planned = (speeds.rotation_angle / spacing).ceil() as usize;
+        assert!(planned <= cap && planned + 2 >= cap, "{planned} {cap}");
+        let mut step = simulation.begin_step(1.0);
+        while step.substeps_left() > 0 {
+            simulation.next_substep(&mut step);
+        }
+        let message = panic_message(|| simulation.next_substep(&mut step));
+        assert!(
+            message.contains("more substeps than it planned"),
+            "{message}"
+        );
+    }
+
+    /// A step that starts at normal speeds but whose sheet then runs away within the step stops
+    /// at the transport's cap instead of taking ever more sub-cycles.
+    #[test]
+    fn a_sheet_running_away_within_a_step_stops_the_run() {
+        let mut simulation = simulation(0);
+        let mut step = simulation.begin_step(1.0);
+        let start = simulation.step_deformation.expect("set by begin_step");
+        assert!(start.is_finite());
+        let to_cm_per_yr = simulation.params.planet_radius * 100.0 / 1e6;
+        // After the start of the step: a sample deforms at 10⁶ cm/yr.
+        let local = simulation
+            .owners
+            .iter()
+            .find(|o| o.plate == 0)
+            .unwrap()
+            .local;
+        let r = simulation.mesh.vertex(local);
+        let plate = &mut simulation.plates[0];
+        plate.sheet.moving = true;
+        plate.sheet.active = vec![local];
+        plate.sheet.velocity[local as usize] = r.any_orthonormal_vector() * 1e6 / to_cm_per_yr;
+        let message = panic_message(|| simulation.next_substep(&mut step));
+        assert!(
+            message.contains("the sheet's transport ran away"),
+            "{message}"
+        );
+        assert!(message.contains("plate 0"), "{message}");
     }
 
     /// Alteration depth and alterable cations of the tests (#240): ~8.6 × 10⁶ mol/m² of
