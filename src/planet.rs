@@ -2881,7 +2881,12 @@ mod tests {
     /// fate to its initial mass.
     #[test]
     fn cover_export_and_budget_close() {
-        let simulation = Simulation::new(SphereMesh::icosphere(4), 8, TectonicParams::default(), 5);
+        // The cohort needs land within 4 Myr: without the hot mantle's shallower sea floor
+        // (#208 piece A), which floods the start's continents.
+        let mut params = TectonicParams::default();
+        params.lithosphere.elevation_residue = false;
+        params.lithosphere.elevation_thermal = false;
+        let simulation = Simulation::new(SphereMesh::icosphere(4), 8, params, 5);
         let start = simulation.cover_masses_gt();
         let mut planet = Planet::new(
             simulation,

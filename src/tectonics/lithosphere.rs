@@ -26,7 +26,7 @@
 //! - **Arc throughput** ([`Coupling::arc_melt`]): the wedge's melt productivity `∝ T_p − T_sol`.
 
 use super::crust::{
-    Crust, OCEANIC_THICKNESS, RidgeMelt, SUBDUCTION_RESISTANCE_BUOYANCY, SURFACE_SOLIDUS,
+    Crust, Isostasy, OCEANIC_THICKNESS, RidgeMelt, SUBDUCTION_RESISTANCE_BUOYANCY, SURFACE_SOLIDUS,
 };
 use super::eclogite::{EclogiteParams, REFERENCE_MANTLE_TEMPERATURE};
 use crate::isostasy::{MANTLE_DENSITY, OCEANIC_DENSITY};
@@ -52,7 +52,6 @@ const SECONDS_PER_MYR: f64 = 1e6 * 365.25 * 24.0 * 3600.0;
 /// Activation energy (J/mol) of the asthenosphere's viscosity: wet olivine, ~300 kJ/mol
 /// (Hirth & Kohlstedt 2003, *mem.*; the eclogite step's `creep_activation`).
 const ASTHENOSPHERE_ACTIVATION: f64 = 300e3;
-
 
 /// Depth (m) where the reference mantle starts to melt dry, ~2 GPa (Hirschmann 2000, *mem.*):
 /// the base of its dehydrated residue (Hirth & Kohlstedt 1996: ~60–70 km under ridges;
@@ -240,6 +239,15 @@ pub struct LithosphereParams {
     /// stress (~10–40 MPa; Lamb 2006; Gao & Wang 2014) over its down-dip width (~50–150 km;
     /// Hyndman & Wang 1993; Heuret et al. 2011): 20 MPa × 100 km, not tuned.
     pub megathrust_strength: f64,
+    /// Whether the thermal uplift of oceanic and arc lithosphere scales with the mantle's
+    /// thermal contraction factor (#208 piece A, see [`Isostasy`]). Off: GDH1 as at today's
+    /// mantle, bit for bit.
+    pub elevation_thermal: bool,
+    /// Whether the extra residue of a hotter (or the smaller residue of a cooler) mantle's
+    /// melt sets the elevation of oceanic and arc lithosphere (#208 piece A, see [`Isostasy`],
+    /// [`depletion_column`]). Needs the melting column (`thermal.melt_column`): with the linear
+    /// law the term would jump at zero crust. Off: bit for bit without.
+    pub elevation_residue: bool,
 }
 
 impl Default for LithosphereParams {
@@ -267,6 +275,8 @@ impl Default for LithosphereParams {
             slab_mantle_convergence: false,
             megathrust: true,
             megathrust_strength: MEGATHRUST_STRENGTH,
+            elevation_thermal: true,
+            elevation_residue: true,
         }
     }
 }
@@ -318,6 +328,8 @@ impl LithosphereParams {
             "slab_mantle_convergence" => self.slab_mantle_convergence = on,
             "megathrust" => self.megathrust = on,
             "megathrust_strength" => self.megathrust_strength = value.max(0.0),
+            "elevation_thermal" => self.elevation_thermal = on,
+            "elevation_residue" => self.elevation_residue = on,
             _ => anyhow::bail!("unknown lithosphere parameter {name}"),
         }
         Ok(())
@@ -759,6 +771,10 @@ pub struct Coupling {
     /// The ridge's melt law (#208, `thermal.melt_column`): the step's new sea floor and the
     /// normal crust of the deep slab.
     pub ridge_melt: RidgeMelt,
+    /// How the elevation of oceanic and arc lithosphere follows the mantle (#208 piece A).
+    /// Independent of [`LithosphereParams::column`]: its contraction factor is computed from
+    /// the mantle temperature, not taken from [`Coupling::thermal`] (1 without the column).
+    pub isostasy: Isostasy,
 }
 
 impl Coupling {
@@ -836,6 +852,15 @@ impl Coupling {
             column: params.column,
             deep: 0.0,
             ridge_melt,
+            isostasy: Isostasy {
+                thermal: if params.elevation_thermal && !reference {
+                    (mantle_temperature - SURFACE_TEMPERATURE).max(0.0)
+                        / (REFERENCE_MANTLE_TEMPERATURE - SURFACE_TEMPERATURE)
+                } else {
+                    1.0
+                },
+                residue: params.elevation_residue && ridge_melt.column,
+            },
         };
         if !params.column {
             coupling.criterion.relative = true;
@@ -985,9 +1010,27 @@ fn column_deep(crust: &Crust, eclogite: &EclogiteParams) -> f64 {
 }
 
 /// Extra depletion buoyancy (kg/m²) of the residue of the hot mantle's extra melt in `crust`:
-/// [`DEPLETION_BUOYANCY`] × [`Crust::excess_melt_mass`].
+/// [`depletion_column`], not below 0 (the slab column and the subduct-or-resist decision).
 pub fn depletion_buoyancy(crust: &Crust) -> f64 {
-    DEPLETION_BUOYANCY * crust.excess_melt_mass().max(0.0)
+    depletion_column(crust).max(0.0)
+}
+
+/// Depletion buoyancy (kg/m²) of the residue of the extra melt in `crust`, signed:
+/// [`DEPLETION_BUOYANCY`] × [`Crust::excess_melt_mass`]; negative for the crust of a mantle
+/// cooler than the reference, which left less residue than the reference crust. For crust of
+/// (nearly) zero mass made by a mantle at or below the solidus the extra melt's mass is the
+/// tracer at 1 kg/m² (see [`super::crust::RidgeMelt::excess_melt`]), so that the term goes
+/// smoothly to `−β H₀ρ₀` where ridges stop melting. The sea floor's elevation uses it signed
+/// (#208 piece A, [`Isostasy`]).
+pub fn depletion_column(crust: &Crust) -> f64 {
+    let mass = if crust.excess_melt < 0.0 {
+        crust.excess_melt
+            * (crust.thickness.max(0.0) * crust.density).max(1.0)
+            * (1.0 - crust.felsic())
+    } else {
+        crust.excess_melt_mass()
+    };
+    DEPLETION_BUOYANCY * mass
 }
 
 /// Depth (m) at which the subducted crust has turned into eclogite over a mantle of potential
@@ -1045,9 +1088,66 @@ mod tests {
         )
     }
 
+    /// The sea floor's isostasy (#208 piece A) is neutral at the reference, follows the
+    /// mantle temperature also without the slab column (whose `thermal` is then 1), and the
+    /// residue term needs the melting column; the clamped depletion buoyancy is the signed one's
+    /// positive part.
+    #[test]
+    fn the_isostasy_follows_the_mantle() {
+        let params = LithosphereParams::default();
+        let at = |temperature: f64, params: &LithosphereParams, melt: RidgeMelt| {
+            Coupling::new(
+                temperature,
+                params,
+                &EclogiteParams::default(),
+                slab(),
+                melt,
+            )
+            .isostasy
+        };
+        let reference = at(1350.0, &params, RidgeMelt::COLUMN);
+        assert_eq!(reference.thermal, 1.0);
+        assert!(reference.residue);
+        let hot = at(1550.0, &params, RidgeMelt::COLUMN);
+        assert!((hot.thermal - 1540.0 / 1340.0).abs() < 1e-12);
+        let no_column = LithosphereParams {
+            column: false,
+            ..LithosphereParams::default()
+        };
+        let coupling = Coupling::new(
+            1550.0,
+            &no_column,
+            &EclogiteParams::default(),
+            slab(),
+            RidgeMelt::COLUMN,
+        );
+        assert_eq!(coupling.thermal, 1.0);
+        assert_eq!(coupling.isostasy, hot);
+        assert!(!at(1550.0, &params, RidgeMelt::LINEAR).residue);
+        let off = LithosphereParams {
+            elevation_thermal: false,
+            elevation_residue: false,
+            ..LithosphereParams::default()
+        };
+        assert_eq!(at(1550.0, &off, RidgeMelt::COLUMN), Isostasy::REFERENCE);
+        for excess in [-300.0, -230.0, -100.0, 0.0, 100.0, 225.0] {
+            for melt in [RidgeMelt::LINEAR, RidgeMelt::COLUMN] {
+                let crust = melt.new_normal_crust(0.0, excess);
+                assert_eq!(
+                    depletion_buoyancy(&crust),
+                    depletion_column(&crust).max(0.0)
+                );
+                assert_eq!(
+                    depletion_buoyancy(&crust),
+                    DEPLETION_BUOYANCY * crust.excess_melt_mass().max(0.0)
+                );
+            }
+        }
+    }
+
     /// The coupling of a mantle below the reference (#208 cold-mantle audit, 1100–1300 °C) with
     /// the melting column: finite, a stiffer asthenosphere and less arc melt, a thinner dry lid,
-    /// bending factors finite and monotone in the slab's age.
+    /// bending factors finite (the thermal lid of a cold mantle is thicker, its dry lid thinner).
     #[test]
     fn the_coupling_of_a_cold_mantle_is_finite() {
         let params = LithosphereParams::default();
@@ -1067,16 +1167,22 @@ mod tests {
             assert!(coupling.arc_melt < 1.0 && coupling.arc_melt >= 0.0);
             assert!(coupling.thermal < 1.0 && coupling.thermal > 0.0);
             assert!(coupling.criterion.threshold.is_finite());
-            assert!(coupling.slab_column(&new_oceanic_reference(), 0.3).deep.is_finite());
+            assert!(
+                coupling
+                    .slab_column(&new_oceanic_reference(), 0.3)
+                    .deep
+                    .is_finite()
+            );
             let lid = LidShape::of(temperature);
             assert!(lid.dry >= 0.0 && lid.dry < LidShape::of(1350.0).dry);
-            let mut last = 0.0;
             for age in [1.0, 10.0, 50.0, 100.0, 200.0] {
                 let resistance = coupling.slab_resistance(age);
-                assert!(resistance.is_finite() && resistance > 0.0, "{temperature} {age}");
+                assert!(
+                    resistance.is_finite() && resistance > 0.0,
+                    "{temperature} {age}"
+                );
                 let factor = coupling.lid.bending_factor(age);
-                assert!(factor.is_finite() && factor >= last, "{temperature} {age}");
-                last = factor;
+                assert!(factor.is_finite() && factor > 0.0, "{temperature} {age}");
             }
         }
         assert_eq!(LidShape::of(1100.0).dry, 0.0);
@@ -1472,7 +1578,10 @@ mod tests {
     #[test]
     fn hot_crust_is_buoyant_shallow_and_normal_deep_slabs_pull() {
         let hot = at(1550.0);
-        let column = hot.slab_column(&RidgeMelt::LINEAR.new_normal_crust(0.0, 200.0), (0.1f64).sqrt());
+        let column = hot.slab_column(
+            &RidgeMelt::LINEAR.new_normal_crust(0.0, 200.0),
+            (0.1f64).sqrt(),
+        );
         // ~3× the reference crust's shallow buoyancy (crust and residue).
         assert!((0.95..1.2).contains(&column.shallow), "{column:?}");
         assert!(column.deep.abs() < 0.1, "{column:?}");

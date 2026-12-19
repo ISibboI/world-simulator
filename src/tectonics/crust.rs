@@ -9,7 +9,65 @@ use crate::math;
 
 use super::eclogite::REFERENCE_MANTLE_TEMPERATURE;
 use super::layers::{ELEMENTS, HeatMix, Layers, MAX_LAYERS, Merging, Placement};
-use super::lithosphere::SubductionCriterion;
+use super::lithosphere::{SubductionCriterion, depletion_column};
+
+/// How the elevation of oceanic and arc lithosphere follows the mantle (#208 piece A; switches
+/// `lithosphere.elevation_thermal` and `lithosphere.elevation_residue`). Isostatic elevation of
+/// oceanic lithosphere has three parts: the crust, the temperature of its mantle lithosphere
+/// (thermal subsidence) and the composition of its mantle lithosphere. The plate model
+/// ([`thermal_uplift`], GDH1) is calibrated at today's mantle; over a mantle of another
+/// temperature:
+///
+/// - **thermal amplitude**: the subsidence of a cooling plate is `∝ α (T_m − T_s)` (Parsons &
+///   Sclater 1977; Stein & Stein 1992), so the uplift of young lithosphere over fully cooled
+///   lithosphere (and so over the continents, whose crust gets none) scales with the thermal
+///   contraction factor `s = (T_p − 10) / (1350 − 10)` that also scales slab pull and ridge
+///   push ([`super::lithosphere::Coupling::thermal`]). The plate's thickness and time constant
+///   stay those of GDH1 (a thicker plate in a hot mantle is not modelled: its depletion largely
+///   offsets its extra contraction, Korenaga 2006, *mem.*).
+/// - **residue buoyancy**: melt extraction leaves a residue lighter than fertile peridotite by
+///   `Δρ/ρ ≈ β F` (Jordan 1979; Oxburgh & Parmentier 1977; Schutt & Lesher 2006, *mem.*);
+///   integrated over the residue column the buoyancy is `β ×` the mass of melt extracted. The
+///   reference crust's residue is in the calibration; the extra melt of a hotter mantle
+///   ([`Crust::excess_melt`]) leaves extra residue, which the slab column and the
+///   subduct-or-resist decision already count ([`super::lithosphere::depletion_buoyancy`]):
+///   `β m_x / ρ_m` of dry elevation ([`depletion_column`]), negative for the thinner crust of a
+///   mantle below the reference, down to `−β H₀ρ₀ / ρ_m` (~250 m) where ridges stop melting.
+///
+/// Both act through [`Crust::thermal_weight`] like the thermal uplift: on oceanic and arc
+/// lithosphere, not on normal continental crust, whose hot-mantle mafic crust has left its
+/// lithospheric mantle behind. At today's mantle both are exactly neutral.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Isostasy {
+    /// The thermal contraction factor `s` on the thermal uplift (exactly 1 at the reference
+    /// and with the switch off).
+    pub thermal: f64,
+    /// Whether the extra residue's buoyancy counts.
+    pub residue: bool,
+}
+
+impl Isostasy {
+    /// Today's mantle (and both switches off): GDH1 as calibrated, no residue term.
+    pub const REFERENCE: Self = Self {
+        thermal: 1.0,
+        residue: false,
+    };
+
+    /// Dry elevation (m) that the mantle lithosphere under `crust` adds at the age `age` (Myr)
+    /// before [`Crust::thermal_weight`]: the thermal uplift, scaled, plus the residue term.
+    fn lithosphere(self, crust: &Crust, age: f64) -> f64 {
+        let uplift = thermal_uplift(age);
+        let mut elevation = if self.thermal == 1.0 {
+            uplift
+        } else {
+            self.thermal * uplift
+        };
+        if self.residue {
+            elevation += depletion_column(crust) / MANTLE_DENSITY;
+        }
+        elevation
+    }
+}
 
 /// Oceanic crust is thinner than this (m); thicker crust is transitional or continental.
 const MAX_OCEANIC_THICKNESS: f64 = 12_000.0;
@@ -129,7 +187,12 @@ impl RidgeMelt {
     /// ([`RidgeMelt::normal_thickness`]) formed at the simulated time `time` (Myr) over mantle
     /// `mantle_excess` K hotter than the reference.
     pub(super) fn new_normal_crust(self, time: f64, mantle_excess: f64) -> Crust {
-        new_ridge_crust(time, self.normal_thickness(mantle_excess), mantle_excess, self)
+        new_ridge_crust(
+            time,
+            self.normal_thickness(mantle_excess),
+            mantle_excess,
+            self,
+        )
     }
 }
 
@@ -608,17 +671,28 @@ impl Crust {
     /// Elevation of the surface relative to sea level in metres at the simulated time `time`
     /// (Myr) and the sea level `sea_level` (an offset of dry elevations, see
     /// [`crate::sea::sea_level`]), from Airy isostasy of crust and
-    /// sediment plus the thermal uplift of young lithosphere.
-    pub fn surface_elevation(&self, time: f64, sea_level: f64) -> f64 {
-        isostasy::to_surface(self.dry_elevation(time) - sea_level)
+    /// sediment plus the thermal uplift of young lithosphere, over the mantle of `isostasy`.
+    pub fn surface_elevation(&self, time: f64, sea_level: f64, isostasy: Isostasy) -> f64 {
+        isostasy::to_surface(self.dry_elevation(time, isostasy) - sea_level)
     }
 
-    /// Surface elevation at time `time` without the water load (see [`crate::isostasy`]).
-    pub(super) fn dry_elevation(&self, time: f64) -> f64 {
+    /// Surface elevation at time `time` without the water load (see [`crate::isostasy`]), over
+    /// the mantle of `isostasy` (see [`Isostasy`]).
+    pub(super) fn dry_elevation(&self, time: f64, isostasy: Isostasy) -> f64 {
         self.crustal_buoyancy()
             + isostasy::sediment_dry_elevation(self.sediment)
-            + self.thermal_weight() * thermal_uplift(self.age(time))
+            + self.thermal_weight() * isostasy.lithosphere(self, self.age(time))
             - COMPENSATION
+    }
+
+    /// Dry elevation (m) that the residue term of `isostasy` adds to this column (#208 piece A;
+    /// 0 with the switch off): [`depletion_column`] / ρ_m × [`Crust::thermal_weight`].
+    pub fn residue_elevation(&self, isostasy: Isostasy) -> f64 {
+        if isostasy.residue {
+            self.thermal_weight() * depletion_column(self) / MANTLE_DENSITY
+        } else {
+            0.0
+        }
     }
 
     /// Dry elevation contributed by the crystalline crust. In thick crust, the part deeper than
@@ -644,14 +718,22 @@ impl Crust {
 
     /// The density with which [`isostasy::add_layer`] gives the same change of elevation as
     /// thinning this crust from the top: at the base of thick crust, the densified layer shrinks.
-    pub fn removal_isostatic_density(&self) -> f64 {
-        if self.thickness > DENSE_LOWER_CRUST_DEPTH {
+    /// With the residue term ([`Isostasy::residue`]) the extra residue goes with the mafic
+    /// crust removed (the tracer is kept, so the extra melt's mass shrinks with the crust): the
+    /// surface drops by `β · excess_melt · ρ (1 − felsic) / ρ_m` more per metre (weighted like
+    /// the thermal uplift), as if the crust removed were that much denser.
+    pub fn removal_isostatic_density(&self, isostasy: Isostasy) -> f64 {
+        let crustal = if self.thickness > DENSE_LOWER_CRUST_DEPTH {
             let dense_density = DENSE_LOWER_CRUST_DENSITY.max(self.density);
             let slope = self.density / dense_density * isostasy::dry_response(dense_density);
             MANTLE_DENSITY * (1.0 - slope)
         } else {
             self.density
+        };
+        if !isostasy.residue || self.excess_melt == 0.0 || self.thickness * self.density < 1.0 {
+            return crustal;
         }
+        crustal - self.thermal_weight() * depletion_column(self) / self.thickness
     }
 
     /// Thickness (m) of the densified lower crust: the part of the crust deeper than
@@ -878,9 +960,11 @@ impl Crust {
     }
 
     /// Crust with higher buoyancy overrides crust with lower buoyancy at convergent boundaries:
-    /// continental before oceanic, young (hot) oceanic before old oceanic.
+    /// continental before oceanic, young (hot) oceanic before old oceanic. Judged with today's
+    /// isostasy ([`Isostasy::REFERENCE`]): the polarity of subduction zones does not follow the
+    /// mantle's isostasy (#208 piece A changes the elevation only).
     pub(super) fn buoyancy(&self, time: f64) -> f64 {
-        self.dry_elevation(time)
+        self.dry_elevation(time, Isostasy::REFERENCE)
     }
 
     /// Adds crust of the given thickness, density and uniform felsic and metasediment mass
@@ -1371,7 +1455,8 @@ mod tests {
         assert!(crust.is_oceanic());
         // Thinner crust lies deeper (Airy isostasy).
         assert!(
-            crust.surface_elevation(3.0, 0.0) < new_oceanic_crust(3.0).surface_elevation(3.0, 0.0)
+            crust.surface_elevation(3.0, 0.0, Isostasy::REFERENCE)
+                < new_oceanic_crust(3.0).surface_elevation(3.0, 0.0, Isostasy::REFERENCE)
         );
     }
 
@@ -1544,11 +1629,17 @@ mod tests {
         assert!((basement.thickness - OCEANIC_THICKNESS).abs() < 1e-6);
         assert!(basement.felsic().abs() < 1e-9);
         // It subsides with age like the sea floor (and stands higher by its metasediment).
-        let young = filled.dry_elevation(-90.0);
-        let old = filled.dry_elevation(0.0);
+        let young = filled.dry_elevation(-90.0, Isostasy::REFERENCE);
+        let old = filled.dry_elevation(0.0, Isostasy::REFERENCE);
         let ocean = new_oceanic_crust(-100.0);
         let drop = young - old;
-        assert!((drop - (ocean.dry_elevation(-90.0) - ocean.dry_elevation(0.0))).abs() < 1e-6);
+        assert!(
+            (drop
+                - (ocean.dry_elevation(-90.0, Isostasy::REFERENCE)
+                    - ocean.dry_elevation(0.0, Isostasy::REFERENCE)))
+            .abs()
+                < 1e-6
+        );
         // Erosion takes the metasediment first (the eroded mass at the mean density, as the
         // erosion's mass budget counts it).
         let mut eroded = filled;
@@ -1697,7 +1788,10 @@ mod tests {
         assert!(column.normal_thickness(-100.0) > RidgeMelt::LINEAR.normal_thickness(-100.0));
         // The slow-spreading factor is the same for both laws.
         let factor = -math::exp_m1(-1.0f64);
-        assert_eq!(column.crust_thickness(1.0, 200.0), column.normal_thickness(200.0) * factor);
+        assert_eq!(
+            column.crust_thickness(1.0, 200.0),
+            column.normal_thickness(200.0) * factor
+        );
     }
 
     /// The column law's implied productivity `dF/dP = 2 h ρ_c g / P₀²` is the usual ~10%/GPa
@@ -1731,17 +1825,27 @@ mod tests {
                 }
                 assert!(crust.excess_melt.is_finite() && crust.excess_melt_mass().is_finite());
                 assert!(crust.excess_melt_thickness().is_finite());
-                assert!(crust.dry_elevation(0.0).is_finite());
+                assert!(crust.dry_elevation(0.0, Isostasy::REFERENCE).is_finite());
                 if excess < 0.0 {
                     assert_eq!(crust.density, OCEANIC_DENSITY);
                     assert!(crust.excess_melt <= 0.0);
                     assert!(crust.excess_melt_mass() <= 0.0);
-                    // Thinner than the reference: as is, no extra melt to take out.
-                    assert_eq!(crust.reference_equivalent(), crust);
+                    // The classes judge it as reference crust: the missing melt added back.
+                    if crust.thickness > 0.0 {
+                        let equivalent = crust.reference_equivalent();
+                        assert!(
+                            (equivalent.thickness - OCEANIC_THICKNESS).abs() < 300.0,
+                            "{melt:?} {excess}: {equivalent:?}"
+                        );
+                        assert_eq!(equivalent.excess_melt, 0.0);
+                    }
                 }
                 if crust.thickness > 0.0 {
                     assert!(crust.is_oceanic(), "{melt:?} {excess}: {crust:?}");
-                    assert!(!crust.resists_subduction(SubductionCriterion::REFERENCE));
+                    assert!(
+                        !crust.resists_subduction(RELATIVE),
+                        "{melt:?} {excess}: {crust:?}"
+                    );
                 }
             }
         }
@@ -1750,7 +1854,114 @@ mod tests {
         assert!(column.new_normal_crust(0.0, -200.0).thickness > 100.0);
         assert!(column.new_normal_crust(0.0, -100.0).thickness > 2000.0);
         assert_eq!(column.new_normal_crust(0.0, -250.0).thickness, 0.0);
-        assert_eq!(RidgeMelt::LINEAR.new_normal_crust(0.0, -100.0).thickness, 0.0);
+        assert_eq!(
+            RidgeMelt::LINEAR.new_normal_crust(0.0, -100.0).thickness,
+            0.0
+        );
+    }
+
+    /// The sea floor's elevation over a hot or cold mantle (#208 piece A): the residue term
+    /// and the thermal amplitude, neutral at the reference, signed below it, not on continents.
+    #[test]
+    fn sea_floor_elevation_follows_the_mantle() {
+        let column = RidgeMelt::COLUMN;
+        let residue = Isostasy {
+            thermal: 1.0,
+            residue: true,
+        };
+        // New ridge crust at +225 K stands β m_x / ρ_m higher with the residue.
+        let hot = column.new_normal_crust(0.0, 225.0);
+        let extra = hot.thickness * hot.density - OCEANIC_THICKNESS * OCEANIC_DENSITY;
+        let expected = 0.04 * extra / MANTLE_DENSITY;
+        let rise = hot.dry_elevation(0.0, residue) - hot.dry_elevation(0.0, Isostasy::REFERENCE);
+        assert!((rise - expected).abs() < 1e-6, "{rise} {expected}");
+        assert!((700.0..800.0).contains(&rise), "{rise}");
+        assert!((hot.residue_elevation(residue) - rise).abs() < 1e-9);
+        // 200 Myr old hot floor: the residue and (s − 1) × the uplift at 200 Myr.
+        let s = (1575.0 - 10.0) / 1340.0;
+        let both = Isostasy {
+            thermal: s,
+            residue: true,
+        };
+        let old = column.new_normal_crust(-200.0, 225.0);
+        let rise = old.dry_elevation(0.0, both) - old.dry_elevation(0.0, Isostasy::REFERENCE);
+        let expected = expected + (s - 1.0) * thermal_uplift(200.0);
+        assert!((rise - expected).abs() < 1e-6, "{rise} {expected}");
+        // Neutral at the reference: the tracer is exactly 0 and s exactly 1.
+        let reference = column.new_normal_crust(-30.0, 0.0);
+        assert_eq!(
+            reference.dry_elevation(0.0, both_at(1.0)),
+            reference.dry_elevation(0.0, Isostasy::REFERENCE)
+        );
+        // Continuous through the reference and signed below it, down to −β H₀ρ₀/ρ_m where
+        // ridges stop melting.
+        let term = |excess: f64| {
+            column
+                .new_normal_crust(0.0, excess)
+                .residue_elevation(residue)
+        };
+        assert!(term(1e-6).abs() < 1e-3 && term(-1e-6).abs() < 1e-3);
+        assert!(term(-100.0) < 0.0 && term(100.0) > 0.0);
+        let floor = -0.04 * OCEANIC_THICKNESS * OCEANIC_DENSITY / MANTLE_DENSITY;
+        assert!((term(-229.999) - floor).abs() < 1.0, "{}", term(-229.999));
+        assert!((term(-230.0) - floor).abs() < 1.0, "{}", term(-230.0));
+        assert!((term(-300.0) - floor).abs() < 1.0, "{}", term(-300.0));
+        // A normal continental column with a non-zero tracer does not move.
+        let continent = Crust {
+            thickness: 40e3,
+            density: CONTINENTAL_DENSITY,
+            layers: Layers::uniform(1.0),
+            excess_melt: 0.5,
+            ..new_oceanic_crust(-500.0)
+        };
+        assert_eq!(continent.thermal_weight(), 0.0);
+        assert_eq!(
+            continent.dry_elevation(0.0, both),
+            continent.dry_elevation(0.0, Isostasy::REFERENCE)
+        );
+    }
+
+    fn both_at(thermal: f64) -> Isostasy {
+        Isostasy {
+            thermal,
+            residue: true,
+        }
+    }
+
+    /// Erosion predicts the surface change of thinning a column from the top by
+    /// [`Crust::removal_isostatic_density`]; with the residue term the extra residue goes with
+    /// the crust removed (#208 piece A), for hot oceanic and arc columns alike.
+    #[test]
+    fn removal_density_matches_the_residue_term() {
+        let isostasy = both_at(1.1);
+        let hot = RidgeMelt::COLUMN.new_normal_crust(-20.0, 225.0);
+        let arc = Crust {
+            thickness: 30_000.0,
+            layers: Layers::uniform(0.3),
+            ..hot
+        };
+        assert_eq!(arc.thermal_weight(), 1.0, "{arc:?}");
+        let thick = Crust {
+            thickness: DENSE_LOWER_CRUST_DEPTH + 10_000.0,
+            ..arc
+        };
+        for crust in [hot, arc, thick] {
+            for isostasy in [isostasy, Isostasy::REFERENCE] {
+                let dh = 100.0;
+                let thinner = Crust {
+                    thickness: crust.thickness - dh,
+                    ..crust
+                };
+                let change =
+                    thinner.dry_elevation(0.0, isostasy) - crust.dry_elevation(0.0, isostasy);
+                let predicted =
+                    -dh * isostasy::dry_response(crust.removal_isostatic_density(isostasy));
+                assert!(
+                    (change - predicted).abs() < 1e-6 * dh,
+                    "{change} {predicted} {crust:?}"
+                );
+            }
+        }
     }
 
     /// Hot ridge crust (#208 phase 3): denser with the olivine of MgO-rich melts, and judged
@@ -1771,7 +1982,10 @@ mod tests {
             RidgeMelt::LINEAR.new_normal_crust(-30.0, 0.0).density,
             reference.density
         );
-        assert_eq!(RidgeMelt::LINEAR.new_normal_crust(-30.0, 0.0).excess_melt, 0.0);
+        assert_eq!(
+            RidgeMelt::LINEAR.new_normal_crust(-30.0, 0.0).excess_melt,
+            0.0
+        );
 
         let hot = RidgeMelt::LINEAR.new_normal_crust(-30.0, 200.0);
         assert!((hot.thickness - 23_000.0).abs() < 1e-6);

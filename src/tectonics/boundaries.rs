@@ -230,7 +230,7 @@ impl Simulation {
                     continue;
                 }
                 let mobility = (excess / params.crustal_flow_range).min(1.0).powi(3);
-                let source_elevation = source.dry_elevation(self.time);
+                let source_elevation = source.dry_elevation(self.time, self.isostasy());
                 let response = crate::isostasy::dry_response(source.density);
                 let r = self.mesh.vertex(cell);
                 for &neighbor in self.mesh.neighbors(cell) {
@@ -246,7 +246,8 @@ impl Simulation {
                     if !hole && !receiver.is_continental_origin_column() {
                         continue;
                     }
-                    let drop = source_elevation - receiver.dry_elevation(self.time);
+                    let drop =
+                        source_elevation - receiver.dry_elevation(self.time, self.isostasy());
                     if drop <= 0.0 {
                         continue;
                     }
@@ -1150,6 +1151,7 @@ impl Simulation {
                 plates,
                 owners,
                 time,
+                thermal.coupling.isostasy,
                 &params.matching,
                 matching_scratch,
                 matching_statistics,
@@ -1199,7 +1201,7 @@ impl Simulation {
             .collect();
         let elevations: Vec<f64> = crusts
             .iter()
-            .map(|crust| crust.dry_elevation(self.time))
+            .map(|crust| crust.dry_elevation(self.time, self.isostasy()))
             .collect();
         (0..cell_count as u32)
             .map(|cell| {
@@ -2793,8 +2795,8 @@ mod tests {
         let neighbor =
             simulation.plates[0].crust[simulation.mesh.neighbors(local)[0] as usize].unwrap();
         assert!(neighbor.age(time) < 1000.0);
-        let now = neighbor.surface_elevation(time, 0.0);
-        let later = neighbor.surface_elevation(time + 100.0, 0.0);
+        let now = neighbor.surface_elevation(time, 0.0, Isostasy::REFERENCE);
+        let later = neighbor.surface_elevation(time + 100.0, 0.0, Isostasy::REFERENCE);
         assert!(later < now - 50.0, "{now} → {later}");
     }
 
@@ -3271,7 +3273,11 @@ mod tests {
         assert!(simulation.one_cell_holes()[cell as usize]);
         let mass = simulation.total_mass();
         let depth = |simulation: &Simulation| {
-            let elevation = |c: u32| simulation.surface_crust(c).dry_elevation(0.0);
+            let elevation = |c: u32| {
+                simulation
+                    .surface_crust(c)
+                    .dry_elevation(0.0, Isostasy::REFERENCE)
+            };
             simulation
                 .mesh
                 .neighbors(cell)

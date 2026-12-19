@@ -379,9 +379,13 @@ impl Simulation {
             if opening > 0.0 {
                 // Ridges make crust of their spreading rate (#141); rifts a share of normal
                 // crust.
-                let volume = opening * self.ridge_melt().normal_thickness(self.mantle_excess()) * share;
-                let ridge_volume =
-                    opening * self.ridge_melt().crust_thickness(-convergence, self.mantle_excess()) * share;
+                let volume =
+                    opening * self.ridge_melt().normal_thickness(self.mantle_excess()) * share;
+                let ridge_volume = opening
+                    * self
+                        .ridge_melt()
+                        .crust_thickness(-convergence, self.mantle_excess())
+                    * share;
                 let ridge = (ridge_volume, VolcanicSource::Ridge, RIDGE_ERUPTED);
                 let rift = (
                     volume * RIFT_MELT_SHARE,

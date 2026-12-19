@@ -75,7 +75,6 @@ const SECONDS_PER_MYR: f64 = 1e6 * 365.25 * 24.0 * 3600.0;
 /// Mean surface temperature (°C) of the conductive cooling.
 const SURFACE_TEMPERATURE: f64 = 10.0;
 
-
 /// The run's epoch 0 in Myr before today (see [`crate::sun`]).
 const START_AGE: f64 = 4000.0;
 
@@ -202,8 +201,10 @@ impl ThermalParams {
 
     /// The ridge's melt law (`melt_column`).
     pub fn ridge_melt(&self) -> RidgeMelt {
-        RidgeMelt {
-            column: self.melt_column,
+        if self.melt_column {
+            RidgeMelt::COLUMN
+        } else {
+            RidgeMelt::LINEAR
         }
     }
 
@@ -532,6 +533,12 @@ impl Simulation {
     /// The ridge's melt law (#208, `thermal.melt_column`).
     pub(super) fn ridge_melt(&self) -> RidgeMelt {
         self.thermal.coupling.ridge_melt
+    }
+
+    /// How the elevation of oceanic and arc lithosphere follows the step's mantle (#208 piece
+    /// A, see [`super::Isostasy`]).
+    pub fn isostasy(&self) -> super::Isostasy {
+        self.thermal.coupling.isostasy
     }
 
     /// The heat flows of the interior in the last step (see [`HeatFlow`]): the surface heat
@@ -1226,8 +1233,9 @@ mod tests {
         let per_melt = ridge_carbon_per_melt(RidgeMelt::LINEAR, 200.0);
         assert!((per_melt - 0.555).abs() < 0.01, "{per_melt}");
         // Per area the ridge degasses more (the melting column is taller).
-        let per_area = per_melt * RidgeMelt::LINEAR.normal_thickness(200.0) * ridge_crust_density(200.0)
-            / (RidgeMelt::LINEAR.normal_thickness(0.0) * ridge_crust_density(0.0));
+        let per_area =
+            per_melt * RidgeMelt::LINEAR.normal_thickness(200.0) * ridge_crust_density(200.0)
+                / (RidgeMelt::LINEAR.normal_thickness(0.0) * ridge_crust_density(0.0));
         // The CO₂ per area of new sea floor is the column's for both laws (#208 piece B).
         for melt in [RidgeMelt::LINEAR, RidgeMelt::COLUMN] {
             for excess in [-200.0, -100.0, -50.0, 50.0, 100.0, 200.0, 250.0] {
@@ -1239,7 +1247,10 @@ mod tests {
                 }
                 let per_area = ridge_carbon_per_melt(melt, excess) * mass
                     / (RidgeMelt::LINEAR.normal_thickness(0.0) * ridge_crust_density(0.0));
-                assert!((per_area - column).abs() < 1e-12, "{melt:?} {excess}: {per_area}");
+                assert!(
+                    (per_area - column).abs() < 1e-12,
+                    "{melt:?} {excess}: {per_area}"
+                );
             }
             assert!(ridge_carbon_per_melt(melt, -300.0).is_finite());
         }
@@ -1322,6 +1333,10 @@ mod tests {
             params.thermal.start_temperature = temperature;
             params.thermal.evolve = false;
             params.thermal.melt_column = column;
+            // #306's speed limit is the free-sinking speed of a slab at the mantle's
+            // temperature: 2 cm/yr at 1100 °C, which the start's plates exceed at once. Off for
+            // this test of the ridge melt (the check for non-finite speeds stays).
+            params.speed_limit = 0.0;
             let mut simulation =
                 Simulation::new(crate::sphere::SphereMesh::icosphere(4), 8, params, 3);
             let total = simulation.total_mass();
@@ -1330,7 +1345,9 @@ mod tests {
             }
             let residual = simulation.ledger.checked(simulation.total_mass()).residual;
             assert!(residual.abs() < 1e-9 * total, "{temperature}: {residual}");
-            let new = simulation.ridge_melt().new_normal_crust(0.0, simulation.mantle_excess());
+            let new = simulation
+                .ridge_melt()
+                .new_normal_crust(0.0, simulation.mantle_excess());
             if column && temperature > 1120.0 {
                 assert!(new.thickness > 2000.0, "{new:?}");
             } else {
@@ -1339,12 +1356,46 @@ mod tests {
             for cell in 0..simulation.mesh.len() as u32 {
                 let crust = simulation.surface_crust(cell);
                 assert!(crust.thickness.is_finite() && crust.excess_melt.is_finite());
-                assert!(simulation.surface_elevation(cell).is_finite(), "{temperature}");
+                assert!(
+                    simulation.surface_elevation(cell).is_finite(),
+                    "{temperature}"
+                );
             }
             let flow = simulation.heat_flow();
-            assert!(flow.mantle_loss().is_finite() && flow.oceanic > 0.0, "{flow:?}");
+            assert!(
+                flow.mantle_loss().is_finite() && flow.oceanic > 0.0,
+                "{flow:?}"
+            );
             assert!(simulation.thermal.ridge_carbon_extra.is_finite());
         }
+    }
+
+    /// The sea floor's isostasy (#208 piece A) over an evolving hot mantle: the sea-level
+    /// budget closes (the change of the isostasy within a step is in its tectonics term) and the
+    /// crust mass ledger closes as with the switches off.
+    #[test]
+    fn the_isostasy_keeps_the_budgets() {
+        let mut runs = Vec::new();
+        for on in [true, false] {
+            let mut params = TectonicParams::default();
+            params.lithosphere.elevation_residue = on;
+            params.lithosphere.elevation_thermal = on;
+            let mut simulation =
+                Simulation::new(crate::sphere::SphereMesh::icosphere(4), 8, params, 3);
+            let total = simulation.total_mass();
+            for _ in 0..20 {
+                simulation.step(1.0);
+            }
+            assert_eq!(simulation.isostasy().residue, on);
+            assert!(simulation.isostasy().thermal > 1.0 || !on);
+            let (_, remainder) = simulation.sea_level_budget();
+            assert!(remainder.abs() < 1e-6, "{on}: {remainder}");
+            let residual = simulation.ledger.checked(simulation.total_mass()).residual;
+            assert!(residual.abs() < 1e-9 * total, "{on}: {residual}");
+            runs.push(simulation.sea_level);
+        }
+        // The hot mantle's shallower sea floor raises the sea against the dry elevations.
+        assert!(runs[0] > runs[1] + 100.0, "{runs:?}");
     }
 
     #[test]
@@ -1358,7 +1409,8 @@ mod tests {
             .map(|cell| simulation.surface_crust(cell))
             .find(|crust| crust.is_oceanic())
             .expect("the start has sea floor");
-        assert!((ocean.thickness - 23_000.0).abs() < 1.0, "{ocean:?}");
+        // The melting column at 1550 °C: 7 km × (430/230)².
+        assert!((ocean.thickness - 24_466.9).abs() < 1.0, "{ocean:?}");
         let flow = simulation.heat_flow();
         assert!(flow.oceanic > 25e12 && flow.oceanic < 60e12, "{flow:?}");
         assert!(

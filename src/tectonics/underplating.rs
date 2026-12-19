@@ -42,7 +42,6 @@ use crate::isostasy::MANTLE_DENSITY;
 /// White, Crisp & Spera 2006): most magma stalls in the thick crust.
 pub(super) const CONTINENTAL_ERUPTED: f64 = 1.0 / 11.0;
 
-
 /// Pressure (Pa) at which mantle of the reference potential temperature starts to melt
 /// (~2 GPa at 1350 °C; [`super::thermal`]).
 const REFERENCE_MELTING_PRESSURE: f64 = 2.0e9;

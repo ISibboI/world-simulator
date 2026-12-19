@@ -371,6 +371,7 @@ pub(super) fn show_distinct_samples(
     plates: &mut [Plate],
     owners: &mut [Ownership],
     time: f64,
+    isostasy: Isostasy,
     params: &MatchingParams,
     scratch: &mut MatchingScratch,
     statistics: &mut MatchingStatistics,
@@ -495,7 +496,7 @@ pub(super) fn show_distinct_samples(
                     scratch.cell_height_stamp[c] = pass;
                     scratch.height[c] = plate.crust[owners[c].local as usize]
                         .expect("owners point to crust")
-                        .dry_elevation(time);
+                        .dry_elevation(time, isostasy);
                 }
                 let height = scratch.height[c];
                 scratch.visit = scratch.visit.wrapping_add(1);
@@ -524,7 +525,7 @@ pub(super) fn show_distinct_samples(
                     }
                     if height_stamp[l] != generation {
                         height_stamp[l] = generation;
-                        sample_height[l] = crust.dry_elevation(time);
+                        sample_height[l] = crust.dry_elevation(time, isostasy);
                     }
                     if (sample_height[l] - height).abs() <= params.distinct_tolerance {
                         candidates.push((dot, local));
@@ -796,6 +797,7 @@ mod tests {
                 plates,
                 &mut owners,
                 time,
+                Isostasy::REFERENCE,
                 &params,
                 matching_scratch,
                 &mut statistics,
@@ -840,6 +842,7 @@ mod tests {
                 &mut simulation.plates,
                 &mut owners,
                 time,
+                Isostasy::REFERENCE,
                 &params,
                 &mut simulation.matching_scratch,
                 &mut statistics,
@@ -848,7 +851,7 @@ mod tests {
             let height = |owner: Ownership| {
                 simulation.plates[owner.plate as usize].crust[owner.local as usize]
                     .unwrap()
-                    .dry_elevation(time)
+                    .dry_elevation(time, Isostasy::REFERENCE)
             };
             for (old, new) in before.iter().zip(&owners) {
                 let difference = (height(*new) - height(*old)).abs();
