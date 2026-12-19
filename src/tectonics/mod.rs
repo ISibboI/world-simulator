@@ -1898,10 +1898,17 @@ impl Simulation {
         self.sea_level = sea_level;
     }
 
+    /// Water (m³) the mantle gave the ocean so far less what it took, and water removed by
+    /// [`Simulation::remove_water`] so far (#235).
+    pub fn water_exchanged(&self) -> (f64, f64) {
+        (self.mantle_water, self.escaped_water)
+    }
+
     /// The planet's surface water (m³) at the start: what it holds now less the mantle's net
     /// degassing so far and plus what escaped (#235, for the log).
     pub fn initial_water_volume(&self) -> f64 {
-        self.params.ocean_volume - self.mantle_water + self.escaped_water
+        let (mantle, escaped) = self.water_exchanged();
+        self.params.ocean_volume - mantle + escaped
     }
 
     /// The new sea floor made at ridges so far (m²) by full spreading rate, in 1 cm/yr bins (the

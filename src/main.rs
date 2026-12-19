@@ -3203,9 +3203,10 @@ fn log_sediment_reservoirs(statistics: &PlanetStatistics) {
 /// of the start's inventory, as the removed `--present-day-start` gave (without its generated
 /// sediment cover), and today's mantle (1350 °C, #208 phase 3: the start's hot mantle makes thick
 /// sea floor that stands higher and floods the continents). For tests of the view that need land
-/// or lakes at once; not a start of the simulation.
+/// or lakes at once; not a start of the simulation. The mantle's carbon (#235) is not a
+/// reservoir: its sources are the coefficients' (today's mantle).
 #[cfg(test)]
-pub(crate) const TODAY_LIKE_START: [&str; 10] = [
+pub(crate) const TODAY_LIKE_START: [&str; 12] = [
     "--set",
     "ocean_volume=1.335e18",
     "--set",
@@ -3216,6 +3217,8 @@ pub(crate) const TODAY_LIKE_START: [&str; 10] = [
     "temperature.greenhouse_forcing=61.76337115072935",
     "--set",
     "carbon.unaltered_start=0",
+    "--set",
+    "mantle.carbon=0",
 ];
 
 /// The options `args` with [`TODAY_LIKE_START`] after them.

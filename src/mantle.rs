@@ -162,13 +162,19 @@ pub enum SlabLevel {
 /// to their 56 models of today's subduction zones, `a − b ln Φ`, plus `sensitivity` kelvin per
 /// kelvin of the mantle's excess over today's ([`REFERENCE_MANTLE_TEMPERATURE`]; their §4.1:
 /// the slab top sees half of a change of T_p, the slab's interior less).
-pub fn slab_temperature(level: SlabLevel, phi: f64, mantle_temperature: f64, sensitivity: f64) -> f64 {
+pub fn slab_temperature(
+    level: SlabLevel,
+    phi: f64,
+    mantle_temperature: f64,
+    sensitivity: f64,
+) -> f64 {
     let (a, b) = match level {
         SlabLevel::Sediment => (1331.0, 58.6),
         SlabLevel::Crust => (1303.0, 60.23),
         SlabLevel::Deep => (1622.0, 132.5),
     };
-    a - b * math::ln(phi.max(1.0)) + sensitivity * (mantle_temperature - REFERENCE_MANTLE_TEMPERATURE)
+    a - b * math::ln(phi.max(1.0))
+        + sensitivity * (mantle_temperature - REFERENCE_MANTLE_TEMPERATURE)
 }
 
 /// The share of the slab's bound water that passes 230 km depth (into the deep mantle) for a
@@ -336,8 +342,12 @@ impl MantleParams {
 
     /// Whether carbon at the slab top survives decarbonation at bin `index`.
     pub fn carbon_survives(&self, level: SlabLevel, index: usize, mantle_temperature: f64) -> bool {
-        slab_temperature(level, bin_centre(index), mantle_temperature, self.top_sensitivity)
-            < self.decarbonation_temperature
+        slab_temperature(
+            level,
+            bin_centre(index),
+            mantle_temperature,
+            self.top_sensitivity,
+        ) < self.decarbonation_temperature
     }
 
     /// The share of the bound water retained at bin `index` (fixed with `slab_thermal` off).
@@ -365,8 +375,12 @@ pub fn honing_share(params: &MantleParams, mantle_temperature: f64) -> f64 {
     let survived = (0..n)
         .filter(|&i| {
             let phi = math::exp(low + (i as f64 + 0.5) / n as f64 * (high - low));
-            slab_temperature(SlabLevel::Crust, phi, mantle_temperature, params.top_sensitivity)
-                < params.decarbonation_temperature
+            slab_temperature(
+                SlabLevel::Crust,
+                phi,
+                mantle_temperature,
+                params.top_sensitivity,
+            ) < params.decarbonation_temperature
         })
         .count();
     survived as f64 / n as f64
@@ -583,7 +597,10 @@ mod tests {
             (SlabLevel::Sediment, 1575.0, 4300.0),
         ] {
             let phi = threshold(level, t_p);
-            assert!((phi / expected - 1.0).abs() < 0.03, "{level:?} {t_p}: {phi}");
+            assert!(
+                (phi / expected - 1.0).abs() < 0.03,
+                "{level:?} {t_p}: {phi}"
+            );
         }
         // Bins: the coldest slabs keep their carbon, the hottest lose it.
         assert!(params.carbon_survives(SlabLevel::Crust, PHI_BINS - 1, 1350.0));
@@ -670,7 +687,7 @@ mod tests {
         let mut mantle = MantleWater::new(params.clone(), 1.57e20);
         let processed = 2.0e15;
         let mut ocean = 1.7e18;
-        for _ in 0..5000 {
+        for _ in 0..20_000 {
             let change = mantle.step(&WaterInput {
                 years: 1e6,
                 processed,
@@ -681,10 +698,15 @@ mod tests {
             });
             ocean += change;
         }
-        assert!(mantle.residual().abs() <= 1e-12 * mantle.water().max(1.0) * 5000.0);
-        let regassing = 4.6e6 * params.bound_water * params.water_share(phi_bin(2000.0), 1350.0, 0.5);
+        assert!(mantle.residual().abs() <= 1e-9 * mantle.water());
+        let regassing =
+            4.6e6 * params.bound_water * params.water_share(phi_bin(2000.0), 1350.0, 0.5);
         let steady = regassing / processed * params.mass;
-        assert!((mantle.water() / steady - 1.0).abs() < 1e-3, "{} {steady}", mantle.water());
+        assert!(
+            (mantle.water() / steady - 1.0).abs() < 1e-3,
+            "{} {steady}",
+            mantle.water()
+        );
         // The floor: an ocean at its floor gives no more than the degassing back.
         let mut dry = MantleWater::new(params, 0.0);
         let change = dry.step(&WaterInput {

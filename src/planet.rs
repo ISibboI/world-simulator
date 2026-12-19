@@ -2863,6 +2863,39 @@ mod tests {
         }
     }
 
+    /// The mantle's water (#235) exchanges water with the ocean and closes its books: the
+    /// surface water, the mantle's and what escaped stay the start's; off, the ocean exchanges
+    /// nothing with the mantle.
+    #[test]
+    fn mantle_water_closes_the_water_books() {
+        use crate::carbon::SEA_WATER_DENSITY;
+        for water in [false, true] {
+            let mut carbon = CarbonParams::default();
+            carbon.mantle.water = water;
+            let mut planet = carbonate_planet(carbon, true);
+            let total = |planet: &Planet| {
+                let (_, escaped) = planet.tectonics().water_exchanged();
+                (planet.tectonics().water_volume() + escaped) * SEA_WATER_DENSITY
+                    + planet.mantle_water.as_ref().map_or(0.0, |(m, _)| m.water())
+            };
+            let start = total(&planet);
+            for _ in 0..8 {
+                planet.step(1.0);
+            }
+            assert!((total(&planet) / start - 1.0).abs() < 1e-12);
+            let (exchanged, _) = planet.tectonics().water_exchanged();
+            if let Some((mantle, _)) = &planet.mantle_water {
+                assert!(mantle.state().degassing > 0.0, "{:?}", mantle.state());
+                assert!(mantle.state().subducted > 0.0, "{:?}", mantle.state());
+                assert!(mantle.residual().abs() <= 1e-12 * mantle.water());
+                assert!(exchanged != 0.0);
+                assert!(planet.tectonics().sea_level_budget().0.mantle_water != 0.0);
+            } else {
+                assert_eq!(exchanged, 0.0);
+            }
+        }
+    }
+
     /// Switched off (#234), no crust carries the altered crust's carbon, and the booked
     /// reservoir of #196 is used.
     #[test]
