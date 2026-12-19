@@ -18,6 +18,7 @@
 //! Everything is read from the state; nothing changes it.
 
 use super::crust::{normal_ridge_thickness, ridge_crust_thickness};
+use super::underplating::CONTINENTAL_ERUPTED;
 use super::{BoundaryClass, BoundaryMap, Crust, Simulation};
 use crate::SECONDS_PER_YEAR;
 
@@ -129,7 +130,6 @@ const LIP_PULSE: f64 = 3.0;
 const RIDGE_ERUPTED: f64 = 1.0 / 7.0;
 const ARC_ERUPTED: f64 = 1.0 / 6.0;
 const OCEANIC_HOTSPOT_ERUPTED: f64 = 1.0 / 3.0;
-const CONTINENTAL_ERUPTED: f64 = 1.0 / 11.0;
 const LIP_ERUPTED: f64 = 0.5;
 
 /// What causes most of the earthquakes of a cell.

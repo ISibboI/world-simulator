@@ -298,6 +298,27 @@ impl Layers {
             .clamp(0.0, 1.0)
     }
 
+    /// Felsic and restite fraction of the lowest `fraction` of the column's mass (#277
+    /// diagnostic: a lower crust that does not depend on where the merges cut the stack).
+    pub fn lower_part(&self, fraction: f64) -> (f64, f64) {
+        let fraction = fraction.clamp(0.0, 1.0);
+        if fraction <= 0.0 {
+            return (self.bottom_felsic(), self.bottom_restite());
+        }
+        let (mut left, mut felsic, mut restite) = (fraction, 0.0, 0.0);
+        for i in (0..self.count()).rev() {
+            let taken = self.share[i].min(left);
+            felsic += taken * self.felsic[i];
+            restite += taken * self.restite[i];
+            left -= taken;
+            if left <= 0.0 {
+                break;
+            }
+        }
+        let taken = fraction - left.max(0.0);
+        (ratio(felsic, taken), ratio(restite, taken))
+    }
+
     /// Felsic fraction of the top layer: what erosion takes (#267).
     pub fn top_felsic(&self) -> f64 {
         self.felsic[0]
@@ -1082,6 +1103,15 @@ impl HeatMix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lower_part_reads_the_lowest_mass() {
+        let layers = Layers::from_parts(&[(0.5, 0.9), (0.3, 0.5), (0.2, 0.0)]);
+        let (felsic, restite) = layers.lower_part(0.4);
+        assert!((felsic - 0.2 * 0.5 / 0.4).abs() < 1e-12, "{felsic}");
+        assert_eq!(restite, 0.0);
+        assert!((layers.lower_part(1.0).0 - layers.felsic()).abs() < 1e-12);
+    }
     use crate::tectonics::eclogite::{EclogiteParams, residue_share};
 
     /// The default refractory residue (#278).

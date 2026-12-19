@@ -57,6 +57,7 @@ mod sheet;
 mod statistics;
 mod thermal;
 mod topology;
+mod underplating;
 mod volcanism;
 mod weak_zones;
 
@@ -80,6 +81,7 @@ pub use matching::{MatchingParams, MatchingStatistics};
 pub use sheet::{SheetParams, SheetStatistics};
 pub use statistics::*;
 pub use thermal::{HeatFlow, SEDIMENT_HEAT_DENSITY, ThermalParams, radiogenic_factor};
+pub use underplating::UnderplatingParams;
 pub use volcanism::{PLUME_CRUST_DENSITY, VolcanismParams, VolcanismRecord};
 pub use weak_zones::{MIN_STRENGTH, combine_strength, fabric_strength, thermal_strength};
 
@@ -389,6 +391,9 @@ pub struct TectonicParams {
     pub volcanism: VolcanismParams,
     /// Eclogitisation and foundering of thick mafic crust (see [`eclogite`], #228).
     pub eclogite: EclogiteParams,
+    /// Mafic underplating by decompression melts of rifts and foundered roots (see
+    /// [`underplating`], #277).
+    pub underplating: UnderplatingParams,
     /// Radiogenic heat and the mantle temperature (see [`thermal`], #208 phase 3).
     pub thermal: ThermalParams,
     /// How the plates respond to the mantle temperature (see [`lithosphere`], #208 step 2).
@@ -496,6 +501,7 @@ impl Default for TectonicParams {
             mantle: MantleParams::default(),
             volcanism: VolcanismParams::default(),
             eclogite: EclogiteParams::default(),
+            underplating: UnderplatingParams::default(),
             thermal: ThermalParams::default(),
             lithosphere: LithosphereParams::default(),
             matching: MatchingParams::default(),
@@ -524,6 +530,9 @@ impl TectonicParams {
         }
         if let Some(name) = name.strip_prefix("volcanism.") {
             return self.volcanism.set(name, value);
+        }
+        if let Some(name) = name.strip_prefix("underplating.") {
+            return self.underplating.set(name, value);
         }
         if let Some(name) = name.strip_prefix("eclogite.") {
             return self.eclogite.set(name, value);

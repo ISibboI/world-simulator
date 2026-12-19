@@ -11,6 +11,7 @@ use super::deformation;
 use super::layers::{ELEMENTS, HeatMix, LayerMix, Merging};
 use super::ledger::Term;
 use super::matching;
+use super::underplating::Melting;
 use super::*;
 
 /// Rings beyond the arc or collision profile over which crust that exceeds the maximum
@@ -393,6 +394,8 @@ impl Simulation {
     /// crust at divergent boundaries.
     pub(super) fn resolve_ownership(&mut self) -> ResolvedBoundaries {
         let merging = self.layer_merging();
+        // Stretching lithosphere melts by decompression (#277).
+        let mut melting = self.melting();
         let Self {
             mesh,
             params,
@@ -1027,6 +1030,7 @@ impl Simulation {
                         time,
                         params.rift_fabric,
                         merging,
+                        melting.as_mut(),
                     )
                 {
                     gap_statistics.stretched_cells += 1;
@@ -1170,6 +1174,9 @@ impl Simulation {
         let belt =
             deformation::ThrustBelt::new(params, params.planet_radius * mesh.mean_edge_angle());
         mark_lower_plate_fronts(mesh, plates, owners, &collision_fronts, belt);
+        if let Some(melting) = &melting {
+            self.record_underplating(melting);
+        }
         ResolvedBoundaries {
             additions,
             collisions,
@@ -1857,11 +1864,23 @@ fn stretch_rift(
     breakup_thickness: f64,
     time: f64,
 ) -> bool {
-    stretch_rift_marking(mesh, plate, local, rings, breakup_thickness, time, 1.0, 2)
+    stretch_rift_marking(
+        mesh,
+        plate,
+        local,
+        rings,
+        breakup_thickness,
+        time,
+        1.0,
+        2,
+        None,
+    )
 }
 
 /// `stretch_rift`, marking the extension fabric ([`Crust::rifted`]) with the factor `fabric`
-/// ([`TectonicParams::rift_fabric`]), keeping at most `layers` layers of crust (#267).
+/// ([`TectonicParams::rift_fabric`]), keeping at most `layers` layers of crust (#267). With
+/// `melting`, the stretched lithosphere of the donors and of the new sample melts by
+/// decompression and the melt underplates them (#277).
 #[allow(clippy::too_many_arguments)]
 fn stretch_rift_marking(
     mesh: &SphereMesh,
@@ -1872,6 +1891,7 @@ fn stretch_rift_marking(
     time: f64,
     fabric: f64,
     layers: impl Into<Merging>,
+    mut melting: Option<&mut Melting>,
 ) -> bool {
     let layers = layers.into();
     // Donors with their ring, in ring order (deterministic).
@@ -1981,6 +2001,12 @@ fn stretch_rift_marking(
         crust.sediment -= crust.sediment * share;
         // The stretching leaves an extension fabric (#54).
         crust.mark_extension((beta - 1.0) * fabric);
+        // And melts the lithosphere below the donor (#277), after it gave its share.
+        if let Some(melting) = melting.as_deref_mut() {
+            let before = crust.thickness + given;
+            let after = crust.thickness;
+            melting.rift(crust, before, after);
+        }
     }
     let beta = (donor_thickness / mass.max(1e-9)) / thickness.max(1e-9);
     let fraction = 1.0 - (1.0 - donor_heat / mass.max(1e-9)) / beta.max(1.0);
@@ -2017,6 +2043,11 @@ fn stretch_rift_marking(
     );
     // The new sample is crust stretched by `beta` into the gap.
     crust.mark_extension((beta - 1.0) * fabric);
+    if let Some(melting) = melting {
+        // From the donors' mean thickness after their own stretch to its own.
+        let before = (donor_thickness / mass.max(1e-9)).max(thickness);
+        melting.rift(&mut crust, before, thickness);
+    }
     plate.crust[local as usize] = Some(crust);
     true
 }
@@ -3832,6 +3863,8 @@ mod tests {
     #[test]
     fn oceanic_crust_shortens_on_its_own_side_of_an_ocean_continent_zone() {
         let mut simulation = oceanic_plates_converging(false);
+        // (Without the basalt of stretching continental margins, #277, which is no stacking.)
+        simulation.params.underplating.enabled = false;
         // Plate 1 (north) is a continent: it overrides, and the oceanic plate shortens.
         for crust in simulation.plates[1].crust.iter_mut().flatten() {
             *crust = Crust {
