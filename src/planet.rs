@@ -1324,6 +1324,11 @@ impl Planet {
                 elevation
             };
             let bedrock_density = self.tectonics.bedrock_densities();
+            // The hydrology's input (#312): a broken crust column or sea level would otherwise
+            // send the whole ocean into one cell.
+            self.check_plausible(|time| {
+                crate::plausibility::check_surface(time, surface, &bedrock_density)
+            });
             let result = erode(
                 self.tectonics.mesh(),
                 &Surface {

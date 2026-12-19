@@ -1,5 +1,5 @@
-//! Plausibility checks that stop a run on a physically impossible state of the hydrology, the
-//! climate or the carbon cycle (#312), at the step where it appears, with an error that names
+//! Plausibility checks that stop a run on a physically impossible state of the surface the
+//! hydrology gets, the hydrology, the climate or the carbon cycle (#312), at the step where it appears, with an error that names
 //! the quantity, its value and the time, like the speed limit of the plates (#302, #306).
 //!
 //! The bounds are generous: no healthy run comes near them (an Earth-like planet's coldest
@@ -65,6 +65,44 @@ pub fn check_hydrology(
              lakes took {loss:.3e} m³ ({:.0}% of it) in one step: the hydrology took the ocean \
              for a lake (#280, #312)",
             100.0 * loss / ocean_before
+        ));
+    }
+    Ok(())
+}
+
+/// The largest height (m) above or depth below sea level a cell's surface can have: no
+/// Earth-like planet's relief comes near 100 km (Earth: −11 to +9 km; Olympus Mons on Mars
+/// +22 km). Beyond it the crust under the cell is broken (#312: one cell at −9.3e16 m, which
+/// the whole ocean then filled).
+pub const MAX_RELIEF: f64 = 1e5;
+
+/// The densest rock (kg/m³) a crust column can have: eclogite is ~3500 kg/m³, the mantle
+/// ~3300; 5000 is iron-rich rock no crust is made of.
+pub const MAX_CRUST_DENSITY: f64 = 5000.0;
+
+/// The surface the hydrology gets at `time` Myr: every cell's `elevation` (m, relative to sea
+/// level) finite and within ±[`MAX_RELIEF`], every crust `density` (kg/m³) finite, not
+/// negative and below [`MAX_CRUST_DENSITY`]. Names the first cell that fails.
+pub fn check_surface(time: f64, elevation: &[f64], density: &[f64]) -> Result<(), String> {
+    if let Some((cell, &e)) = elevation
+        .iter()
+        .enumerate()
+        .find(|&(_, &e)| !(e.is_finite() && e.abs() <= MAX_RELIEF))
+    {
+        return Err(format!(
+            "the surface of cell {cell} is at {e:.6e} m relative to sea level at {time:.1} Myr, \
+             beyond the possible ±{MAX_RELIEF:.0} m: the crust under it (or the sea level) is \
+             broken (#312)"
+        ));
+    }
+    if let Some((cell, &d)) = density
+        .iter()
+        .enumerate()
+        .find(|&(_, &d)| !(d.is_finite() && (0.0..=MAX_CRUST_DENSITY).contains(&d)))
+    {
+        return Err(format!(
+            "the crust of cell {cell} has a density of {d:.6e} kg/m³ at {time:.1} Myr, outside \
+             0 to {MAX_CRUST_DENSITY:.0} kg/m³: the crust is broken (#312)"
         ));
     }
     Ok(())
@@ -176,6 +214,26 @@ mod tests {
         assert!(check_hydrology(1.0, f64::INFINITY, WATER, WATER).is_err());
         assert!(check_hydrology(1.0, -1.0, WATER, WATER).is_err());
         assert!(check_hydrology(1.0, 0.0, f64::NAN, WATER).is_err());
+    }
+
+    #[test]
+    fn a_broken_surface_stops_the_run() {
+        let healthy = [-9682.3, -5000.0, 0.0, 4317.1];
+        let densities = [0.0, 2800.0, 2950.0, 2972.3];
+        assert!(check_surface(4933.0, &healthy, &densities).is_ok());
+        // #312 at 4934 Myr: the sea level fell to −9.3e16 m into one broken cell.
+        let error = check_surface(4934.0, &[9.35e16, -1.27e8], &densities[..2]).unwrap_err();
+        assert!(
+            error.contains("cell 0") && error.contains("4934.0 Myr"),
+            "{error}"
+        );
+        let error = check_surface(4934.0, &healthy, &[2800.0, 4.1e15, 2900.0, 2900.0]).unwrap_err();
+        assert!(
+            error.contains("cell 1") && error.contains("4.100000e15"),
+            "{error}"
+        );
+        assert!(error.contains("density"), "{error}");
+        assert!(check_surface(1.0, &[f64::NAN], &[2800.0]).is_err());
     }
 
     #[test]
