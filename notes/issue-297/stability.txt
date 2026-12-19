@@ -1,0 +1,115 @@
+repro-classical
+  seed-0   exit    0 t    300  max mean    8.7  max rms   12.2  max deform rms  14.28  unconverged   12  UNSTABLE
+  seed-1   exit    0 t    300  max mean   43.9  max rms   88.3  max deform rms 166.68  unconverged   20  UNSTABLE
+  seed-2   exit    0 t    300  max mean    7.5  max rms   16.2  max deform rms   7.91  unconverged    5  
+  seed-3   exit    0 t    300  max mean   12.4  max rms   16.0  max deform rms  19.30  unconverged   21  UNSTABLE
+  unstable: 3 of 4 seeds with output (seeds without an output directory hung or never ran)
+repro-e480
+  seed-0   exit  101 t    230  max mean  755.1  max rms 1059.5  max deform rms 731.27  unconverged  189  UNSTABLE
+  seed-1   exit    - t    130  max mean  309.7  max rms  520.3  max deform rms 135.74  unconverged  110  UNSTABLE
+  seed-2   exit    0 t    300  max mean   53.2  max rms   63.5  max deform rms  68.00  unconverged  228  UNSTABLE
+  seed-3   exit    - t    280  max mean 14863.3  max rms 13055.9  max deform rms 19018.64  unconverged  186  UNSTABLE
+  unstable: 4 of 4 seeds with output (seeds without an output directory hung or never ran)
+impl-classical2
+  seed-0   exit    0 t    300  max mean    7.9  max rms   10.2  max deform rms   2.86  unconverged    0  
+  seed-1   exit    0 t    300  max mean    6.4  max rms   11.4  max deform rms   2.30  unconverged    1  
+  seed-2   exit    0 t    300  max mean    6.9  max rms   19.0  max deform rms   2.32  unconverged    0  
+  seed-3   exit    0 t    300  max mean    7.5  max rms   10.7  max deform rms   4.34  unconverged    0  
+  unstable: 0 of 4 seeds with output (seeds without an output directory hung or never ran)
+A-classical-1550
+  seed-4   exit    0 t    300  max mean    6.5  max rms   10.0  max deform rms   4.13  unconverged    0  
+  seed-5   exit    0 t    300  max mean    6.9  max rms   11.8  max deform rms   4.44  unconverged    0  
+  seed-6   exit    0 t    300  max mean    6.0  max rms   10.4  max deform rms   3.63  unconverged    0  
+  seed-7   exit    0 t    300  max mean    8.3  max rms   12.9  max deform rms   4.43  unconverged    0  
+  unstable: 0 of 4 seeds with output (seeds without an output directory hung or never ran)
+impl-e480b
+  seed-0   exit    0 t    300  max mean    9.3  max rms   13.4  max deform rms   5.66  unconverged    2  
+  seed-1   exit    0 t    300  max mean   12.0  max rms   24.0  max deform rms   5.98  unconverged   11  
+  seed-2   exit    0 t    300  max mean    8.3  max rms   14.4  max deform rms   2.87  unconverged    2  
+  seed-3   exit    0 t    300  max mean   12.0  max rms   13.2  max deform rms   6.05  unconverged    2  
+  unstable: 0 of 4 seeds with output (seeds without an output directory hung or never ran)
+B-derived-1600
+  seed-0   exit    0 t    300  max mean    6.8  max rms   10.7  max deform rms   4.59  unconverged    1  
+  seed-1   exit    0 t    300  max mean    7.7  max rms   14.7  max deform rms   4.88  unconverged    4  
+  seed-2   exit    0 t    300  max mean    7.3  max rms   15.3  max deform rms   4.37  unconverged    0  
+  seed-3   exit    0 t    300  max mean    7.8  max rms   12.2  max deform rms  18.20  unconverged    1  UNSTABLE
+  seed-4   exit    0 t    300  max mean    5.9  max rms   10.4  max deform rms   5.99  unconverged    1  
+  seed-5   exit    0 t    300  max mean    6.8  max rms   10.9  max deform rms   3.84  unconverged    0  
+  seed-6   exit  101 t    249  max mean    6.5  max rms   12.5  max deform rms   8.09  unconverged    4  UNSTABLE
+  seed-7   exit    0 t    300  max mean    8.8  max rms   13.0  max deform rms   5.59  unconverged    0  
+  unstable: 2 of 8 seeds with output (seeds without an output directory hung or never ran)
+B-derived-1600-b
+  seed-8   exit  101 t    280  max mean    7.8  max rms   12.3  max deform rms   4.48  unconverged    1  UNSTABLE
+  seed-9   exit    0 t    300  max mean    7.7  max rms   14.1  max deform rms   4.75  unconverged    0  
+  seed-10  exit    0 t    300  max mean    6.6  max rms   13.9  max deform rms   4.92  unconverged    0  
+  seed-11  exit    0 t    300  max mean    7.1  max rms   15.0  max deform rms   4.68  unconverged    0  
+  seed-12  exit    0 t    300  max mean    5.7  max rms   10.5  max deform rms   4.98  unconverged    0  
+  seed-13  exit    0 t    300  max mean    8.8  max rms   19.7  max deform rms   4.66  unconverged    0  
+  seed-14  exit    0 t    300  max mean    6.4  max rms   11.0  max deform rms   5.05  unconverged    0  
+  seed-15  exit  101 t    296  max mean    6.5  max rms   15.0  max deform rms   4.91  unconverged    0  UNSTABLE
+  unstable: 2 of 8 seeds with output (seeds without an output directory hung or never ran)
+B-derived-1600-tiny
+  seed-6   exit    0 t    300  max mean    6.5  max rms   12.5  max deform rms  24.19  unconverged    4  UNSTABLE
+  seed-8   exit    0 t    300  max mean    7.8  max rms   12.3  max deform rms   4.48  unconverged    1  
+  seed-15  exit    0 t    300  max mean    6.5  max rms   15.0  max deform rms   4.91  unconverged    0  
+  unstable: 1 of 3 seeds with output (seeds without an output directory hung or never ran)
+C-derived-1350-v2
+  seed-0   exit    0 t    300  max mean    4.9  max rms    5.7  max deform rms   1.63  unconverged    0  
+  seed-1   exit    0 t    300  max mean    3.9  max rms    5.6  max deform rms   1.79  unconverged    0  
+  seed-2   exit    0 t    300  max mean    3.6  max rms    5.3  max deform rms   1.42  unconverged    0  
+  seed-3   exit    0 t    300  max mean    3.9  max rms    5.2  max deform rms   1.46  unconverged    0  
+  unstable: 0 of 4 seeds with output (seeds without an output directory hung or never ran)
+C-derived-1450-v2
+  seed-0   exit    0 t    300  max mean    5.6  max rms    7.6  max deform rms   1.80  unconverged    0  
+  seed-1   exit    0 t    300  max mean    5.4  max rms    8.6  max deform rms   2.52  unconverged    0  
+  seed-2   exit    0 t    300  max mean    4.6  max rms    8.7  max deform rms   2.25  unconverged    0  
+  seed-3   exit    0 t    300  max mean    5.1  max rms    7.4  max deform rms   1.95  unconverged    0  
+  unstable: 0 of 4 seeds with output (seeds without an output directory hung or never ran)
+C-derived-1550-v2
+  seed-0   exit    0 t    300  max mean    7.2  max rms   13.6  max deform rms   3.58  unconverged    0  
+  seed-1   exit    0 t    300  max mean    6.6  max rms   11.1  max deform rms   6.58  unconverged    1  
+  seed-2   exit    0 t    300  max mean    6.9  max rms   14.1  max deform rms   2.63  unconverged    0  
+  seed-3   exit    0 t    300  max mean    7.1  max rms   10.7  max deform rms   3.87  unconverged    0  
+  unstable: 0 of 4 seeds with output (seeds without an output directory hung or never ran)
+C-base-1450
+  seed-0   exit    0 t    300  max mean    3.6  max rms    5.5  max deform rms   1.77  unconverged    0  
+  seed-1   exit    0 t    300  max mean    3.7  max rms    6.1  max deform rms   1.82  unconverged    0  
+  seed-2   exit    0 t    300  max mean    3.2  max rms    5.5  max deform rms   1.25  unconverged    0  
+  seed-3   exit    0 t    300  max mean    3.4  max rms    4.9  max deform rms   1.42  unconverged    0  
+  unstable: 0 of 4 seeds with output (seeds without an output directory hung or never ran)
+C-base-1550
+  seed-0   exit    0 t    300  max mean    3.7  max rms    4.9  max deform rms   2.87  unconverged    0  
+  seed-1   exit    0 t    300  max mean    3.8  max rms    4.9  max deform rms   1.60  unconverged    0  
+  seed-2   exit    0 t    300  max mean    3.3  max rms    6.6  max deform rms   0.96  unconverged    0  
+  seed-3   exit    0 t    300  max mean    3.1  max rms    4.6  max deform rms   1.90  unconverged    0  
+  unstable: 0 of 4 seeds with output (seeds without an output directory hung or never ran)
+D-main
+  seed-0   exit    0 t   1000  max mean    3.6  max rms    4.0  max deform rms   2.47  unconverged    0  
+  seed-1   exit    0 t   1000  max mean    4.2  max rms    4.6  max deform rms   1.43  unconverged    0  
+  seed-2   exit    0 t   1000  max mean    3.0  max rms    3.8  max deform rms   2.48  unconverged    0  
+  seed-3   exit    0 t   1000  max mean    3.3  max rms    4.3  max deform rms   1.14  unconverged    0  
+  seed-4   exit    0 t   1000  max mean    4.1  max rms    4.1  max deform rms   2.27  unconverged    0  
+  seed-5   exit    0 t   1000  max mean    3.4  max rms    3.8  max deform rms   1.53  unconverged    0  
+  seed-6   exit    0 t   1000  max mean    3.7  max rms    5.2  max deform rms   1.96  unconverged    0  
+  seed-7   exit    0 t   1000  max mean    3.7  max rms    4.5  max deform rms   1.12  unconverged    0  
+  unstable: 0 of 8 seeds with output (seeds without an output directory hung or never ran)
+D-on-v2
+  seed-0   exit    0 t   1000  max mean    3.4  max rms    3.9  max deform rms   2.82  unconverged    0  
+  seed-1   exit    0 t   1000  max mean    3.8  max rms    4.9  max deform rms   0.93  unconverged    0  
+  seed-2   exit    0 t   1000  max mean    3.1  max rms    4.7  max deform rms   1.15  unconverged    0  
+  seed-3   exit    0 t   1000  max mean    3.7  max rms    4.3  max deform rms   1.26  unconverged    0  
+  seed-4   exit    0 t   1000  max mean    3.4  max rms    3.9  max deform rms   1.02  unconverged    0  
+  seed-5   exit    0 t   1000  max mean    3.1  max rms    4.1  max deform rms   1.01  unconverged    0  
+  seed-6   exit    0 t   1000  max mean    3.4  max rms    4.8  max deform rms   1.29  unconverged    0  
+  seed-7   exit    0 t   1000  max mean    3.8  max rms    4.3  max deform rms   1.37  unconverged    0  
+  unstable: 0 of 8 seeds with output (seeds without an output directory hung or never ran)
+E-nosheet-main-1550
+  seed-0   exit    0 t    300  max mean    3.1  max rms    5.2  max deform rms   0.00  unconverged    0  
+  seed-1   exit    0 t    300  max mean    3.6  max rms    5.5  max deform rms   0.00  unconverged    0  
+  seed-2   exit    0 t    300  max mean    3.2  max rms    5.8  max deform rms   0.00  unconverged    0  
+  unstable: 0 of 3 seeds with output (seeds without an output directory hung or never ran)
+E-nosheet-classical-1550
+  seed-0   exit    0 t    300  max mean    7.5  max rms    9.2  max deform rms   0.00  unconverged    0  
+  seed-1   exit    0 t    300  max mean    5.8  max rms   11.7  max deform rms   0.00  unconverged    0  
+  seed-2   exit    0 t    300  max mean    6.9  max rms   14.5  max deform rms   0.00  unconverged    0  
+  unstable: 0 of 3 seeds with output (seeds without an output directory hung or never ran)
