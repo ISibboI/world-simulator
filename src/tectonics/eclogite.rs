@@ -1255,6 +1255,14 @@ mod tests {
                 }
             }
         }
+        // Crust whose own heat exceeds the base temperature takes nothing from the mantle.
+        let extreme = EclogiteParams {
+            felsic_heat_production: 50.0 * params.felsic_heat_production,
+            ..params.clone()
+        };
+        let clamped = continental_geotherm(&extreme, &continent(60e3, time), time, mantle).unwrap();
+        assert_eq!(clamped.mantle_heat_flow, 0.0);
+        assert_eq!(clamped.moho, mantle);
         // A hotter mantle: hotter base, more heat.
         let warm = continental_geotherm(&params, &fertile, time, mantle + 200.0).unwrap();
         assert!(warm.mantle_heat_flow > reference.mantle_heat_flow && warm.moho > reference.moho);
