@@ -366,6 +366,7 @@ pub(super) fn update_crust_cells(
 /// covers more cells than it has samples nearby) keeps showing the shared sample. Only which
 /// sample of its plate a cell shows changes, never which plate owns it; a sample shown in place
 /// of the nearest one lies within a cell or two of the cell.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn show_distinct_samples(
     mesh: &SphereMesh,
     plates: &mut [Plate],
