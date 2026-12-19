@@ -262,6 +262,10 @@ const SECONDS_PER_YEAR: f64 = 365.25 * 24.0 * 3600.0;
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    if std::env::var("WS312_DUMP_FROM").is_ok() {
+        // SAFETY: single-threaded at this point (#312 diagnostic).
+        unsafe { std::env::set_var("WS312_DUMP_DIR", cli.output.join("diag312")) };
+    }
     init_logging();
 
     if cli.headless {

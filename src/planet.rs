@@ -1320,9 +1320,7 @@ impl Planet {
                 elevation
             };
             let bedrock_density = self.tectonics.bedrock_densities();
-            let result = erode(
-                self.tectonics.mesh(),
-                &Surface {
+            let diag_surface = Surface {
                     elevation: surface,
                     sediment: &self.tectonics.sediment_thicknesses(),
                     bedrock_density: &bedrock_density,
@@ -1353,10 +1351,10 @@ impl Planet {
                         .map(|cell| self.tectonics.surface_crust(cell).exposed_mafic())
                         .collect::<Vec<_>>(),
                     regolith: &self.regolith.thickness,
-                },
-                params,
-                dt_years,
-            );
+                };
+            diag312_dump(self.tectonics.time(), dt, elevation, &diag_surface, params);
+            let result = erode(self.tectonics.mesh(), &diag_surface, params, dt_years);
+            diag312_result(self.tectonics.time(), &result);
             for (cell, eroded) in eroded.iter_mut().enumerate() {
                 // The regolith was counted as fresh rock when it was made (the bedrock lowering),
                 // so its removal is not counted again as eroded sediment.
@@ -2938,4 +2936,107 @@ mod tests {
         assert!(cohort.left.on_continents[1] >= cohort.left.on_continents[0] - 1e-9);
         assert!(cohort.left.on_continents[0] < cohort.initial);
     }
+}
+
+/// #312 diagnostic (not for main): from `WS312_DUMP_FROM` Myr on, log the erosion's inputs and
+/// write them to `WS312_DUMP_DIR/erosion_<time>.bin` for a replay.
+fn diag312_dump(time: f64, dt: f64, elevation: &[f64], s: &Surface, params: &ErosionParams) {
+    let Some(from) = std::env::var("WS312_DUMP_FROM").ok().and_then(|v| v.parse::<f64>().ok())
+    else {
+        return;
+    };
+    if time + 1e-9 < from {
+        return;
+    }
+    let range = |v: &[f64]| {
+        let mut lo = f64::INFINITY;
+        let mut hi = f64::NEG_INFINITY;
+        let mut bad = 0;
+        for &x in v {
+            if !x.is_finite() {
+                bad += 1;
+            }
+            lo = lo.min(x);
+            hi = hi.max(x);
+        }
+        (lo, hi, bad)
+    };
+    tracing::warn!(
+        time,
+        dt,
+        cell_elevation = ?range(elevation),
+        surface = ?range(s.elevation),
+        sediment = ?range(s.sediment),
+        bedrock_density = ?range(s.bedrock_density),
+        iso_density = ?range(s.bedrock_isostatic_density),
+        dense = ?range(s.dense_crust),
+        ocean_volume = s.ocean_volume,
+        water_volume = s.water_volume,
+        seeds = ?s.ocean_seeds,
+        seed_elev = ?s.ocean_seeds.iter().map(|&c| (elevation[c], s.elevation[c])).collect::<Vec<_>>(),
+        below_zero_cells = elevation.iter().filter(|&&e| e < 0.0).count(),
+        below_zero_surface = s.elevation.iter().filter(|&&e| e < 0.0).count(),
+        "diag312 erosion inputs"
+    );
+    if time + 1e-9 < from + 0.0 {
+        return;
+    }
+    let Ok(dir) = std::env::var("WS312_DUMP_DIR") else {
+        return;
+    };
+    let mut out: Vec<u8> = Vec::new();
+    let mut put = |v: &mut dyn Iterator<Item = f64>| {
+        let v: Vec<f64> = v.collect();
+        out.extend_from_slice(&(v.len() as u64).to_le_bytes());
+        for x in v {
+            out.extend_from_slice(&x.to_le_bytes());
+        }
+    };
+    put(&mut [time, dt, s.ocean_volume, s.water_volume].into_iter());
+    put(&mut elevation.iter().copied());
+    put(&mut s.elevation.iter().copied());
+    put(&mut s.sediment.iter().copied());
+    put(&mut s.bedrock_density.iter().copied());
+    put(&mut s.bedrock_isostatic_density.iter().copied());
+    put(&mut s.dense_crust.iter().copied());
+    put(&mut s.precipitation.iter().copied());
+    put(&mut s.runoff.iter().copied());
+    put(&mut s.potential_evaporation.iter().copied());
+    put(&mut s.plate.iter().map(|&x| x as f64));
+    put(&mut s.class.iter().map(|&x| x as u8 as f64));
+    put(&mut s.ocean_seeds.iter().map(|&x| x as f64));
+    put(&mut s.previous_lakes.iter().map(|&x| if x { 1.0 } else { 0.0 }));
+    put(&mut s.sample.iter().map(|&x| x as f64));
+    put(&mut s.temperature.iter().copied());
+    put(&mut s.ice.iter().copied());
+    put(&mut s.mafic.iter().copied());
+    put(&mut s.regolith.iter().copied());
+    let _ = std::fs::create_dir_all(&dir);
+    let path = std::path::Path::new(&dir).join(format!("erosion_{time:08.1}.bin"));
+    let _ = std::fs::write(&path, out);
+    let _ = std::fs::write(
+        std::path::Path::new(&dir).join(format!("erosion_{time:08.1}.params.txt")),
+        format!("{params:#?}"),
+    );
+}
+
+fn diag312_result(time: f64, r: &crate::erosion::ErosionResult) {
+    let Some(from) = std::env::var("WS312_DUMP_FROM").ok().and_then(|v| v.parse::<f64>().ok())
+    else {
+        return;
+    };
+    if time + 1e-9 < from {
+        return;
+    }
+    tracing::warn!(
+        time,
+        lake_volume = r.hydrology.lake_volume,
+        sea_water = r.hydrology.sea_water,
+        sea_spill_deficit = r.hydrology.sea_spill_deficit,
+        sea_level_change = ?r.sea_level_change,
+        ocean_cells = r.water.ocean.iter().filter(|&&o| o).count(),
+        lake_cells = r.water.lake_depth.iter().filter(|&&d| d > 0.0).count(),
+        max_lake_depth = r.water.lake_depth.iter().copied().fold(0.0, f64::max),
+        "diag312 erosion result"
+    );
 }
