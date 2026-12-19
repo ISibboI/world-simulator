@@ -383,9 +383,22 @@ impl Simulation {
         }
 
         let boundaries = self.boundary_cells();
+        if params.ridge_push_distributed {
+            // The ridge push of each plate's own sea floor (#303).
+            for (cell, force) in self.distributed_ridge_push().into_iter().enumerate() {
+                if force != DVec3::ZERO {
+                    let plate = self.owners[cell].plate as usize;
+                    driving[plate] += self.mesh.vertex(cell as u32).cross(force) * radius;
+                }
+            }
+        }
         for boundary in &boundaries {
             let r = self.mesh.vertex(boundary.cell);
-            let force = self.boundary_force(boundary);
+            let force = if params.ridge_push_distributed && boundary.kind == BoundaryKind::Ridge {
+                DVec3::ZERO
+            } else {
+                self.boundary_force(boundary)
+            };
             driving[boundary.plate as usize] += r.cross(force) * radius;
             // Trench suction on the overriding plate (#273), and its resistance
             // −k ((v_q − v_mantle) · d) d, as the slab resistance below.

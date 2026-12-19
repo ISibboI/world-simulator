@@ -303,6 +303,13 @@ pub struct TectonicParams {
     pub slab_decay_time: f64,
     /// Ridge push per metre of ridge in N/m.
     pub ridge_push: f64,
+    /// Prototype for #303: the torque balance takes the ridge push from the plate's own sea
+    /// floor (the gradient of the potential energy of its cooling lithosphere, as the sheet
+    /// does, see `Simulation::distributed_ridge_push`) instead of the full push at every
+    /// ridge cell. A plate narrower than the flank that makes the push (younger than
+    /// `sheet.ridge_push_age` at its far side) then gets only its share, a plate of a cell or
+    /// two none.
+    pub ridge_push_distributed: bool,
     /// Trench suction (#273): the force on the overriding plate at a trench, towards the
     /// trench, as a fraction of the slab pull of the slab there (the same net slab buoyancy).
     /// A sinking slab whose hinge retreats (rollback) pulls the overriding plate after it
@@ -482,6 +489,7 @@ impl Default for TectonicParams {
             min_slab_length: 20e3,
             slab_sinking_speed: 10.0,
             ridge_push: 3e12,
+            ridge_push_distributed: false,
             trench_suction: 0.25,
             swell_load: 1.0,
             magma_weakening: 0.1,
@@ -554,6 +562,14 @@ impl TectonicParams {
             }
             "thrust_belt_series" => {
                 self.thrust_belt_series = value != 0.0;
+                return Ok(());
+            }
+            "events.capture_stalled" => {
+                self.events.capture_stalled = value != 0.0;
+                return Ok(());
+            }
+            "ridge_push_distributed" => {
+                self.ridge_push_distributed = value != 0.0;
                 return Ok(());
             }
             "collision_orogeny_strain" => {

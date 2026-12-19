@@ -147,6 +147,13 @@ pub struct SheetParams {
     /// form blocks of their own, held by at most two central springs or by none, so that they
     /// move against the basal drag alone.
     pub attach_slivers: bool,
+    /// Prototype for #303: the frame of a plate without a substantial rigid block follows the
+    /// plate's mean rigid motion (the drag-weighted fit to its deformation velocities) instead
+    /// of staying with the torque balance's rotation. The material's velocity is the same; the
+    /// plate's rotation then is the motion of its material, and the deformation velocity what
+    /// is left. Off (0): such plates keep the torque balance's rotation, which a lagged
+    /// coupling can set far from the material's motion (rotation and deformation cancel).
+    pub mean_frame: bool,
 }
 
 impl Default for SheetParams {
@@ -173,6 +180,7 @@ impl Default for SheetParams {
             strain_conditioning: true,
             implicit_resistances: true,
             attach_slivers: false,
+            mean_frame: false,
         }
     }
 }
@@ -199,6 +207,10 @@ impl SheetParams {
             }
             "attach_slivers" => {
                 self.attach_slivers = value != 0.0;
+                return Ok(());
+            }
+            "mean_frame" => {
+                self.mean_frame = value != 0.0;
                 return Ok(());
             }
             "max_iterations" => {
@@ -915,6 +927,51 @@ impl Simulation {
                         crusts[cell as usize].is_continental_origin(),
                     );
                 force[cell as usize] -= g * (scale * thickness);
+            }
+        }
+        force
+    }
+
+    /// The ridge push on the lithosphere of every world cell (N, world frame, tangent) as the
+    /// gradient of the potential energy of the plate's own cooling sea floor, as in
+    /// [`Self::cell_forces`] (prototype for #303, see
+    /// [`super::TectonicParams::ridge_push_distributed`]).
+    pub(super) fn distributed_ridge_push(&self) -> Vec<DVec3> {
+        let params = &self.params;
+        let radius = params.planet_radius;
+        let cell_count = self.mesh.len();
+        let cell_area = 4.0 * std::f64::consts::PI * radius * radius / cell_count as f64;
+        let sheet = &params.sheet;
+        let thermal = self.coupling().thermal;
+        let crusts: Vec<Crust> = (0..cell_count as u32)
+            .map(|cell| self.surface_crust(cell))
+            .collect();
+        let push = |crust: &Crust| {
+            if crust.is_oceanic() {
+                params.ridge_push * thermal * (crust.age(self.time) / sheet.ridge_push_age).min(1.0)
+            } else {
+                params.ridge_push * thermal
+            }
+        };
+        let mut force = vec![DVec3::ZERO; cell_count];
+        let mut neighbours: Vec<(DVec3, f64)> = Vec::new();
+        for cell in 0..cell_count as u32 {
+            let crust = &crusts[cell as usize];
+            if !crust.is_oceanic() || crust.age(self.time) >= sheet.ridge_push_age {
+                continue;
+            }
+            let plate = self.owners[cell as usize].plate;
+            neighbours.clear();
+            for &n in self.mesh.neighbors(cell) {
+                if self.owners[n as usize].plate == plate {
+                    neighbours.push((self.mesh.vertex(n), push(&crusts[n as usize])));
+                }
+            }
+            let r = self.mesh.vertex(cell);
+            let basis = self.sheet_geometry.basis[cell as usize];
+            if let Some(g) = gradient(r, basis, push(crust), &neighbours) {
+                // Per metre on the planet: the gradient is per unit of the unit sphere.
+                force[cell as usize] = g * (cell_area / radius);
             }
         }
         force
@@ -1733,7 +1790,31 @@ impl Simulation {
             let main = main.filter(|&index| {
                 blocks[index].4 >= min_block.max(1) && 5 * blocks[index].4 >= w.samples.len()
             });
-            let frame = main.map_or(DVec3::ZERO, block_rotation);
+            let mut frame = main.map_or(DVec3::ZERO, block_rotation);
+            if sheet.mean_frame && main.is_none() && deforming[p] {
+                // The plate's mean rigid motion (#303): the rotation whose drag balances the
+                // drag of the deformation velocities.
+                let (mut m, mut t) = (DMat3::ZERO, DVec3::ZERO);
+                for (i, &local) in w.samples.iter().enumerate() {
+                    let r = mesh.vertex(local);
+                    let u = if w.block[i] != u32::MAX {
+                        block_rotation(w.block[i] as usize).cross(r)
+                    } else if w.node[i] != u32::MAX {
+                        node_velocity(&x, w.node[i] as usize)
+                    } else {
+                        // Moves with the frame.
+                        continue;
+                    };
+                    m += (DMat3::IDENTITY - dynamics::outer(r, r)) * w.drag[i];
+                    t += r.cross(u) * w.drag[i];
+                }
+                // As for the blocks: a small drag against spinning keeps plates of a sample
+                // or two solvable.
+                let m = m + DMat3::IDENTITY * (1e-3 * params.basal_drag * cell_area);
+                if m.determinant().abs() > 0.0 {
+                    frame = m.inverse() * t;
+                }
+            }
             let mut velocity = vec![DVec3::ZERO; w.samples.len()];
             let mut moving = false;
             for (i, &local) in w.samples.iter().enumerate() {

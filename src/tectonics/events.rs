@@ -110,6 +110,10 @@ pub struct PlateEventParams {
     pub terrane_cooldown: f64,
     /// Plates smaller than this fraction of the surface are captured by a neighbour.
     pub min_plate_area_before_capture: f64,
+    /// Prototype for #303: a tiny plate counts as still subducting (and is not captured) only
+    /// while it has a trench where it goes down. Off: as long as a slab of it hangs below a
+    /// neighbour, also after the trench turned into a collision (until the slab breaks off).
+    pub capture_stalled: bool,
     /// Detached pieces of plates covering at least this fraction of the surface become plates
     /// of their own; smaller ones are captured by a neighbour.
     pub min_breakup_area: f64,
@@ -142,6 +146,7 @@ impl Default for PlateEventParams {
             terrane_size_ratio: 0.5,
             terrane_cooldown: 30.0,
             min_plate_area_before_capture: 0.003,
+            capture_stalled: false,
             min_breakup_area: 0.01,
         }
     }
@@ -2058,7 +2063,7 @@ impl Simulation {
             // Plates that still subduct below a neighbour keep moving on their own until they
             // are consumed (Juan de Fuca, Cocos); plates whose subduction stopped join a
             // neighbour (fragments of the Farallon plate joining the Pacific plate).
-            let subducting: HashSet<u32> = self
+            let mut subducting: HashSet<u32> = self
                 .polarities
                 .pairs
                 .iter()
@@ -2070,6 +2075,22 @@ impl Simulation {
                         .map(move |segment| if segment.overriding == a { b } else { a })
                 })
                 .collect();
+            if self.params.events.capture_stalled
+                && (0..self.plates.len()).any(|plate| {
+                    area[plate] > 0.0
+                        && area[plate] < min_area
+                        && subducting.contains(&(plate as u32))
+                })
+            {
+                // Only plates that go down at a trench now (#303).
+                let at_trench: HashSet<u32> = self
+                    .boundary_cells()
+                    .iter()
+                    .filter(|boundary| matches!(boundary.kind, BoundaryKind::Trench { .. }))
+                    .map(|boundary| boundary.plate)
+                    .collect();
+                subducting.retain(|plate| at_trench.contains(plate));
+            }
             let Some(tiny) = (0..self.plates.len())
                 .filter(|&plate| {
                     area[plate] > 0.0
