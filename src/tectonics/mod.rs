@@ -1792,6 +1792,7 @@ impl Simulation {
             metamorphic_sediment: (self.metamorphosed.0 + self.metamorphosed.1) * 1e12
                 + self.trench_sediment.stacked * cell_area,
             lip_crust: ledger.lips * cell_area,
+            tail_crust: ledger.plume_tails * cell_area,
             // `+ 0.0`: the empty sum is −0.
             plume_flux: self.plumes().iter().map(Plume::flux).sum::<f64>() + 0.0,
             // Marble (#233) subducts and decarbonates as carbonate.
