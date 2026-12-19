@@ -641,8 +641,7 @@ impl Simulation {
                 ledger.record(Term::CollisionConsumed, co2 + co2_marble);
                 let mass = loser_crust.mass() - co2 - co2_marble;
                 let sediment_mass = sediment_mass - co2;
-                let thickness = loser_crust.thickness - co2_marble / loser_crust.density
-                    + sediment_mass / METASEDIMENT_DENSITY;
+                let thickness = stacked_thickness(&loser_crust, co2_marble, sediment_mass);
                 // The stacked crust keeps its layers (#267): the marble's CO₂ leaves its felsic
                 // top, and its sediment, metamorphosed, lies on top with its own composition
                 // (the mafic part of the clastic sediment is mafic).
@@ -1539,6 +1538,21 @@ impl Simulation {
     }
 }
 
+/// The thickness (m) of the crust of `loser` stacked by a collision: its crystalline crust less
+/// the marble's CO₂ (`co2_marble`, kg/m²) that leaves it, plus its sediment (`sediment_mass`,
+/// kg/m², without the carbonate's CO₂) as metasediment. A sample without crystalline crust
+/// (zero ridge crust from a cold mantle, #208) has no density and holds no marble: its CO₂
+/// term is zero, not 0/0 = NaN, which made the stacked crust's thickness NaN, its density
+/// `mass / 1e-9` and filled 271 samples to the thickness cap at ~4e15 kg/m³ (#312).
+fn stacked_thickness(loser: &Crust, co2_marble: f64, sediment_mass: f64) -> f64 {
+    let co2_thickness = if co2_marble > 0.0 {
+        co2_marble / loser.density
+    } else {
+        0.0
+    };
+    loser.thickness - co2_thickness + sediment_mass / METASEDIMENT_DENSITY
+}
+
 /// Mass of the mafic–ultramafic cumulates that founder from the base of an arc per mass of
 /// andesitic arc crust that stays (Jagoutz & Schmidt 2013, Kohistan: about twice; the magma
 /// flux into arcs is about three times their crust production). Arcs on thickened crust add
@@ -2320,6 +2334,25 @@ mod tests {
     }
 
     use super::*;
+
+    /// #312: a sample without crystalline crust (zero ridge crust, density 0) but with
+    /// sediment, stacked by a collision, is its sediment as metasediment: finite, not 0/0.
+    #[test]
+    fn stacking_a_sample_without_crystalline_crust_is_finite() {
+        let mut crust = new_oceanic_crust(-50.0);
+        crust.thickness = 0.0;
+        crust.density = 0.0;
+        let sediment_mass = 2591.5 * SEDIMENT_ROCK_DENSITY;
+        let thickness = stacked_thickness(&crust, 0.0, sediment_mass);
+        assert_eq!(thickness, sediment_mass / METASEDIMENT_DENSITY);
+        // Normal crust: unchanged, with and without the marble's CO₂.
+        let crust = new_oceanic_crust(-50.0);
+        assert_eq!(stacked_thickness(&crust, 0.0, 0.0), crust.thickness);
+        assert_eq!(
+            stacked_thickness(&crust, 50.0, 0.0),
+            crust.thickness - 50.0 / crust.density
+        );
+    }
 
     /// One oceanic plate covering the sphere.
     fn single_plate() -> Simulation {
