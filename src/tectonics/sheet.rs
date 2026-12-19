@@ -56,12 +56,6 @@ const SWELL_LITHOSPHERE_THICKNESS: f64 = 100e3;
 /// oscillates in sign, would otherwise add up to a fabric everywhere over the healing time.
 pub(super) const RIFT_FABRIC_MIN_RATE: f64 = 1e-15;
 
-/// Most transport sub-cycles of one substep (#297), a guard against a livelock: their number
-/// grows with the deformation speed without bound; stable runs take a few, the runaways of
-/// #279 below ~100 (single samples of the sheet can spike to thousands of cm/yr without a
-/// runaway, so the cap is on the cycles, not on a speed).
-const MAX_TRANSPORT_CYCLES: usize = 10_000;
-
 /// Gravitational acceleration (m/s²).
 const SWELL_GRAVITY: f64 = 9.81;
 
@@ -310,6 +304,10 @@ pub(super) struct SheetGeometry {
     basis: Vec<(DVec3, DVec3)>,
     /// Area of a cell on the unit sphere (uniform, as everywhere in the model).
     area: f64,
+    /// The largest perimeter of a cell (sum of its faces) over its area (1/rad): a sample
+    /// moving at `u` rad/Myr passes at most `u dt` times this of its column per `dt` Myr, which
+    /// caps the transport's sub-cycles (#302).
+    max_perimeter: f64,
 }
 
 impl SheetGeometry {
@@ -364,7 +362,16 @@ impl SheetGeometry {
                     0.0
                 }
             })
-            .collect();
+            .collect::<Vec<f64>>();
+        let area = 4.0 * std::f64::consts::PI / count as f64;
+        let max_perimeter = (0..count)
+            .map(|vertex| {
+                face[offsets[vertex] as usize..offsets[vertex + 1] as usize]
+                    .iter()
+                    .sum()
+            })
+            .fold(0.0, f64::max)
+            / area;
         let basis = (0..count as u32)
             .map(|vertex| {
                 let r = mesh.vertex(vertex);
@@ -379,7 +386,8 @@ impl SheetGeometry {
             direction,
             face,
             basis,
-            area: 4.0 * std::f64::consts::PI / count as f64,
+            area,
+            max_perimeter,
         }
     }
 
@@ -1827,6 +1835,7 @@ impl Simulation {
         let layers = self.layer_merging();
         let rift_fabric = self.params.rift_fabric;
         let orogenic_min_rate = self.params.sheet.orogenic_min_rate;
+        let step_deformation = self.step_deformation;
         let mut shortening_total = (0.0, 0.0);
         let (mut moved, mut change) = (0.0, 0.0);
         // Stretching lithosphere melts by decompression (#277).
@@ -1873,11 +1882,23 @@ impl Simulation {
             for &(from, _, _) in &transfers {
                 outflow[from as usize] = 0.0;
             }
+            // A guard against a livelock (#297, #302): the number of cycles grows with the
+            // deformation speed without bound. The speeds of the step's start, which the speed
+            // limit bounds (see `Simulation::begin_step`), cap it: `|w| ≤ max |u|` on every face,
+            // so a sample passes at most `max |u| dt` times its perimeter over its area.
+            let cap = step_deformation.map(|speed| {
+                (2.0 * speed * dt * geometry.max_perimeter * (1.0 + 1e-9))
+                    .ceil()
+                    .max(1.0)
+            });
             assert!(
-                largest.is_finite() && largest < 0.5 * MAX_TRANSPORT_CYCLES as f64,
-                "the sheet's transport would take {largest:.3e} / 0.5 sub-cycles at t = {:.2} \
-                 Myr (more than {MAX_TRANSPORT_CYCLES}): the deformation ran away (#297)",
-                time
+                largest.is_finite() && cap.is_none_or(|cap| largest / 0.5 <= cap),
+                "the sheet's transport ran away at t = {time:.2} Myr: plate {} would take \
+                 {:.3e} sub-cycles in a substep of {dt:.3e} Myr, more than the {:.0} that the \
+                 deformation speeds at the start of the step allow (#302)",
+                plate.id,
+                largest / 0.5,
+                cap.unwrap_or(f64::INFINITY),
             );
             let cycles = (largest / 0.5).ceil().max(1.0) as usize;
             self.sheet_statistics.transport_cycles =
