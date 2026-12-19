@@ -113,7 +113,8 @@ pub struct PlateEventParams {
     /// A tiny plate counts as still subducting (and is not captured) only while it goes down
     /// at a trench now (#303), not while an old slab of it decays below a boundary that has
     /// become a collision: a microplate whose subduction stalled joins a neighbour. Off (0):
-    /// as long as a slab of it hangs below a neighbour, until the slab breaks off.
+    /// as long as a slab of it hangs below a neighbour, until the slab breaks off. On by default
+    /// (2026-12-19).
     pub capture_stalled: bool,
     /// Detached pieces of plates covering at least this fraction of the surface become plates
     /// of their own; smaller ones are captured by a neighbour.
@@ -147,7 +148,7 @@ impl Default for PlateEventParams {
             terrane_size_ratio: 0.5,
             terrane_cooldown: 30.0,
             min_plate_area_before_capture: 0.003,
-            capture_stalled: false,
+            capture_stalled: true,
             min_breakup_area: 0.01,
         }
     }

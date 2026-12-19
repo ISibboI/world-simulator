@@ -142,14 +142,16 @@ pub struct SheetParams {
     /// neighbouring cell of the plate, else with the plate's frame. Lithosphere transmits
     /// stress; a piece of a plate moves with the plate around it. Off (0): such samples form
     /// rigid blocks of their own, held by at most two central springs or by none, so that they
-    /// move against the basal drag alone (up to tens of m/yr over a hot mantle).
+    /// move against the basal drag alone (up to tens of m/yr over a hot mantle). On by default
+    /// (2026-12-19).
     pub attach_slivers: bool,
     /// The frame of a plate without a substantial rigid block (see the module documentation)
     /// is the plate's mean rigid motion, the drag-weighted rigid fit to the velocities of its
     /// material (#303). Bookkeeping: the material's velocity is the same, but the plate's
     /// rotation is then what its material does, and the deformation velocity what is left.
     /// Off (0): such plates keep the torque balance's rotation, which a lagged coupling can
-    /// set far from the material's motion (rotation and deformation then cancel).
+    /// set far from the material's motion (rotation and deformation then cancel). On by
+    /// default (2026-12-19).
     pub mean_frame: bool,
 }
 
@@ -176,8 +178,8 @@ impl Default for SheetParams {
             orogenic_min_rate: RIFT_FABRIC_MIN_RATE,
             strain_conditioning: true,
             implicit_resistances: true,
-            attach_slivers: false,
-            mean_frame: false,
+            attach_slivers: true,
+            mean_frame: true,
         }
     }
 }
