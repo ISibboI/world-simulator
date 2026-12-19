@@ -1469,6 +1469,7 @@ impl Simulation {
             iterations = self.sheet_statistics.iterations,
             residual = self.sheet_statistics.residual,
             weak = self.sheet_statistics.weak_samples,
+            slivers = self.sheet_statistics.slivers,
             "Tectonic step (fastest rotation and deformation in cm/yr)"
         );
         if tracing::enabled!(tracing::Level::DEBUG) {

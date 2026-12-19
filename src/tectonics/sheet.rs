@@ -141,6 +141,12 @@ pub struct SheetParams {
     /// zone at a trench moved under its slab pull against nothing but the basal drag and its
     /// own viscosity, so that under a weak drag it ran away. On by default (2026-12-19).
     pub implicit_resistances: bool,
+    /// Prototype for #303: samples that cannot resolve deformation (fewer than three
+    /// neighbours in their plate) and are not part of a larger rigid block move with the
+    /// material next to them, and their forces and drag act there. Off (0): such samples
+    /// form blocks of their own, held by at most two central springs or by none, so that they
+    /// move against the basal drag alone.
+    pub attach_slivers: bool,
 }
 
 impl Default for SheetParams {
@@ -166,6 +172,7 @@ impl Default for SheetParams {
             orogenic_min_rate: RIFT_FABRIC_MIN_RATE,
             strain_conditioning: true,
             implicit_resistances: true,
+            attach_slivers: false,
         }
     }
 }
@@ -188,6 +195,10 @@ impl SheetParams {
             }
             "implicit_resistances" => {
                 self.implicit_resistances = value != 0.0;
+                return Ok(());
+            }
+            "attach_slivers" => {
+                self.attach_slivers = value != 0.0;
                 return Ok(());
             }
             "max_iterations" => {
@@ -405,6 +416,8 @@ pub struct SheetStatistics {
     /// Samples that are weak (unknowns of the solve) and rigid blocks.
     pub weak_samples: usize,
     pub blocks: usize,
+    /// Sliver samples attached to the material next to them so far (#303 prototype).
+    pub slivers: u64,
     /// RMS and largest deformation speed (cm/yr) over weak samples.
     pub rms_speed: f64,
     pub max_speed: f64,
@@ -976,6 +989,13 @@ impl Simulation {
             weak: Vec<bool>,
             block: Vec<u32>,
             node: Vec<u32>,
+            /// Fewer than three neighbours in the plate.
+            few: Vec<bool>,
+            /// With `attach_slivers`: the sample (position in `samples`) whose motion a
+            /// sliver sample takes (u32::MAX: none).
+            master: Vec<u32>,
+            /// Whether the sample is a sliver attached to another sample or to the frame.
+            sliver: Vec<bool>,
         }
         let mut work: Vec<Work> = self
             .plates
@@ -998,6 +1018,9 @@ impl Simulation {
                     weak: vec![false; n],
                     block: vec![u32::MAX; n],
                     node: vec![u32::MAX; n],
+                    few: vec![false; n],
+                    master: vec![u32::MAX; n],
+                    sliver: vec![false; n],
                 }
             })
             .collect();
@@ -1040,6 +1063,7 @@ impl Simulation {
                     .filter(|&&n| w.index[n as usize] != u32::MAX)
                     .count();
                 w.weak[i] = w.viscosity[i] < sheet.rigid_viscosity && neighbours >= 3;
+                w.few[i] = neighbours < 3;
             }
         }
         // Forces only for plates that can deform (a plate without weak samples is rigid), and
@@ -1159,16 +1183,22 @@ impl Simulation {
                 }
             }
             // Rigid blocks: connected components of rigid samples.
+            let mut members: Vec<u32> = Vec::new();
+            let mut sliver_blocks: Vec<Vec<u32>> = Vec::new();
             for first in 0..w.samples.len() {
-                if w.weak[first] || w.block[first] != u32::MAX {
+                if w.weak[first] || w.block[first] != u32::MAX || w.sliver[first] {
                     continue;
                 }
                 let id = blocks.len() as u32;
                 w.block[first] = id;
                 stack.push(first as u32);
+                members.clear();
                 let (mut m, mut f, mut count) = (DMat3::ZERO, DVec3::ZERO, 0);
+                let mut slivers_only = true;
                 while let Some(i) = stack.pop() {
+                    members.push(i);
                     let i = i as usize;
+                    slivers_only &= w.few[i];
                     let r = mesh.vertex(w.samples[i]);
                     m += (DMat3::IDENTITY - dynamics::outer(r, r)) * w.drag[i];
                     f += r.cross(w.force[i]);
@@ -1181,11 +1211,117 @@ impl Simulation {
                         }
                     }
                 }
+                if sheet.attach_slivers && slivers_only {
+                    // A block of slivers only: no block of its own (#303).
+                    for &i in &members {
+                        w.block[i as usize] = u32::MAX;
+                        w.sliver[i as usize] = true;
+                    }
+                    members.sort_unstable();
+                    sliver_blocks.push(members.clone());
+                    continue;
+                }
                 // A small drag against spinning about the block's own axis keeps blocks of a
                 // single sample (and nearly so) positive definite.
                 let m = m + DMat3::IDENTITY * (1e-3 * params.basal_drag * cell_area);
                 blocks.push((p as u32, unknowns, m, f, count));
                 unknowns += 3;
+            }
+            // Slivers take the motion of the material next to them (#303): of a weak
+            // neighbour in the plate's mesh (through other slivers of their block, if need
+            // be), or else of the sample shown at a neighbouring cell of the plate.
+            let mut extra_drag: Vec<f64> = Vec::new();
+            let mut extra_force: Vec<DVec3> = Vec::new();
+            if !sliver_blocks.is_empty() {
+                extra_drag = vec![0.0; w.samples.len()];
+                extra_force = vec![DVec3::ZERO; w.samples.len()];
+                // Cells showing each sliver sample, for those without a neighbour in the mesh.
+                let mut shown: HashMap<u32, Vec<u32>> = HashMap::default();
+                for (cell, owner) in self.owners.iter().enumerate() {
+                    if owner.plate as usize == p {
+                        let i = w.index[owner.local as usize];
+                        if i != u32::MAX && w.sliver[i as usize] {
+                            shown.entry(i).or_default().push(cell as u32);
+                        }
+                    }
+                }
+                for members in &sliver_blocks {
+                    // Masters from weak neighbours in the mesh, then through the block.
+                    let mut changed = true;
+                    while changed {
+                        changed = false;
+                        for &i in members {
+                            if w.master[i as usize] != u32::MAX {
+                                continue;
+                            }
+                            let mut master = u32::MAX;
+                            for &n in mesh.neighbors(w.samples[i as usize]) {
+                                let j = w.index[n as usize];
+                                if j == u32::MAX {
+                                    continue;
+                                }
+                                if w.weak[j as usize] {
+                                    master = j;
+                                    break;
+                                }
+                                if w.sliver[j as usize] && w.master[j as usize] != u32::MAX {
+                                    master = w.master[j as usize];
+                                    break;
+                                }
+                            }
+                            if master != u32::MAX {
+                                w.master[i as usize] = master;
+                                changed = true;
+                            }
+                        }
+                    }
+                    // Otherwise the sample shown at a neighbouring cell of the plate: a weak
+                    // one becomes the master, a rigid one's block takes the slivers in.
+                    let mut via_cells = (u32::MAX, u32::MAX);
+                    if members.iter().all(|&i| w.master[i as usize] == u32::MAX) {
+                        'search: for &i in members {
+                            for &cell in shown.get(&i).map_or(&[][..], |cells| &cells[..]) {
+                                for &n in mesh.neighbors(cell) {
+                                    let owner = self.owners[n as usize];
+                                    if owner.plate as usize != p {
+                                        continue;
+                                    }
+                                    let j = w.index[owner.local as usize];
+                                    if j == u32::MAX || w.sliver[j as usize] {
+                                        continue;
+                                    }
+                                    if w.weak[j as usize] {
+                                        via_cells = (j, u32::MAX);
+                                        break 'search;
+                                    }
+                                    if w.block[j as usize] != u32::MAX {
+                                        via_cells = (u32::MAX, w.block[j as usize]);
+                                        break 'search;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for &i in members {
+                        let i = i as usize;
+                        if w.master[i] == u32::MAX && via_cells.0 != u32::MAX {
+                            w.master[i] = via_cells.0;
+                        }
+                        if w.master[i] != u32::MAX {
+                            extra_drag[w.master[i] as usize] += w.drag[i];
+                            extra_force[w.master[i] as usize] += w.force[i];
+                        } else if via_cells.1 != u32::MAX {
+                            let block = &mut blocks[via_cells.1 as usize];
+                            let r = mesh.vertex(w.samples[i]);
+                            block.2 += (DMat3::IDENTITY - dynamics::outer(r, r)) * w.drag[i];
+                            block.3 += r.cross(w.force[i]);
+                            block.4 += 1;
+                            w.block[i] = via_cells.1;
+                        }
+                        // Else it moves with the plate's frame.
+                    }
+                }
+                statistics.slivers += sliver_blocks.iter().map(Vec::len).sum::<usize>() as u64;
             }
             // Nodes: weak samples and rigid samples next to a weak one.
             for (i, &local) in w.samples.iter().enumerate() {
@@ -1193,11 +1329,18 @@ impl Simulation {
                     let first = unknowns;
                     unknowns += 2;
                     let (e1, e2) = geometry.basis[local as usize];
-                    drag.push(w.drag[i]);
-                    rhs.push(w.force[i].dot(e1));
-                    rhs.push(w.force[i].dot(e2));
+                    let (mut c, mut force) = (w.drag[i], w.force[i]);
+                    if !extra_drag.is_empty() {
+                        c += extra_drag[i];
+                        force += extra_force[i];
+                    }
+                    drag.push(c);
+                    rhs.push(force.dot(e1));
+                    rhs.push(force.dot(e2));
                     statistics.weak_samples += 1;
                     Node::Weak(first)
+                } else if w.sliver[i] {
+                    continue;
                 } else if mesh.neighbors(local).iter().any(|&n| {
                     let j = w.index[n as usize];
                     j != u32::MAX && w.weak[j as usize]
@@ -1208,6 +1351,12 @@ impl Simulation {
                 };
                 w.node[i] = nodes.len() as u32;
                 nodes.push((p as u32, local, kind));
+            }
+            // Slivers share the node of their master.
+            for i in 0..w.samples.len() {
+                if w.sliver[i] && w.master[i] != u32::MAX {
+                    w.node[i] = w.node[w.master[i] as usize];
+                }
             }
         }
         statistics.blocks = blocks.len();
@@ -1262,7 +1411,12 @@ impl Simulation {
                     continue;
                 }
                 let other = w.node[j as usize];
-                if other == u32::MAX || (other as usize) < index {
+                if other == u32::MAX || other as usize == index {
+                    continue;
+                }
+                // Each pair once; an edge to a sliver (which shares its master's node) is
+                // only seen from this side.
+                if (other as usize) < index && !w.sliver[j as usize] {
                     continue;
                 }
                 if let (Node::Rigid(a), Node::Rigid(b)) = (kind, nodes[other as usize].2)
