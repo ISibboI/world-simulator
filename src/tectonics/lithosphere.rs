@@ -26,7 +26,7 @@
 //! - **Arc throughput** ([`Coupling::arc_melt`]): the wedge's melt productivity `∝ T_p − T_sol`.
 
 use super::crust::{
-    Crust, OCEANIC_THICKNESS, SUBDUCTION_RESISTANCE_BUOYANCY, new_normal_ridge_crust,
+    Crust, OCEANIC_THICKNESS, RidgeMelt, SUBDUCTION_RESISTANCE_BUOYANCY, SURFACE_SOLIDUS,
 };
 use super::eclogite::{EclogiteParams, REFERENCE_MANTLE_TEMPERATURE};
 use crate::isostasy::{MANTLE_DENSITY, OCEANIC_DENSITY};
@@ -53,9 +53,6 @@ const SECONDS_PER_MYR: f64 = 1e6 * 365.25 * 24.0 * 3600.0;
 /// (Hirth & Kohlstedt 2003, *mem.*; the eclogite step's `creep_activation`).
 const ASTHENOSPHERE_ACTIVATION: f64 = 300e3;
 
-/// Dry solidus of peridotite at the surface (°C; Hirschmann 2000, *mem.*), as in the ridge
-/// degassing ([`super::thermal`]): melting starts at a depth ∝ `T_p − T_sol`.
-const SURFACE_SOLIDUS: f64 = 1120.0;
 
 /// Depth (m) where the reference mantle starts to melt dry, ~2 GPa (Hirschmann 2000, *mem.*):
 /// the base of its dehydrated residue (Hirth & Kohlstedt 1996: ~60–70 km under ridges;
@@ -759,15 +756,20 @@ pub struct Coupling {
     pub column: bool,
     /// The deep column of the slab (kg/m², see [`Coupling::slab_column`]).
     deep: f64,
+    /// The ridge's melt law (#208, `thermal.melt_column`): the step's new sea floor and the
+    /// normal crust of the deep slab.
+    pub ridge_melt: RidgeMelt,
 }
 
 impl Coupling {
-    /// The coupling at the mantle potential temperature `mantle_temperature` (°C).
+    /// The coupling at the mantle potential temperature `mantle_temperature` (°C), with the
+    /// ridge melt law `ridge_melt`.
     pub fn new(
         mantle_temperature: f64,
         params: &LithosphereParams,
         eclogite: &EclogiteParams,
         slab: SlabShape,
+        ridge_melt: RidgeMelt,
     ) -> Self {
         let reference = mantle_temperature == REFERENCE_MANTLE_TEMPERATURE;
         let viscosity = if params.viscosity && !reference {
@@ -833,6 +835,7 @@ impl Coupling {
             absolute_threshold: SUBDUCTION_RESISTANCE_BUOYANCY,
             column: params.column,
             deep: 0.0,
+            ridge_melt,
         };
         if !params.column {
             coupling.criterion.relative = true;
@@ -846,7 +849,7 @@ impl Coupling {
         coupling.unreacted_length = eclogite_depth(eclogite, mantle_temperature)
             / eclogite_depth(eclogite, REFERENCE_MANTLE_TEMPERATURE);
         let excess = mantle_temperature - REFERENCE_MANTLE_TEMPERATURE;
-        let normal = new_normal_ridge_crust(0.0, excess);
+        let normal = ridge_melt.new_normal_crust(0.0, excess);
         let unit = unit(slab.theta_neutral);
         let shallow = column_shallow(&normal) / unit;
         coupling.deep = column_deep(&normal, eclogite);
@@ -956,7 +959,7 @@ fn unit(theta_neutral: f64) -> f64 {
 
 /// A reference ridge crust sample (7 km of 2900 kg/m³).
 fn new_oceanic_reference() -> Crust {
-    new_normal_ridge_crust(0.0, 0.0)
+    RidgeMelt::LINEAR.new_normal_crust(0.0, 0.0)
 }
 
 /// Buoyancy (kg/m²) of the unreacted column of `crust` (see [`Coupling::slab_column`]).
@@ -1038,7 +1041,45 @@ mod tests {
             params,
             &EclogiteParams::default(),
             slab(),
+            RidgeMelt::LINEAR,
         )
+    }
+
+    /// The coupling of a mantle below the reference (#208 cold-mantle audit, 1100–1300 °C) with
+    /// the melting column: finite, a stiffer asthenosphere and less arc melt, a thinner dry lid,
+    /// bending factors finite and monotone in the slab's age.
+    #[test]
+    fn the_coupling_of_a_cold_mantle_is_finite() {
+        let params = LithosphereParams::default();
+        let mut last_viscosity = f64::INFINITY;
+        for temperature in [1100.0, 1150.0, 1250.0, 1300.0] {
+            let coupling = Coupling::new(
+                temperature,
+                &params,
+                &EclogiteParams::default(),
+                slab(),
+                RidgeMelt::COLUMN,
+            );
+            assert!(coupling.viscosity > 1.0 && coupling.viscosity.is_finite());
+            assert!(coupling.viscosity < last_viscosity);
+            last_viscosity = coupling.viscosity;
+            assert!(coupling.drag.is_finite() && coupling.drag > 0.0);
+            assert!(coupling.arc_melt < 1.0 && coupling.arc_melt >= 0.0);
+            assert!(coupling.thermal < 1.0 && coupling.thermal > 0.0);
+            assert!(coupling.criterion.threshold.is_finite());
+            assert!(coupling.slab_column(&new_oceanic_reference(), 0.3).deep.is_finite());
+            let lid = LidShape::of(temperature);
+            assert!(lid.dry >= 0.0 && lid.dry < LidShape::of(1350.0).dry);
+            let mut last = 0.0;
+            for age in [1.0, 10.0, 50.0, 100.0, 200.0] {
+                let resistance = coupling.slab_resistance(age);
+                assert!(resistance.is_finite() && resistance > 0.0, "{temperature} {age}");
+                let factor = coupling.lid.bending_factor(age);
+                assert!(factor.is_finite() && factor >= last, "{temperature} {age}");
+                last = factor;
+            }
+        }
+        assert_eq!(LidShape::of(1100.0).dry, 0.0);
     }
 
     /// Step 2's bending law, calibration and defaults (A, B and C off; the drag following the
@@ -1371,7 +1412,7 @@ mod tests {
         for temperature in [1450.0, 1550.0, 1650.0] {
             let coupling = at(temperature);
             let excess = temperature - REFERENCE_MANTLE_TEMPERATURE;
-            let normal = new_normal_ridge_crust(0.0, excess);
+            let normal = RidgeMelt::LINEAR.new_normal_crust(0.0, excess);
             assert!(
                 !normal.resists_subduction(coupling.criterion),
                 "{temperature}"
@@ -1398,7 +1439,7 @@ mod tests {
         }
         // The absolute criterion would let normal crust jam near 1550 °C (with the residue).
         let hot = at(1550.0);
-        let normal = new_normal_ridge_crust(0.0, 200.0);
+        let normal = RidgeMelt::LINEAR.new_normal_crust(0.0, 200.0);
         let buoyancy = hot.criterion.buoyancy(&normal);
         assert!(buoyancy > 0.9 * hot.absolute_threshold, "{buoyancy}");
     }
@@ -1431,7 +1472,7 @@ mod tests {
     #[test]
     fn hot_crust_is_buoyant_shallow_and_normal_deep_slabs_pull() {
         let hot = at(1550.0);
-        let column = hot.slab_column(&new_normal_ridge_crust(0.0, 200.0), (0.1f64).sqrt());
+        let column = hot.slab_column(&RidgeMelt::LINEAR.new_normal_crust(0.0, 200.0), (0.1f64).sqrt());
         // ~3× the reference crust's shallow buoyancy (crust and residue).
         assert!((0.95..1.2).contains(&column.shallow), "{column:?}");
         assert!(column.deep.abs() < 0.1, "{column:?}");

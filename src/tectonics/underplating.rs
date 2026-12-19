@@ -20,8 +20,10 @@
 //!   (post-delamination magmatism; Kay & Kay 1993, Ducea 2001).
 //!
 //! Both use the model's own mantle melting: the ridge crust `h_r(T_p)`
-//! ([`normal_ridge_thickness`], [`ridge_crust_density`]) and the melting depth
-//! `z_s ∝ T_p − T_sol` ([`melting_depth`], as for the ridge degassing). The basalt is split by
+//! ([`super::crust::RidgeMelt::normal_thickness`], [`ridge_crust_density`]) and the melting
+//! depth `z_s ∝ T_p − T_sol` ([`melting_depth`], as for the ridge degassing). The triangular
+//! column has a constant productivity only with the melting-column law (#208 piece B, `h_r ∝
+//! z_s²`). The basalt is split by
 //! the continental intrusive-to-extrusive ratio (I/E ≈ 10; Crisp 1984, White, Crisp & Spera
 //! 2006): the intrusive part is underplated at the base of the crust, the extrusive part lies on
 //! top; both are the mafic end member. The intrusive part releases its latent heat and its heat
@@ -30,7 +32,7 @@
 //! arc crust already has its gabbroic base, plume crust is already underplated. See
 //! `notes/issue-277/plan.md`.
 
-use super::crust::{normal_ridge_thickness, ridge_crust_density};
+use super::crust::{SURFACE_SOLIDUS, ridge_crust_density};
 use super::eclogite::{REFERENCE_MANTLE_TEMPERATURE, latent_moho_change};
 use super::weak_zones::REFERENCE_CONTINENTAL_THICKNESS;
 use super::*;
@@ -40,8 +42,6 @@ use crate::isostasy::MANTLE_DENSITY;
 /// White, Crisp & Spera 2006): most magma stalls in the thick crust.
 pub(super) const CONTINENTAL_ERUPTED: f64 = 1.0 / 11.0;
 
-/// Dry solidus of peridotite at the surface (°C; as in [`super::thermal`]).
-const SURFACE_SOLIDUS: f64 = 1120.0;
 
 /// Pressure (Pa) at which mantle of the reference potential temperature starts to melt
 /// (~2 GPa at 1350 °C; [`super::thermal`]).
@@ -239,7 +239,7 @@ impl Simulation {
         let potential = self.mantle_temperature();
         // (The magma's temperature at the Moho is its liquidus, not the potential temperature.)
         Some(Melting {
-            ridge_mass: normal_ridge_thickness(excess) * ridge_crust_density(excess),
+            ridge_mass: self.ridge_melt().normal_thickness(excess) * ridge_crust_density(excess),
             depth: melting_depth(potential),
             lid: self.params.volcanism.continental_lid,
             rift: params.rift,
@@ -267,11 +267,12 @@ impl Simulation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tectonics::RidgeMelt;
 
     fn melting(potential: f64) -> Melting {
         let excess = potential - REFERENCE_MANTLE_TEMPERATURE;
         Melting {
-            ridge_mass: normal_ridge_thickness(excess) * ridge_crust_density(excess),
+            ridge_mass: RidgeMelt::LINEAR.normal_thickness(excess) * ridge_crust_density(excess),
             depth: melting_depth(potential),
             lid: VolcanismParams::default().continental_lid,
             rift: true,
@@ -296,7 +297,7 @@ mod tests {
     #[test]
     fn rift_melt_follows_mckenzie_and_bickle() {
         let m = melting(1350.0);
-        let km = |mass: f64| mass / m.ridge_mass * normal_ridge_thickness(0.0) / 1e3;
+        let km = |mass: f64| mass / m.ridge_mass * RidgeMelt::LINEAR.normal_thickness(0.0) / 1e3;
         let h = REFERENCE_CONTINENTAL_THICKNESS;
         let stretched = |beta: f64| h / beta;
         assert_eq!(m.rift_melt(h, stretched(1.5)), 0.0);

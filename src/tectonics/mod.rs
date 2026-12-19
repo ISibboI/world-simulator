@@ -1206,7 +1206,7 @@ impl Simulation {
                     cohort: Cohort::NONE,
                 }
             } else {
-                new_normal_ridge_crust(-ocean_age[cell], start_excess)
+                params.thermal.ridge_melt().new_normal_crust(-ocean_age[cell], start_excess)
             };
             plates[plate_of_cell[cell] as usize].crust[cell] = Some(crust);
         }
@@ -1252,7 +1252,7 @@ impl Simulation {
         for (cell, &age) in ocean_age.iter().enumerate() {
             if !is_continental[cell] {
                 plates[plate_of_cell[cell] as usize].crust[cell] =
-                    Some(new_normal_ridge_crust(-age, start_excess));
+                    Some(params.thermal.ridge_melt().new_normal_crust(-age, start_excess));
             }
         }
 

@@ -18,42 +18,119 @@ const MAX_OCEANIC_THICKNESS: f64 = 12_000.0;
 const MIN_OCEANIC_DENSITY: f64 = 2850.0;
 
 /// Thickness of normal oceanic crust in metres: what ridges spreading faster than ~2 cm/yr
-/// make over mantle of the reference temperature (see [`ridge_crust_thickness`]), and the
+/// make over mantle of the reference temperature (see [`RidgeMelt::crust_thickness`]), and the
 /// reference of the isostasy ([`COMPENSATION`]), the initial ocean and the carbon cycle.
 pub const OCEANIC_THICKNESS: f64 = 7000.0;
 
 /// Full spreading rate (cm/yr) on which the thinning of ridge crust at slow spreading acts
-/// (see [`ridge_crust_thickness`]).
+/// (see [`RidgeMelt::crust_thickness`]).
 const RIDGE_RATE_SCALE: f64 = 1.0;
 
 /// Thickening (m/K) of ridge crust per kelvin of mantle potential temperature above the
-/// reference, near the reference: ~+1 km per 10–15 K (McKenzie & Bickle 1988). A provisional
-/// slope for #208 phase 3, which supplies the excess temperature.
+/// reference in the linear law ([`RidgeMelt::LINEAR`]), near the reference: ~+1 km per 10–15 K
+/// (McKenzie & Bickle 1988). The provisional slope of #208 phase 3.
 const RIDGE_MELT_PER_KELVIN: f64 = 80.0;
 
-/// Thickness (m) of the crust a ridge makes at the full spreading rate `rate` (cm/yr) over
-/// mantle `mantle_excess` K hotter than the reference (0 until #208 phase 3, #141).
+/// Dry solidus of peridotite at the surface (°C; Hirschmann 2000, *mem.*): mantle of potential
+/// temperature `T_p` starts to melt by decompression at a depth roughly proportional to `T_p`
+/// minus it (~2 GPa at 1350 °C, ~3.7 GPa at 1550 °C). The ridge's melting column
+/// ([`RidgeMelt`]), the ridge degassing, the lid's dry depth and the underplating's melting
+/// depth all start from it.
+pub const SURFACE_SOLIDUS: f64 = 1120.0;
+
+/// The law by which the thickness of ridge crust follows the mantle potential temperature
+/// (#208; switch `thermal.melt_column`).
 ///
-/// The melt column gives [`OCEANIC_THICKNESS`] at the reference temperature, ~1 km more per
-/// 10–15 K ([`RIDGE_MELT_PER_KELVIN`]). At slow spreading, conductive cooling from the surface
-/// reaches into the upwelling mantle and cuts off the top of the melting column (Reid & Jackson
-/// 1981): oceanic crust is ~6–7 km thick nearly independently of the rate above ~2 cm/yr and
-/// thins below it (Bown & White 1994), to a few km at ultraslow ridges (< ~1.2 cm/yr; Dick, Lin
-/// & Schouten 2003), where amagmatic segments expose peridotite: ~2–3 km on the Gakkel Ridge at
-/// 0.6–1.3 cm/yr (Jokat et al. 2003), ~4–5 km on average on the Southwest Indian Ridge at
-/// ~1.4 cm/yr. Here `1 − exp(−rate / 1 cm/yr)`: 6.7 km at 3 cm/yr, 6.1 km at 2 cm/yr, 4.4 km at
-/// 1 cm/yr and 2.8 km at 0.5 cm/yr (the model's slowest spreading, `min_spreading_rate`). The
-/// crust goes to zero (amagmatic sea floor) only as the rate does. A cell of ~110 km shows the
-/// average of magmatic and amagmatic segments along strike.
-pub fn ridge_crust_thickness(rate: f64, mantle_excess: f64) -> f64 {
-    normal_ridge_thickness(mantle_excess) * -math::exp_m1(-rate.max(0.0) / RIDGE_RATE_SCALE)
+/// - **Melting column** (`column`, the default): mantle rising under a ridge starts to melt
+///   where its adiabat crosses the solidus, at `P₀ ∝ T_p − T_s0` ([`SURFACE_SOLIDUS`]), and melts
+///   further at a nearly constant productivity `dF/dP` on the way up (Klein & Langmuir 1987;
+///   McKenzie & Bickle 1988). In the triangular melting regime of passive spreading the crust is
+///   the integral of the melt fraction over the column, `h = (dF/dP) P₀² / (2 ρ_c g)`, quadratic
+///   in `T_p − T_s0` (Langmuir, Klein & Plank 1992; Forsyth 1993). Through the reference pair
+///   (7 km at 1350 °C) and the solidus: `h = 7 km × ((T_p − 1120) / 230)²`, no free parameter.
+///   The implied productivity, `2 h ρ_c g / P₀²` with `P₀` ≈ 2.0 GPa (`dT_s/dP − dT_ad/dP` ≈
+///   115 K/GPa), is ~10%/GPa, the usual 10–12%/GPa (Langmuir et al. 1992): a consistency check
+///   of the pair, not an independent test. The underplating's triangular column
+///   ([`super::underplating`]) has a constant productivity only with this law.
+///   0.8 km at 1200 °C, 2.7 at 1262, 4.3 at 1300, 7.0 at 1350, 14.4 at 1450, 24.5 at 1550,
+///   30.5 km at 1600 °C. It crosses the linear law at ~1495 °C: thinner between 1350 and
+///   1495 °C (by up to 0.7 km), thicker above and below. At the hot end (> ~1500 °C) three
+///   simplifications act in opposite directions, so the thickness there is uncertain by
+///   ±~20% from the law's form: clinopyroxene runs out at F ≈ 0.2–0.25 and the productivity
+///   drops, the column ends at the base of the crust it makes rather than at the surface (both
+///   thinner), and the solidus curves above ~3 GPa (thicker); 25–35 km at 1500–1600 °C
+///   (Herzberg, Condie & Korenaga 2010) brackets it. At the cold end the crust goes to zero at
+///   the dry solidus, 1120 °C: ridges stop melting (a real mantle this cold would still melt a
+///   little where it is wet, which this dry law leaves out).
+/// - **Linear** ([`RidgeMelt::LINEAR`], `thermal.melt_column=0`): #208 phase 3's provisional
+///   line, 7 km + [`RIDGE_MELT_PER_KELVIN`] × the excess; zero below 1262.5 °C.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RidgeMelt {
+    /// Whether the crust follows the melting column (else the linear law).
+    pub column: bool,
 }
 
-/// Thickness (m) of the crust that a ridge spreading faster than a few cm/yr makes over mantle
-/// `mantle_excess` K hotter than the reference ([`ridge_crust_thickness`] at fast spreading):
-/// 7 km at the reference, 23 km for 200 K (#208 phase 3).
-pub fn normal_ridge_thickness(mantle_excess: f64) -> f64 {
-    (OCEANIC_THICKNESS + RIDGE_MELT_PER_KELVIN * mantle_excess).max(0.0)
+impl RidgeMelt {
+    /// #208 phase 3's provisional linear law (main before the melting column).
+    pub const LINEAR: Self = Self { column: false };
+    /// The melting column.
+    pub const COLUMN: Self = Self { column: true };
+
+    /// Thickness (m) of the crust a ridge makes at the full spreading rate `rate` (cm/yr) over
+    /// mantle `mantle_excess` K hotter than the reference.
+    ///
+    /// The melt column gives [`RidgeMelt::normal_thickness`] at fast spreading. At slow
+    /// spreading, conductive cooling from the surface reaches into the upwelling mantle and cuts
+    /// off the top of the melting column (Reid & Jackson 1981): oceanic crust is ~6–7 km thick
+    /// nearly independently of the rate above ~2 cm/yr and thins below it (Bown & White 1994),
+    /// to a few km at ultraslow ridges (< ~1.2 cm/yr; Dick, Lin & Schouten 2003), where
+    /// amagmatic segments expose peridotite: ~2–3 km on the Gakkel Ridge at 0.6–1.3 cm/yr
+    /// (Jokat et al. 2003), ~4–5 km on average on the Southwest Indian Ridge at ~1.4 cm/yr. Here
+    /// `1 − exp(−rate / 1 cm/yr)`: 6.7 km at 3 cm/yr, 6.1 km at 2 cm/yr, 4.4 km at 1 cm/yr and
+    /// 2.8 km at 0.5 cm/yr (the model's slowest spreading, `min_spreading_rate`). The crust
+    /// goes to zero (amagmatic sea floor) only as the rate does. A cell of ~110 km shows the
+    /// average of magmatic and amagmatic segments along strike.
+    pub fn crust_thickness(self, rate: f64, mantle_excess: f64) -> f64 {
+        self.normal_thickness(mantle_excess) * -math::exp_m1(-rate.max(0.0) / RIDGE_RATE_SCALE)
+    }
+
+    /// Thickness (m) of the crust that a ridge spreading faster than a few cm/yr makes over
+    /// mantle `mantle_excess` K hotter than the reference ([`RidgeMelt::crust_thickness`] at
+    /// fast spreading): exactly [`OCEANIC_THICKNESS`] at the reference with both laws; 24.5 km
+    /// for 200 K with the column (23 km with the line).
+    pub fn normal_thickness(self, mantle_excess: f64) -> f64 {
+        if self.column {
+            let r = ((REFERENCE_MANTLE_TEMPERATURE + mantle_excess - SURFACE_SOLIDUS)
+                / (REFERENCE_MANTLE_TEMPERATURE - SURFACE_SOLIDUS))
+                .max(0.0);
+            OCEANIC_THICKNESS * r * r
+        } else {
+            (OCEANIC_THICKNESS + RIDGE_MELT_PER_KELVIN * mantle_excess).max(0.0)
+        }
+    }
+
+    /// Mass fraction of the ridge crust over mantle `mantle_excess` K hotter than the reference
+    /// that is the hot mantle's extra melt ([`Crust::excess_melt`]): what it has beyond
+    /// reference crust of the same spreading rate ([`OCEANIC_DENSITY`], the reference melt
+    /// column), `1 − H₀ ρ₀ / (H ρ)`: 0.73 at 200 K with the column (0.70 with the line),
+    /// exactly 0 at the reference. The thickness ratio does not depend on the spreading rate.
+    /// Negative below the reference (thinner crust); for crust of (nearly) zero thickness the
+    /// mass is taken as 1 kg/m², so that the tracer times the crust's mass stays the deficit
+    /// `−H₀ ρ₀` (see [`super::lithosphere::depletion_column`]).
+    pub fn excess_melt(self, mantle_excess: f64) -> f64 {
+        if mantle_excess == 0.0 {
+            return 0.0;
+        }
+        1.0 - OCEANIC_THICKNESS * OCEANIC_DENSITY
+            / (self.normal_thickness(mantle_excess) * ridge_crust_density(mantle_excess)).max(1.0)
+    }
+
+    /// New oceanic crust of the normal thickness of fast spreading
+    /// ([`RidgeMelt::normal_thickness`]) formed at the simulated time `time` (Myr) over mantle
+    /// `mantle_excess` K hotter than the reference.
+    pub(super) fn new_normal_crust(self, time: f64, mantle_excess: f64) -> Crust {
+        new_ridge_crust(time, self.normal_thickness(mantle_excess), mantle_excess, self)
+    }
 }
 
 /// MgO (wt%) of Fo90 olivine, the first cumulate of picritic melts.
@@ -85,19 +162,6 @@ pub fn ridge_crust_density(mantle_excess: f64) -> f64 {
     let mgo = primary_melt_mgo(REFERENCE_MANTLE_TEMPERATURE + mantle_excess);
     let olivine = ((mgo - reference) / (OLIVINE_MGO - reference)).clamp(0.0, 1.0);
     1.0 / ((1.0 - olivine) / OCEANIC_DENSITY + olivine / OLIVINE_DENSITY)
-}
-
-/// Mass fraction of the ridge crust over mantle `mantle_excess` K hotter than the reference
-/// that is the hot mantle's extra melt ([`Crust::excess_melt`]): what it has beyond reference
-/// crust of the same spreading rate ([`OCEANIC_DENSITY`], the reference melt column), `1 −
-/// H₀ ρ₀ / (H ρ)`: 0.70 at 200 K, exactly 0 at the reference. The thickness ratio does not
-/// depend on the spreading rate. Negative below the reference (thinner crust).
-pub fn ridge_excess_melt(mantle_excess: f64) -> f64 {
-    if mantle_excess == 0.0 {
-        return 0.0;
-    }
-    1.0 - OCEANIC_THICKNESS * OCEANIC_DENSITY
-        / (normal_ridge_thickness(mantle_excess) * ridge_crust_density(mantle_excess)).max(1.0)
 }
 
 /// Density (kg/m³) at which the extra melt of hot ridge crust ([`Crust::excess_melt`]) is taken
@@ -178,9 +242,9 @@ pub struct Crust {
     pub floor_birth: f64,
     /// Mass fraction of the sample's mafic crystalline crust (mass `thickness · density · (1 −
     /// felsic)`) that is extra melt of a mantle hotter than the reference (#208 phase 3): a
-    /// hotter mantle makes thicker, denser ridge crust ([`ridge_crust_thickness`],
+    /// hotter mantle makes thicker, denser ridge crust ([`RidgeMelt::crust_thickness`],
     /// [`ridge_crust_density`]), whose extra mass beyond reference crust of the same spreading
-    /// rate is [`ridge_excess_melt`] of it (0.70 at 200 K). A tracer of the mafic mass: mixed
+    /// rate is [`RidgeMelt::excess_melt`] of it (0.73 at 200 K with the melting column). A tracer of the mafic mass: mixed
     /// by mafic mass where crust is mixed (with [`FloorMix`], also with crust that has none),
     /// diluted by mafic crust added on top, kept where crust is removed. Negative for the
     /// thinner crust of a mantle cooler than the reference. The crust classes judge a sample
@@ -1246,27 +1310,25 @@ pub fn oceanic_depth(age: f64) -> f64 {
 /// `time` (Myr) over mantle of the reference temperature.
 #[cfg(test)]
 pub(super) fn new_oceanic_crust(time: f64) -> Crust {
-    new_ridge_crust(time, OCEANIC_THICKNESS, 0.0)
-}
-
-/// New oceanic crust of the normal thickness of fast spreading ([`normal_ridge_thickness`])
-/// formed at the simulated time `time` (Myr) over mantle `mantle_excess` K hotter than the
-/// reference.
-pub(super) fn new_normal_ridge_crust(time: f64, mantle_excess: f64) -> Crust {
-    new_ridge_crust(time, normal_ridge_thickness(mantle_excess), mantle_excess)
+    new_ridge_crust(time, OCEANIC_THICKNESS, 0.0, RidgeMelt::LINEAR)
 }
 
 /// New oceanic crust `thickness` (m) thick formed at a ridge at the simulated time `time` (Myr)
-/// over mantle `mantle_excess` K hotter than the reference (see [`ridge_crust_thickness`]), of
-/// the density of its melt ([`ridge_crust_density`]).
-pub(super) fn new_ridge_crust(time: f64, thickness: f64, mantle_excess: f64) -> Crust {
+/// over mantle `mantle_excess` K hotter than the reference (see [`RidgeMelt::crust_thickness`]),
+/// of the density of its melt ([`ridge_crust_density`]), its extra melt by the law `melt`.
+pub(super) fn new_ridge_crust(
+    time: f64,
+    thickness: f64,
+    mantle_excess: f64,
+    melt: RidgeMelt,
+) -> Crust {
     Crust {
         carbon: CrustCarbon::NONE,
         thickness,
         density: ridge_crust_density(mantle_excess),
         birth: time,
         floor_birth: time,
-        excess_melt: ridge_excess_melt(mantle_excess),
+        excess_melt: melt.excess_melt(mantle_excess),
         sediment: 0.0,
         layers: Layers::uniform(0.0),
         moho_temperature: f64::NAN,
@@ -1294,7 +1356,7 @@ mod tests {
     /// thicker over hotter mantle.
     #[test]
     fn ridge_crust_thins_at_slow_spreading() {
-        let at = |rate: f64| ridge_crust_thickness(rate, 0.0);
+        let at = |rate: f64| RidgeMelt::LINEAR.crust_thickness(rate, 0.0);
         assert!((at(10.0) - OCEANIC_THICKNESS).abs() < 1.0);
         assert!(at(3.0) > 6500.0 && at(3.0) < OCEANIC_THICKNESS);
         assert!(at(2.0) > 5800.0 && at(2.0) < 6400.0, "{}", at(2.0));
@@ -1302,9 +1364,9 @@ mod tests {
         assert!(at(0.5) > 2000.0 && at(0.5) < 3200.0, "{}", at(0.5));
         assert_eq!(at(0.0), 0.0);
         assert_eq!(at(-1.0), 0.0);
-        assert!(ridge_crust_thickness(5.0, 100.0) > at(5.0) + 5000.0);
-        assert_eq!(ridge_crust_thickness(5.0, -1000.0), 0.0);
-        let crust = new_ridge_crust(3.0, at(1.0), 0.0);
+        assert!(RidgeMelt::LINEAR.crust_thickness(5.0, 100.0) > at(5.0) + 5000.0);
+        assert_eq!(RidgeMelt::LINEAR.crust_thickness(5.0, -1000.0), 0.0);
+        let crust = new_ridge_crust(3.0, at(1.0), 0.0, RidgeMelt::LINEAR);
         assert_eq!(crust.thickness, at(1.0));
         assert!(crust.is_oceanic());
         // Thinner crust lies deeper (Airy isostasy).
@@ -1603,6 +1665,94 @@ mod tests {
         assert!(!ocean.resists_subduction(SubductionCriterion::REFERENCE));
     }
 
+    /// The melting column (#208 piece B): exactly 7 km at the reference, quadratic in
+    /// `T_p − T_s0`, zero at and below the solidus, monotone and convex.
+    #[test]
+    fn ridge_melt_follows_the_melting_column() {
+        let column = RidgeMelt::COLUMN;
+        assert_eq!(column.normal_thickness(0.0), OCEANIC_THICKNESS);
+        assert_eq!(RidgeMelt::LINEAR.normal_thickness(0.0), OCEANIC_THICKNESS);
+        let close = |excess: f64, km: f64| {
+            let h = column.normal_thickness(excess) / 1e3;
+            assert!((h - km).abs() < 0.05, "{excess} K: {h} km, expected {km}");
+        };
+        close(200.0, 24.5);
+        close(-88.0, 2.7);
+        close(-150.0, 0.85);
+        close(225.0, 27.4);
+        close(250.0, 30.5);
+        assert_eq!(column.normal_thickness(-230.0), 0.0);
+        assert_eq!(column.normal_thickness(-400.0), 0.0);
+        let mut last = column.normal_thickness(-230.0);
+        let mut last_slope = 0.0;
+        for k in -229..=300 {
+            let h = column.normal_thickness(k as f64);
+            let slope = h - last;
+            assert!(slope > 0.0 && slope >= last_slope - 1e-9, "{k} K");
+            (last, last_slope) = (h, slope);
+        }
+        // It crosses the line at ~1495 °C: thinner between the reference and there.
+        assert!(column.normal_thickness(100.0) < RidgeMelt::LINEAR.normal_thickness(100.0));
+        assert!(column.normal_thickness(150.0) > RidgeMelt::LINEAR.normal_thickness(150.0));
+        assert!(column.normal_thickness(-100.0) > RidgeMelt::LINEAR.normal_thickness(-100.0));
+        // The slow-spreading factor is the same for both laws.
+        let factor = -math::exp_m1(-1.0f64);
+        assert_eq!(column.crust_thickness(1.0, 200.0), column.normal_thickness(200.0) * factor);
+    }
+
+    /// The column law's implied productivity `dF/dP = 2 h ρ_c g / P₀²` is the usual ~10%/GPa
+    /// (Langmuir, Klein & Plank 1992): the reference pair and the solidus are consistent.
+    #[test]
+    fn melting_column_has_a_plausible_productivity() {
+        // Solidus slope less adiabat (K/GPa): from ~2 GPa at 1350 °C to ~3.7 GPa at 1550 °C.
+        let slope = (1550.0 - 1350.0) / (3.7 - 2.0) - 2.0;
+        let onset = (REFERENCE_MANTLE_TEMPERATURE - SURFACE_SOLIDUS) / slope * 1e9;
+        let productivity = 2.0 * OCEANIC_THICKNESS * OCEANIC_DENSITY * 9.81 / (onset * onset);
+        let per_gpa = productivity * 1e9;
+        assert!((0.09..0.11).contains(&per_gpa), "{per_gpa} per GPa");
+    }
+
+    /// The extra-melt tracer of new ridge crust is `1 − H₀ρ₀/(Hρ)` for both laws, and a cold
+    /// mantle's crust (#208 cold-mantle audit, 1100–1300 °C) stays finite and oceanic.
+    #[test]
+    fn ridge_crust_of_a_cold_mantle_is_finite() {
+        for melt in [RidgeMelt::LINEAR, RidgeMelt::COLUMN] {
+            for excess in [-250.0, -200.0, -100.0, -50.0, 100.0, 200.0, 300.0] {
+                let crust = melt.new_normal_crust(-10.0, excess);
+                let mass = crust.thickness * crust.density;
+                if mass >= 1.0 {
+                    let expected = 1.0 - OCEANIC_THICKNESS * OCEANIC_DENSITY / mass;
+                    assert!((crust.excess_melt - expected).abs() < 1e-12, "{excess}");
+                    assert!(
+                        (crust.excess_melt_mass() - (mass - OCEANIC_THICKNESS * OCEANIC_DENSITY))
+                            .abs()
+                            < 1e-6 * OCEANIC_THICKNESS * OCEANIC_DENSITY
+                    );
+                }
+                assert!(crust.excess_melt.is_finite() && crust.excess_melt_mass().is_finite());
+                assert!(crust.excess_melt_thickness().is_finite());
+                assert!(crust.dry_elevation(0.0).is_finite());
+                if excess < 0.0 {
+                    assert_eq!(crust.density, OCEANIC_DENSITY);
+                    assert!(crust.excess_melt <= 0.0);
+                    assert!(crust.excess_melt_mass() <= 0.0);
+                    // Thinner than the reference: as is, no extra melt to take out.
+                    assert_eq!(crust.reference_equivalent(), crust);
+                }
+                if crust.thickness > 0.0 {
+                    assert!(crust.is_oceanic(), "{melt:?} {excess}: {crust:?}");
+                    assert!(!crust.resists_subduction(SubductionCriterion::REFERENCE));
+                }
+            }
+        }
+        // With the column, ridges still melt at 1150 and 1250 °C and stop at 1120 °C.
+        let column = RidgeMelt::COLUMN;
+        assert!(column.new_normal_crust(0.0, -200.0).thickness > 100.0);
+        assert!(column.new_normal_crust(0.0, -100.0).thickness > 2000.0);
+        assert_eq!(column.new_normal_crust(0.0, -250.0).thickness, 0.0);
+        assert_eq!(RidgeMelt::LINEAR.new_normal_crust(0.0, -100.0).thickness, 0.0);
+    }
+
     /// Hot ridge crust (#208 phase 3): denser with the olivine of MgO-rich melts, and judged
     /// against reference crust by the classes.
     #[test]
@@ -1611,19 +1761,19 @@ mod tests {
         assert_eq!(ridge_crust_density(-50.0), OCEANIC_DENSITY);
         assert!((ridge_crust_density(200.0) - 2972.0).abs() < 1.0);
         assert!(ridge_crust_density(100.0) < ridge_crust_density(200.0));
-        assert_eq!(ridge_excess_melt(0.0), 0.0);
+        assert_eq!(RidgeMelt::LINEAR.excess_melt(0.0), 0.0);
         let reference = new_oceanic_crust(-30.0);
         assert_eq!(
-            new_normal_ridge_crust(-30.0, 0.0).thickness,
+            RidgeMelt::LINEAR.new_normal_crust(-30.0, 0.0).thickness,
             reference.thickness
         );
         assert_eq!(
-            new_normal_ridge_crust(-30.0, 0.0).density,
+            RidgeMelt::LINEAR.new_normal_crust(-30.0, 0.0).density,
             reference.density
         );
-        assert_eq!(new_normal_ridge_crust(-30.0, 0.0).excess_melt, 0.0);
+        assert_eq!(RidgeMelt::LINEAR.new_normal_crust(-30.0, 0.0).excess_melt, 0.0);
 
-        let hot = new_normal_ridge_crust(-30.0, 200.0);
+        let hot = RidgeMelt::LINEAR.new_normal_crust(-30.0, 200.0);
         assert!((hot.thickness - 23_000.0).abs() < 1e-6);
         assert!(hot.crustal_buoyancy() > SUBDUCTION_RESISTANCE_BUOYANCY);
         assert!(hot.is_oceanic() && !hot.resists_subduction(RELATIVE) && !hot.is_continental());
@@ -1639,14 +1789,19 @@ mod tests {
         // The thermal uplift applies fully.
         assert_eq!(hot.thermal_weight(), 1.0);
         // Even hotter: still normal.
-        let hotter = new_normal_ridge_crust(-30.0, 300.0);
+        let hotter = RidgeMelt::LINEAR.new_normal_crust(-30.0, 300.0);
         assert!(
             hotter.is_oceanic() && !hotter.resists_subduction(RELATIVE) && !hotter.is_continental()
         );
 
         // Slow spreading: thin hot crust is thin reference crust.
-        let slow = new_ridge_crust(-30.0, ridge_crust_thickness(1.0, 200.0), 200.0);
-        let slow_reference = ridge_crust_thickness(1.0, 0.0);
+        let slow = new_ridge_crust(
+            -30.0,
+            RidgeMelt::LINEAR.crust_thickness(1.0, 200.0),
+            200.0,
+            RidgeMelt::LINEAR,
+        );
+        let slow_reference = RidgeMelt::LINEAR.crust_thickness(1.0, 0.0);
         assert!((slow.reference_equivalent().thickness - slow_reference).abs() < 60.0);
 
         // Stacked hot crust counts like stacked reference crust.
