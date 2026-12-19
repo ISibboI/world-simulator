@@ -18,6 +18,7 @@ mod math;
 mod ocean;
 mod pausing;
 mod planet;
+mod plausibility;
 mod presets;
 #[cfg(any(test, target_arch = "wasm32"))]
 mod query;
@@ -150,6 +151,14 @@ struct Cli {
     /// escape, so `--no-escape` also leaves them out.
     #[arg(long)]
     no_reduced_gases: bool,
+
+    /// Let the run go on through physically impossible states of the hydrology, climate and
+    /// carbon cycle (#312): by default lakes holding more than the planet's water or taking
+    /// half the ocean in one step, temperatures outside −150 to +300 °C, and a non-finite or
+    /// negative pCO₂, carbon reservoir or ocean volume stop the run with an error naming the
+    /// quantity and the time. The checks only read the state.
+    #[arg(long)]
+    no_plausibility_checks: bool,
 
     /// Minimum discharge in m³/yr for a cell to be drawn as a river.
     #[arg(long, default_value_t = 1e11)]
@@ -701,6 +710,7 @@ fn build_planet(cli: &Cli) -> anyhow::Result<Planet> {
         EARTH_RADIUS,
     );
     planet.track_cover_cohort_from(cli.cover_cohort);
+    planet.set_plausibility_checks(!cli.no_plausibility_checks);
     Ok(planet)
 }
 
