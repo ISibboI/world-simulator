@@ -1220,7 +1220,7 @@ mod tests {
         );
         let keel = Crust {
             craton: 1.0,
-            ..fertile.clone()
+            ..fertile
         };
         let cratonic = continental_geotherm(&params, &keel, time, mantle).unwrap();
         assert!(
@@ -1274,7 +1274,7 @@ mod tests {
         let time = 1000.0;
         let mantle = 1570.0;
         let old = continent(37e3, time);
-        let mut reheated = old.clone();
+        let mut reheated = old;
         reheated.reheat(time, 25.0);
         let cold = moho_temperature(&params, &old, time, mantle);
         let warm = moho_temperature(&params, &reheated, time, mantle);
