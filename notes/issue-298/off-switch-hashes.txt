@@ -1,0 +1,2 @@
+2026-12-19T14:36:49.409841Z  INFO world_simulator:     state hash d9b790536cfca0af
+2026-12-19T14:38:50.732812Z  INFO world_simulator:     state hash cd098c62acf72817
