@@ -1,0 +1,24 @@
+derived+fix:
+  1350: loss 39.9 TW (per ocean area 60.6), age 58.9 Myr, speed 3.62 cm/yr, plates 26.0, continental 34.2% [4]
+  1450: loss 47.2 TW (per ocean area 70.1), age 48.1 Myr, speed 4.22 cm/yr, plates 26.9, continental 32.6% [4]
+  1550: loss 50.6 TW (per ocean area 73.3), age 47.9 Myr, speed 4.66 cm/yr, plates 26.3, continental 31.0% [4]
+  n(Q) = 1.71 (90% 1.00…2.23) → neutral
+  n(Q/ocean area) = 1.38 (90% 0.81…1.78) → neutral
+base+fix:
+  1350: loss 39.9 TW (per ocean area 60.6), age 58.9 Myr, speed 3.62 cm/yr, plates 26.0, continental 34.2% [4]
+  1450: loss 41.4 TW (per ocean area 63.2), age 69.1 Myr, speed 2.96 cm/yr, plates 30.5, continental 34.4% [4]
+  1550: loss 41.9 TW (per ocean area 64.2), age 70.8 Myr, speed 2.86 cm/yr, plates 32.9, continental 34.6% [4]
+  n(Q) = 0.37 (90% 0.10…0.84) → neutral
+  n(Q/ocean area) = 0.41 (90% 0.14…0.70) → neutral
+derived-279:
+  1350: loss 41.3 TW (per ocean area 58.8), age 59.4 Myr, speed 3.92 cm/yr, plates 27.0, continental 29.8% [4]
+  1450: loss 45.1 TW (per ocean area 62.6), age 59.0 Myr, speed 4.93 cm/yr, plates 21.8, continental 27.8% [4]
+  1550: loss 51.0 TW (per ocean area 68.3), age 53.5 Myr, speed 5.26 cm/yr, plates 25.8, continental 25.2% [4]
+  n(Q) = 1.51 (90% 1.22…1.78) → classical
+  n(Q/ocean area) = 1.05 (90% 0.80…1.31) → neutral
+base-279:
+  1350: loss 41.3 TW (per ocean area 58.8), age 59.4 Myr, speed 3.92 cm/yr, plates 27.0, continental 29.8% [4]
+  1450: loss 41.1 TW (per ocean area 60.0), age 69.2 Myr, speed 3.67 cm/yr, plates 28.7, continental 31.4% [4]
+  1550: loss 40.1 TW (per ocean area 58.5), age 75.4 Myr, speed 3.06 cm/yr, plates 32.8, continental 31.3% [4]
+  n(Q) = -0.20 (90% -0.39…-0.00) → Korenaga
+  n(Q/ocean area) = -0.04 (90% -0.13…0.02) → neutral

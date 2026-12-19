@@ -408,6 +408,15 @@ pub struct TectonicParams {
     pub polarity_memory: f64,
     /// Maximum fraction of a cell spacing that a plate may move in one substep.
     pub max_substep_movement: f64,
+    /// Fastest motion of a cell by the plates' rotations (cm/yr) that a run accepts (#297):
+    /// beyond it the run stops with an error instead of taking ever more substeps (their
+    /// number grows with the speed without bound; runaways reached 10⁷ substeps per step and
+    /// spun for days). At the limit a 1 Myr step takes ~200 substeps. Earth's fastest plates
+    /// move at ~10–25 cm/yr, but small plates spinning about a nearby pole reach ~70 cm/yr at
+    /// a cell in stable runs under a weak drag, so the limit only catches runaways: 10 m/yr, a
+    /// cell spacing in ~10 kyr. The sheet's transport cycles have their own cap. 0 disables
+    /// the check (not the one for non-finite speeds).
+    pub speed_limit: f64,
     /// Deformation of the plates (non-rigid plates, see [`sheet`]).
     pub sheet: SheetParams,
     /// Breakup of plates by their internal stress (see [`breakup`]).
@@ -495,6 +504,7 @@ impl Default for TectonicParams {
             segment_radius: 500e3,
             polarity_flip_time: 3.0,
             max_substep_movement: 0.5,
+            speed_limit: 1000.0,
             sheet: SheetParams::default(),
             breakup: BreakupParams::default(),
         }
@@ -552,6 +562,7 @@ impl TectonicParams {
             "matching.distinct_radius" => &mut self.matching.distinct_radius,
             "matching.distinct_tolerance" => &mut self.matching.distinct_tolerance,
             "basal_drag" => &mut self.basal_drag,
+            "speed_limit" => &mut self.speed_limit,
             "continental_drag_factor" => &mut self.continental_drag_factor,
             "collision_resistance" => &mut self.collision_resistance,
             "collision_band_width" => &mut self.collision_band_width,
@@ -1434,14 +1445,136 @@ impl Simulation {
             })
             .fold(0.0, f64::max);
         let max_substep_angle = self.params.max_substep_movement * self.mesh.mean_edge_angle();
+        let (rotation, deformation) = self.check_speed_limit(max_angle / dt);
         let substeps = (max_angle / max_substep_angle).ceil().max(1.0) as usize;
-        tracing::trace!(substeps, "Tectonic step");
+        tracing::debug!(
+            time = self.time,
+            substeps,
+            rotation,
+            deformation,
+            last_transport_cycles = self.sheet_statistics.transport_cycles,
+            sheet_rms = self.sheet_statistics.rms_speed,
+            sheet_max = self.sheet_statistics.max_speed,
+            lag_correlation = self.sheet_statistics.lag_correlation,
+            lag_ratio = self.sheet_statistics.lag_ratio,
+            iterations = self.sheet_statistics.iterations,
+            residual = self.sheet_statistics.residual,
+            weak = self.sheet_statistics.weak_samples,
+            "Tectonic step (fastest rotation and deformation in cm/yr)"
+        );
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            self.debug_fastest_plate();
+        }
+        self.sheet_statistics.transport_cycles = 0;
         TectonicStep {
             dt,
             substeps,
             done: 0,
             start: self.felsic_and_sediment(),
         }
+    }
+
+    /// Logs the plate whose rotation moves a cell fastest (diagnostics, #297): its cells, the
+    /// speed (cm/yr) of that cell by the torque balance's rotation and by the frame that the
+    /// sheet's largest block added, the trench, collision and other boundary cells of the
+    /// plate, and the material speed (rotation and deformation) at the cell.
+    fn debug_fastest_plate(&self) {
+        let to_cm_per_yr = self.params.planet_radius * 100.0 / 1e6;
+        let Some(cell) = (0..self.mesh.len() as u32).max_by(|&a, &b| {
+            let speed = |cell: u32| {
+                self.plates[self.owners[cell as usize].plate as usize]
+                    .angular_velocity
+                    .cross(self.mesh.vertex(cell))
+                    .length()
+            };
+            speed(a).total_cmp(&speed(b))
+        }) else {
+            return;
+        };
+        let owner = self.owners[cell as usize];
+        let plate = &self.plates[owner.plate as usize];
+        let r = self.mesh.vertex(cell);
+        let frame = (plate.rotation * plate.sheet.frame)
+            * (dynamics::SECONDS_PER_MYR / self.params.planet_radius);
+        let total = plate.angular_velocity.cross(r);
+        let balance = (plate.angular_velocity - frame).cross(r);
+        let material = total + plate.rotation * plate.sheet.velocity[owner.local as usize];
+        let cells = self
+            .owners
+            .iter()
+            .filter(|o| o.plate == owner.plate)
+            .count();
+        let (mut trenches, mut collisions, mut others) = (0, 0, 0);
+        if let Some(balance) = self.force_balance.as_ref() {
+            for boundary in balance.boundaries.iter().filter(|b| b.plate == owner.plate) {
+                match boundary.kind {
+                    dynamics::BoundaryKind::Trench { .. } => trenches += 1,
+                    dynamics::BoundaryKind::Collision => collisions += 1,
+                    _ => others += 1,
+                }
+            }
+        }
+        tracing::debug!(
+            time = self.time,
+            plate = owner.plate,
+            cells,
+            total = total.length() * to_cm_per_yr,
+            torque_balance = balance.length() * to_cm_per_yr,
+            frame = frame.cross(r).length() * to_cm_per_yr,
+            material = material.length() * to_cm_per_yr,
+            trenches,
+            collisions,
+            others,
+            "Fastest plate"
+        );
+    }
+
+    /// Stops the run (#297) if a plate's rotation moves a cell faster than
+    /// [`TectonicParams::speed_limit`], or the plates or the sheet move at a non-finite speed:
+    /// the substeps of a step grow with the speed without bound, so a runaway would otherwise
+    /// spin for days (an infinite speed forever). `max_rotation` is the fastest
+    /// motion of a cell by the plates' rotations (rad/Myr).
+    /// Returns the fastest rotation and deformation speed (cm/yr).
+    fn check_speed_limit(&self, max_rotation: f64) -> (f64, f64) {
+        let to_cm_per_yr = self.params.planet_radius * 100.0 / 1e6;
+        let rotation = max_rotation * to_cm_per_yr;
+        let deformation = self
+            .plates
+            .iter()
+            .flat_map(|plate| {
+                plate
+                    .sheet
+                    .active
+                    .iter()
+                    .map(|&local| plate.sheet.velocity[local as usize].length())
+            })
+            .fold(0.0, |a: f64, b| {
+                if a.is_nan() || b.is_nan() {
+                    f64::NAN
+                } else {
+                    a.max(b)
+                }
+            })
+            * to_cm_per_yr;
+        let limit = self.params.speed_limit;
+        // `f64::max` above (and in `begin_step`) skips NaN: check the rotations themselves.
+        let finite = rotation.is_finite()
+            && deformation.is_finite()
+            && self
+                .plates
+                .iter()
+                .all(|plate| plate.angular_velocity.is_finite());
+        if !finite || (limit > 0.0 && rotation > limit) {
+            let note = if finite { "" } else { " (not finite)" };
+            panic!(
+                "plate motion ran away at t = {:.2} Myr{note}: fastest plate rotation \
+                 {rotation:.1} cm/yr (limit {limit} cm/yr), fastest deformation of the sheet \
+                 {deformation:.1} cm/yr (`--set speed_limit=…`, 0 disables the \
+                 limit but not the check for non-finite speeds); see #297",
+                self.time
+            );
+        }
+        (rotation, deformation)
     }
 
     /// Takes the next substep of `step`.
@@ -2908,6 +3041,31 @@ mod tests {
 
     fn simulation(seed: u64) -> Simulation {
         Simulation::new(SphereMesh::icosphere(4), 8, TectonicParams::default(), seed)
+    }
+
+    #[test]
+    #[should_panic(expected = "plate motion ran away")]
+    fn runaway_rotations_stop_the_run() {
+        // 2000 cm/yr at the fastest cell, in rad/Myr.
+        simulation(0).check_speed_limit(2000.0 / 637.1);
+    }
+
+    #[test]
+    #[should_panic(expected = "not finite")]
+    fn non_finite_rotations_stop_the_run_even_without_a_limit() {
+        let mut simulation = simulation(0);
+        simulation.params.speed_limit = 0.0;
+        simulation.plates[0].angular_velocity = DVec3::new(f64::NAN, 0.0, 0.0);
+        simulation.check_speed_limit(0.0);
+    }
+
+    #[test]
+    fn plausible_or_unlimited_speeds_pass() {
+        let mut simulation = simulation(0);
+        let (rotation, _) = simulation.check_speed_limit(100.0 / 637.1);
+        assert!((rotation - 100.0).abs() < 1.0, "{rotation}");
+        simulation.params.speed_limit = 0.0;
+        simulation.check_speed_limit(1e6);
     }
 
     /// Alteration depth and alterable cations of the tests (#240): ~8.6 × 10⁶ mol/m² of

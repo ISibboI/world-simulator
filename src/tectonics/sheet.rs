@@ -56,6 +56,12 @@ const SWELL_LITHOSPHERE_THICKNESS: f64 = 100e3;
 /// oscillates in sign, would otherwise add up to a fabric everywhere over the healing time.
 pub(super) const RIFT_FABRIC_MIN_RATE: f64 = 1e-15;
 
+/// Most transport sub-cycles of one substep (#297), a guard against a livelock: their number
+/// grows with the deformation speed without bound; stable runs take a few, the runaways of
+/// #279 below ~100 (single samples of the sheet can spike to thousands of cm/yr without a
+/// runaway, so the cap is on the cycles, not on a speed).
+const MAX_TRANSPORT_CYCLES: usize = 10_000;
+
 /// Gravitational acceleration (m/s²).
 const SWELL_GRAVITY: f64 = 9.81;
 
@@ -128,6 +134,13 @@ pub struct SheetParams {
     /// sample whose neighbours in the plate lie nearly on a line has no strain rate across
     /// it (0 restores the old, absolute test, which let such samples reach 10⁻¹⁰ s⁻¹).
     pub strain_conditioning: bool,
+    /// Whether the resistances at trenches (slab resistance, bending and the megathrust's pair,
+    /// trench suction's resistance) resist the deformation of the sheet too, as the boundary
+    /// shear coupling does (#297): they resist the motion of the material at the trench, not
+    /// only of the plate's rotation. Off (0) reproduces the model before #297, in which a weak
+    /// zone at a trench moved under its slab pull against nothing but the basal drag and its
+    /// own viscosity, so that under a weak drag it ran away. On by default (2026-12-19).
+    pub implicit_resistances: bool,
 }
 
 impl Default for SheetParams {
@@ -152,6 +165,7 @@ impl Default for SheetParams {
             max_iterations: 200,
             orogenic_min_rate: RIFT_FABRIC_MIN_RATE,
             strain_conditioning: true,
+            implicit_resistances: true,
         }
     }
 }
@@ -170,6 +184,10 @@ impl SheetParams {
             }
             "strain_conditioning" => {
                 self.strain_conditioning = value != 0.0;
+                return Ok(());
+            }
+            "implicit_resistances" => {
+                self.implicit_resistances = value != 0.0;
                 return Ok(());
             }
             "max_iterations" => {
@@ -400,6 +418,12 @@ pub struct SheetStatistics {
     pub vacated: u64,
     pub grown: u64,
     pub splits: u64,
+    /// Correlation of the deformation velocities of the last solve with the solve before, and
+    /// the ratio of their RMS (new / old; diagnostics, #297).
+    pub lag_correlation: f64,
+    pub lag_ratio: f64,
+    /// Most transport sub-cycles of a substep in the current step.
+    pub transport_cycles: usize,
     /// Wall time (s) spent in the solve and in the transport so far.
     pub solve_seconds: f64,
     pub transport_seconds: f64,
@@ -883,6 +907,43 @@ impl Simulation {
         force
     }
 
+    /// The resistances at trenches as couplings of the deformation (see
+    /// [`SheetParams::implicit_resistances`]), appended to `entries` as `(cell, other cell or
+    /// u32::MAX against the mantle, coefficient N·s/m, direction)`, with the coefficients of
+    /// [`Self::cell_forces`] (which applies them to the rotations): the slab resistance and the
+    /// bending not held by the megathrust on the subducting side against the mantle, the
+    /// megathrust's pair across the trench, the resistance of trench suction on the overriding
+    /// plate's cells.
+    pub(super) fn trench_resistance_entries(
+        &self,
+        balance: &dynamics::ForceBalance,
+        entries: &mut Vec<(u32, u32, f64, DVec3)>,
+    ) {
+        for (index, boundary) in balance.boundaries.iter().enumerate() {
+            if let Some(suction) = self.trench_suction(boundary) {
+                for (cell, d, _, k) in suction.per_cell(&self.mesh) {
+                    if k > 0.0 {
+                        entries.push((cell, u32::MAX, k, d));
+                    }
+                }
+            }
+            let (resistance, bending) = self.slab_resistances(boundary);
+            let n = boundary.normal;
+            if resistance > 0.0 {
+                entries.push((boundary.cell, u32::MAX, resistance, n));
+            }
+            if bending > 0.0 {
+                let pair = balance.bending_pair.get(index).copied().unwrap_or(bending);
+                if pair > 0.0 {
+                    entries.push((boundary.cell, boundary.neighbor, pair, n));
+                }
+                if bending > pair {
+                    entries.push((boundary.cell, u32::MAX, bending - pair, n));
+                }
+            }
+        }
+    }
+
     /// Solves the deformation velocity of every plate (see the module documentation), updates
     /// the strain rates and lets each plate's frame follow its largest rigid block. Runs once
     /// per step, after the torque balance.
@@ -1014,7 +1075,9 @@ impl Simulation {
 
         // The couplings across plate boundaries (shear coupling and the yielding resistances
         // of the torque balance): (boundary index, coefficient N·s/m, direction, world frame).
-        let mut entries: Vec<(usize, f64, DVec3)> = Vec::new();
+        // (cell, other cell or u32::MAX for a resistance against the mantle, coefficient N·s/m,
+        // direction, world frame)
+        let mut entries: Vec<(u32, u32, f64, DVec3)> = Vec::new();
         // Per plate (its frame): the torque of the couplings on the last step's deformation,
         // which the torque balance included (lagged, see `update_plate_velocities`). The
         // forces of the rotations here are balanced against it, so it is not removed below.
@@ -1027,19 +1090,37 @@ impl Simulation {
             for (index, boundary) in balance.boundaries.iter().enumerate() {
                 if k_shear > 0.0 {
                     let r = mesh.vertex(boundary.cell);
-                    entries.push((index, k_shear, r.cross(balance.normals[index])));
+                    entries.push((
+                        boundary.cell,
+                        boundary.neighbor,
+                        k_shear,
+                        r.cross(balance.normals[index]),
+                    ));
                 }
             }
             for &(index, coupling) in &balance.nascent {
-                entries.push((index, coupling, balance.normals[index]));
-            }
-            for &(index, k, direction) in &entries {
                 let boundary = &balance.boundaries[index];
-                let relative = (self.deformation_velocity_absolute(boundary.cell)
-                    - self.deformation_velocity_absolute(boundary.neighbor))
-                    * (radius / SECONDS_PER_MYR);
-                let force = direction * (-k * relative.dot(direction));
-                for (cell, sign) in [(boundary.cell, 1.0), (boundary.neighbor, -1.0)] {
+                entries.push((
+                    boundary.cell,
+                    boundary.neighbor,
+                    coupling,
+                    balance.normals[index],
+                ));
+            }
+            if sheet.implicit_resistances {
+                self.trench_resistance_entries(balance, &mut entries);
+            }
+            for &(cell, other, k, direction) in &entries {
+                let mut relative = self.deformation_velocity_absolute(cell);
+                if other != u32::MAX {
+                    relative -= self.deformation_velocity_absolute(other);
+                }
+                let force =
+                    direction * (-k * (relative * (radius / SECONDS_PER_MYR)).dot(direction));
+                for (cell, sign) in [(cell, 1.0), (other, -1.0)] {
+                    if cell == u32::MAX {
+                        continue;
+                    }
                     let plate = self.owners[cell as usize].plate as usize;
                     lagged_torque[plate] += self.plates[plate].rotation.inverse()
                         * (mesh.vertex(cell).cross(force) * sign);
@@ -1137,12 +1218,14 @@ impl Simulation {
         // u32::MAX for a side that does not deform, coefficient, direction in each side's
         // frame)
         let mut couplings: Vec<(u32, u32, f64, DVec3, DVec3)> = Vec::new();
-        if let Some(balance) = self.force_balance.as_ref() {
-            for &(index, k, direction) in &entries {
-                let boundary = &balance.boundaries[index];
+        if self.force_balance.is_some() {
+            for &(cell_a, cell_b, k, direction) in &entries {
                 let mut sides = [u32::MAX; 2];
                 let mut frames = [DVec3::ZERO; 2];
-                for (side, cell) in [boundary.cell, boundary.neighbor].into_iter().enumerate() {
+                for (side, cell) in [cell_a, cell_b].into_iter().enumerate() {
+                    if cell == u32::MAX {
+                        continue;
+                    }
                     let owner = self.owners[cell as usize];
                     let w = &mut work[owner.plate as usize];
                     frames[side] = self.plates[owner.plate as usize].rotation.inverse() * direction;
@@ -1466,6 +1549,10 @@ impl Simulation {
         let split_speed = sheet.split_speed / 100.0 / (SECONDS_PER_MYR / 1e6);
         let min_block = (params.events.min_plate_area * cell_count as f64).ceil() as usize;
         let (mut speed_sum, mut speed_max, mut speed_count) = (0.0f64, 0.0f64, 0usize);
+        let mut lag = (0.0f64, 0.0f64, 0.0f64);
+        // The fastest weak sample (diagnostics, #297): plate, its samples, viscosity, crust
+        // thickness, continental, force over drag (cm/yr), last strain rate.
+        let mut fastest = (0usize, 0usize, 0.0f64, 0.0f64, false, 0.0f64, 0.0f32);
         // Blocks per plate, in order.
         let mut plate_blocks: Vec<Vec<usize>> = vec![Vec::new(); plate_count];
         for (index, block) in blocks.iter().enumerate() {
@@ -1509,6 +1596,18 @@ impl Simulation {
                 if w.weak[i] {
                     let speed = u.length();
                     speed_sum += speed * speed;
+                    if speed > speed_max {
+                        let crust = self.plates[p].crust[local as usize].expect("samples");
+                        fastest = (
+                            p,
+                            w.samples.len(),
+                            w.viscosity[i],
+                            crust.thickness,
+                            crust.is_continental_origin(),
+                            w.force[i].length() / w.drag[i] * 100.0 * (SECONDS_PER_MYR / 1e6),
+                            self.plates[p].sheet.strain_rate[local as usize],
+                        );
+                    }
                     speed_max = speed_max.max(speed);
                     speed_count += 1;
                 }
@@ -1576,6 +1675,18 @@ impl Simulation {
             }
             let rotation = self.plates[p].rotation;
             let plate = &mut self.plates[p];
+            // How the new deformation (relative to the torque balance's rotation, m/s)
+            // compares with the last step's (#297): an explicit, lagged coupling that is
+            // unstable flips the sign from step to step.
+            for (i, &local) in w.samples.iter().enumerate() {
+                let r = mesh.vertex(local);
+                let old = plate.sheet.velocity[local as usize] / to_rad_per_myr
+                    + plate.sheet.frame.cross(r);
+                let new = velocity[i] + frame.cross(r);
+                lag.0 += old.dot(new);
+                lag.1 += old.length_squared();
+                lag.2 += new.length_squared();
+            }
             plate.angular_velocity += rotation * frame * (SECONDS_PER_MYR / radius);
             // Velocities are non-zero only at the active samples, strain rates only at the
             // strained ones: clear the last step's, then set the new ones.
@@ -1638,6 +1749,23 @@ impl Simulation {
             0.0
         };
         statistics.max_speed = speed_max * 100.0 * (SECONDS_PER_MYR / 1e6);
+        statistics.lag_correlation = lag.0 / (lag.1 * lag.2).sqrt().max(f64::MIN_POSITIVE);
+        statistics.lag_ratio = if lag.1 > 0.0 {
+            (lag.2 / lag.1).sqrt()
+        } else {
+            0.0
+        };
+        tracing::debug!(
+            time = self.time,
+            plate = fastest.0,
+            samples = fastest.1,
+            viscosity = fastest.2,
+            thickness = fastest.3,
+            continental = fastest.4,
+            force_over_drag = fastest.5,
+            strain_rate = fastest.6,
+            "Fastest weak sample of the sheet"
+        );
         statistics.solve_seconds += start.elapsed().as_secs_f64();
         self.sheet_statistics = statistics;
         self.update_sheet_statistics();
@@ -1743,7 +1871,15 @@ impl Simulation {
             for &(from, _, _) in &transfers {
                 outflow[from as usize] = 0.0;
             }
+            assert!(
+                largest.is_finite() && largest < 0.5 * MAX_TRANSPORT_CYCLES as f64,
+                "the sheet's transport would take {largest:.3e} / 0.5 sub-cycles at t = {:.2} \
+                 Myr (more than {MAX_TRANSPORT_CYCLES}): the deformation ran away (#297)",
+                time
+            );
             let cycles = (largest / 0.5).ceil().max(1.0) as usize;
+            self.sheet_statistics.transport_cycles =
+                self.sheet_statistics.transport_cycles.max(cycles);
             let scale = 1.0 / cycles as f64;
             for _ in 0..cycles {
                 // Room below the cap: receivers take at most what fits.

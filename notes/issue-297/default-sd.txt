@@ -1,0 +1,12 @@
+Default model, evolving, 8 seeds x 1000 Myr, means 200-1000 Myr: main (switch off) vs sheet.implicit_resistances=1
+metric            main      sd        on     diff |diff|/sd
+Tp_end        1567.400   6.438  1572.025   +4.625      0.72
+loss_ref        36.949   1.239    36.315   -0.633      0.51
+age             68.812   2.258    72.302   +3.490      1.55
+speed            2.824   0.232     2.734   -0.090      0.39
+continental     33.576   2.094    34.304   +0.727      0.35
+felsic          15.858   0.637    16.033   +0.175      0.28
+deform_rms       0.874   0.247     0.680   -0.194      0.79
+land            16.198   3.807    15.278   -0.920      0.24
+stacking        42.179  21.507    32.902   -9.276      0.43
+plates          33.787   1.597    33.404   -0.382      0.24

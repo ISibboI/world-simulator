@@ -1,0 +1,6 @@
+C-base-1550                                                  n=4 mean speed 2.86 sd 0.32  per seed 3.18 2.85 2.98 2.43
+E-nosheet-main-1550                                          n=3 mean speed 2.66 sd 0.18  per seed 2.49 2.65 2.85
+E-nosheet-classical-1550                                     n=3 mean speed 4.18 sd 0.11  per seed 4.18 4.07 4.29
+impl-classical2                                              n=4 mean speed 4.65 sd 0.26  per seed 4.96 4.37 4.52 4.75
+A-classical-1550                                             n=4 mean speed 5.15 sd 0.34  per seed 4.66 5.33 5.22 5.41
+repro-classical                                              n=4 mean speed 6.58 sd 1.05  per seed 6.61 7.92 5.38 6.42

@@ -485,6 +485,39 @@ impl Simulation {
                 rhs[3 * plate + i] += torque[i];
             }
         };
+        // The trench resistances on the last deformation too (#297, see
+        // `SheetParams::implicit_resistances`): the slab resistance on the subducting side and
+        // the suction's resistance on the overriding side against the mantle, the bending
+        // across the trench (with the megathrust, in the iteration below).
+        let implicit = params.sheet.implicit_resistances;
+        let absolute =
+            |cell: u32| self.deformation_velocity_absolute(cell) * (radius / SECONDS_PER_MYR);
+        if implicit {
+            for (index, boundary) in boundaries.iter().enumerate() {
+                let r = self.mesh.vertex(boundary.cell);
+                if let Some(suction) = self.trench_suction(boundary) {
+                    for (cell, d, _, k) in suction.per_cell(&self.mesh) {
+                        if k > 0.0 {
+                            let torque = self.mesh.vertex(cell).cross(d)
+                                * (-k * radius * absolute(cell).dot(d));
+                            add_torque(&mut rhs, boundary.other as usize, torque);
+                        }
+                    }
+                }
+                let (resistance, bending) = self.slab_resistances(boundary);
+                let n = boundary.normal;
+                if resistance > 0.0 {
+                    let torque =
+                        r.cross(n) * (-resistance * radius * absolute(boundary.cell).dot(n));
+                    add_torque(&mut rhs, boundary.plate as usize, torque);
+                }
+                if bending > 0.0 && megathrust.is_none() {
+                    let torque = r.cross(n) * (-bending * radius * deformation[index].dot(n));
+                    add_torque(&mut rhs, boundary.plate as usize, torque);
+                    add_torque(&mut rhs, boundary.other as usize, -torque);
+                }
+            }
+        }
         for (index, (boundary, &normal)) in boundaries.iter().zip(&normals).enumerate() {
             let k = 0.5 * params.basal_drag * params.boundary_coupling_width * length_per_cell;
             if k <= 0.0 {
@@ -574,6 +607,15 @@ impl Simulation {
                 .dot(boundary.normal)
                 * radius
         };
+        // With the trench resistances on the deformation (#297), the pair resists the
+        // convergence of the material, so its cap applies to that (the last deformation's).
+        let with_deformation = |speed: f64, index: usize| {
+            if implicit {
+                speed + deformation[index].dot(boundaries[index].normal)
+            } else {
+                speed
+            }
+        };
         let mut pair_coupling: Vec<f64> = limited
             .iter()
             .map(|&(index, bending, cap)| {
@@ -583,7 +625,7 @@ impl Simulation {
                     self.plates[boundary.other as usize].angular_velocity,
                     index,
                 ) / SECONDS_PER_MYR;
-                megathrust_pair(bending, cap, speed)
+                megathrust_pair(bending, cap, with_deformation(speed, index))
             })
             .collect();
 
@@ -607,6 +649,16 @@ impl Simulation {
                 add_block(&mut matrix, size, p, q, -block);
                 add_block(&mut matrix, size, q, p, -block);
                 let rest = bending - pair;
+                if implicit {
+                    let n = boundary.normal;
+                    let torque = m * (-pair * radius * deformation[index].dot(n));
+                    add_torque(&mut rhs, p, torque);
+                    add_torque(&mut rhs, q, -torque);
+                    if rest > 0.0 {
+                        let torque = m * (-rest * radius * absolute(boundary.cell).dot(n));
+                        add_torque(&mut rhs, p, torque);
+                    }
+                }
                 if rest > 0.0 {
                     add_block(
                         &mut matrix,
@@ -731,9 +783,12 @@ impl Simulation {
             // The megathrust's pair follows the new convergence.
             for (&(index, bending, cap), pair) in limited.iter().zip(pair_coupling.iter_mut()) {
                 let boundary = &boundaries[index];
-                let speed = convergence_of(
-                    omega[boundary.plate as usize],
-                    omega[boundary.other as usize],
+                let speed = with_deformation(
+                    convergence_of(
+                        omega[boundary.plate as usize],
+                        omega[boundary.other as usize],
+                        index,
+                    ),
                     index,
                 );
                 let target = megathrust_pair(bending, cap, speed);
@@ -761,9 +816,12 @@ impl Simulation {
             bending_pair = vec![0.0; boundaries.len()];
             for (&(index, bending, cap), &pair) in limited.iter().zip(&pair_coupling) {
                 let boundary = &boundaries[index];
-                let speed = convergence_of(
-                    omega[boundary.plate as usize],
-                    omega[boundary.other as usize],
+                let speed = with_deformation(
+                    convergence_of(
+                        omega[boundary.plate as usize],
+                        omega[boundary.other as usize],
+                        index,
+                    ),
                     index,
                 );
                 bending_pair[index] = pair.min(megathrust_pair(bending, cap, speed));
@@ -1831,6 +1889,68 @@ mod tests {
         let mut free = one_sided_trench(params);
         free.update_plate_velocities(&mantle);
         assert!(mean_trench_convergence(&free) * 637.1 > 10.0 * speed);
+    }
+
+    /// Mean convergence (cm/yr) of the material (rotation and deformation of the sheet) of
+    /// plate 0 towards plate 1 at the trench cells.
+    fn material_trench_convergence(simulation: &Simulation) -> f64 {
+        let boundaries = simulation.boundary_cells();
+        let trenches: Vec<_> = boundaries
+            .iter()
+            .filter(|b| matches!(b.kind, BoundaryKind::Trench { .. }))
+            .collect();
+        assert!(!trenches.is_empty());
+        let material = |cell: u32| {
+            let owner = simulation.owners[cell as usize];
+            let plate = &simulation.plates[owner.plate as usize];
+            plate.angular_velocity.cross(simulation.mesh.vertex(cell))
+                + plate.rotation * plate.sheet.velocity[owner.local as usize]
+        };
+        trenches
+            .iter()
+            .map(|b| (material(b.cell) - material(b.neighbor)).dot(b.normal) * 637.1)
+            .sum::<f64>()
+            / trenches.len() as f64
+    }
+
+    #[test]
+    fn trench_resistances_hold_a_weak_trench_zone() {
+        // #297: under a weak drag, a weak subducting plate deforms towards its trench. With
+        // the trench resistances only on the rotations, nothing but the drag and the sheet's
+        // viscosity holds the deformation; with them on the deformation too, the material
+        // converges a few times as fast as the rigid plate at most.
+        let convergence = |implicit: bool| {
+            let mut params = reference_params();
+            params.basal_drag *= 0.03;
+            params.sheet.strong_viscosity = 1e27;
+            params.sheet.rigid_viscosity = 1e30;
+            params.sheet.implicit_resistances = implicit;
+            let mut simulation = one_sided_trench(params);
+            let mantle = vec![DVec3::ZERO; simulation.mesh.len()];
+            // The torque balance and the sheet are coupled through the last deformation
+            // (lagged): the material's convergence must settle without flipping.
+            let mut history = Vec::new();
+            for _ in 0..30 {
+                simulation.update_plate_velocities(&mantle);
+                simulation.deform_plates(1.0);
+                history.push(material_trench_convergence(&simulation));
+            }
+            let last = history[history.len() - 1];
+            for &earlier in &history[history.len() - 6..] {
+                assert!(
+                    (earlier - last).abs() <= 0.05 * last.abs().max(0.1),
+                    "not settled: {history:?}"
+                );
+            }
+            (mean_trench_convergence(&simulation) * 637.1, last)
+        };
+        let (rigid_off, off) = convergence(false);
+        let (rigid_on, on) = convergence(true);
+        // (At the time of writing: off 184 cm/yr against 7.6 for the rigid plate, on 14.5
+        // against 5.8.)
+        assert!(on > 0.0 && on < 0.2 * off, "{on} vs {off}");
+        assert!(on < 4.0 * rigid_on.abs().max(1.0), "{on} vs {rigid_on}");
+        assert!(off > 2.0 * rigid_off.abs(), "{off} vs {rigid_off}");
     }
 
     /// Mean speeds (cm/yr) at the trench cells along their normals: plate 0 (subducting) and
