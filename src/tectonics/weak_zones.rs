@@ -32,7 +32,7 @@ use super::*;
 
 /// Thickness (m) of normal continental crust: thicker crust is also weakened by its hot lower
 /// crust (see [`continental_strength`]).
-const REFERENCE_CONTINENTAL_THICKNESS: f64 = 35e3;
+pub(super) const REFERENCE_CONTINENTAL_THICKNESS: f64 = 35e3;
 
 /// Thermal age (Myr) at which lithosphere reaches its full thickness (plate model).
 const FULL_STRENGTH_AGE: f64 = 100.0;
