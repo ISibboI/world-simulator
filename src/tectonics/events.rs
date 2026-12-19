@@ -110,9 +110,10 @@ pub struct PlateEventParams {
     pub terrane_cooldown: f64,
     /// Plates smaller than this fraction of the surface are captured by a neighbour.
     pub min_plate_area_before_capture: f64,
-    /// Prototype for #303: a tiny plate counts as still subducting (and is not captured) only
-    /// while it has a trench where it goes down. Off: as long as a slab of it hangs below a
-    /// neighbour, also after the trench turned into a collision (until the slab breaks off).
+    /// A tiny plate counts as still subducting (and is not captured) only while it goes down
+    /// at a trench now (#303), not while an old slab of it decays below a boundary that has
+    /// become a collision: a microplate whose subduction stalled joins a neighbour. Off (0):
+    /// as long as a slab of it hangs below a neighbour, until the slab breaks off.
     pub capture_stalled: bool,
     /// Detached pieces of plates covering at least this fraction of the surface become plates
     /// of their own; smaller ones are captured by a neighbour.
@@ -2923,10 +2924,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn tiny_plates_that_subduct_are_not_captured() {
+    /// A simulation with tiny plates (below 5 % of the surface) whose smallest plate has a
+    /// slab below a neighbour and moves with it (no divergence: its trench stays). Returns the
+    /// smallest plate.
+    fn tiny_plate_with_slab(capture_stalled: bool) -> (Simulation, u32) {
         let mut params = TectonicParams::default();
         params.events.min_plate_area_before_capture = 0.05;
+        params.events.capture_stalled = capture_stalled;
         let mut simulation = Simulation::new(SphereMesh::icosphere(4), 30, params, 8);
         simulation.polarities.clear();
         let area = simulation.plate_area_fractions();
@@ -2940,10 +2944,58 @@ mod tests {
             .map(|cell| simulation.owners[cell as usize].plate)
             .find(|&plate| plate != smallest)
             .unwrap();
+        simulation.plates[smallest as usize].angular_velocity =
+            simulation.plates[neighbour as usize].angular_velocity;
         simulation.seed_subduction((smallest, neighbour), neighbour, 150e3);
-        simulation.capture_tiny_plates();
-        // The subducting plate is still there (possibly renumbered), all others are large.
-        let area = simulation.plate_area_fractions();
-        assert_eq!(area.iter().filter(|&&a| a < 0.05).count(), 1);
+        (simulation, smallest)
+    }
+
+    /// Whether a plate goes down at a trench now.
+    fn at_trench(simulation: &Simulation, plate: u32) -> bool {
+        simulation
+            .boundary_cells()
+            .iter()
+            .any(|b| b.plate == plate && matches!(b.kind, BoundaryKind::Trench { .. }))
+    }
+
+    #[test]
+    fn tiny_plates_that_subduct_are_not_captured() {
+        for capture_stalled in [false, true] {
+            let (mut simulation, smallest) = tiny_plate_with_slab(capture_stalled);
+            assert!(at_trench(&simulation, smallest));
+            simulation.capture_tiny_plates();
+            // The subducting plate is still there (possibly renumbered), all others are large.
+            let area = simulation.plate_area_fractions();
+            assert_eq!(area.iter().filter(|&&a| a < 0.05).count(), 1);
+        }
+    }
+
+    /// A tiny plate whose trench has become a collision (here: its crust is continental now)
+    /// but whose slab still hangs below its neighbour: with `capture_stalled` (#303) it is
+    /// captured, without it it keeps moving on its own until the slab breaks off.
+    #[test]
+    fn tiny_plates_whose_subduction_stalled_are_captured() {
+        for capture_stalled in [false, true] {
+            let (mut simulation, smallest) = tiny_plate_with_slab(capture_stalled);
+            for crust in simulation.plates[smallest as usize]
+                .crust
+                .iter_mut()
+                .flatten()
+            {
+                *crust = Crust {
+                    thickness: 35_000.0,
+                    density: CONTINENTAL_DENSITY,
+                    birth: -1000.0,
+                    floor_birth: NO_SEA_FLOOR,
+                    layers: Layers::uniform(1.0),
+                    ..*crust
+                };
+            }
+            assert!(!at_trench(&simulation, smallest));
+            simulation.capture_tiny_plates();
+            let area = simulation.plate_area_fractions();
+            let tiny = area.iter().filter(|&&a| a < 0.05).count();
+            assert_eq!(tiny, if capture_stalled { 0 } else { 1 });
+        }
     }
 }

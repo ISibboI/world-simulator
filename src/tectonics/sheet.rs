@@ -135,18 +135,21 @@ pub struct SheetParams {
     /// zone at a trench moved under its slab pull against nothing but the basal drag and its
     /// own viscosity, so that under a weak drag it ran away. On by default (2026-12-19).
     pub implicit_resistances: bool,
-    /// Prototype for #303: samples that cannot resolve deformation (fewer than three
-    /// neighbours in their plate) and are not part of a larger rigid block move with the
-    /// material next to them, and their forces and drag act there. Off (0): such samples
-    /// form blocks of their own, held by at most two central springs or by none, so that they
-    /// move against the basal drag alone.
+    /// Samples that cannot resolve deformation (fewer than three neighbours in their plate's
+    /// mesh: slivers, necks one cell wide, single samples) and that are not part of a larger
+    /// rigid block move with the material next to them, and their force and basal drag act
+    /// there (#303): with a weak neighbour in the mesh, else with the sample shown at a
+    /// neighbouring cell of the plate, else with the plate's frame. Lithosphere transmits
+    /// stress; a piece of a plate moves with the plate around it. Off (0): such samples form
+    /// rigid blocks of their own, held by at most two central springs or by none, so that they
+    /// move against the basal drag alone (up to tens of m/yr over a hot mantle).
     pub attach_slivers: bool,
-    /// Prototype for #303: the frame of a plate without a substantial rigid block follows the
-    /// plate's mean rigid motion (the drag-weighted fit to its deformation velocities) instead
-    /// of staying with the torque balance's rotation. The material's velocity is the same; the
-    /// plate's rotation then is the motion of its material, and the deformation velocity what
-    /// is left. Off (0): such plates keep the torque balance's rotation, which a lagged
-    /// coupling can set far from the material's motion (rotation and deformation cancel).
+    /// The frame of a plate without a substantial rigid block (see the module documentation)
+    /// is the plate's mean rigid motion, the drag-weighted rigid fit to the velocities of its
+    /// material (#303). Bookkeeping: the material's velocity is the same, but the plate's
+    /// rotation is then what its material does, and the deformation velocity what is left.
+    /// Off (0): such plates keep the torque balance's rotation, which a lagged coupling can
+    /// set far from the material's motion (rotation and deformation then cancel).
     pub mean_frame: bool,
 }
 
@@ -436,7 +439,8 @@ pub struct SheetStatistics {
     /// Samples that are weak (unknowns of the solve) and rigid blocks.
     pub weak_samples: usize,
     pub blocks: usize,
-    /// Sliver samples attached to the material next to them so far (#303 prototype).
+    /// Samples attached to the material next to them, summed over all solves so far (see
+    /// [`SheetParams::attach_slivers`]).
     pub slivers: u64,
     /// RMS and largest deformation speed (cm/yr) over weak samples.
     pub rms_speed: f64,
@@ -935,51 +939,6 @@ impl Simulation {
                         crusts[cell as usize].is_continental_origin(),
                     );
                 force[cell as usize] -= g * (scale * thickness);
-            }
-        }
-        force
-    }
-
-    /// The ridge push on the lithosphere of every world cell (N, world frame, tangent) as the
-    /// gradient of the potential energy of the plate's own cooling sea floor, as in
-    /// [`Self::cell_forces`] (prototype for #303, see
-    /// [`super::TectonicParams::ridge_push_distributed`]).
-    pub(super) fn distributed_ridge_push(&self) -> Vec<DVec3> {
-        let params = &self.params;
-        let radius = params.planet_radius;
-        let cell_count = self.mesh.len();
-        let cell_area = 4.0 * std::f64::consts::PI * radius * radius / cell_count as f64;
-        let sheet = &params.sheet;
-        let thermal = self.coupling().thermal;
-        let crusts: Vec<Crust> = (0..cell_count as u32)
-            .map(|cell| self.surface_crust(cell))
-            .collect();
-        let push = |crust: &Crust| {
-            if crust.is_oceanic() {
-                params.ridge_push * thermal * (crust.age(self.time) / sheet.ridge_push_age).min(1.0)
-            } else {
-                params.ridge_push * thermal
-            }
-        };
-        let mut force = vec![DVec3::ZERO; cell_count];
-        let mut neighbours: Vec<(DVec3, f64)> = Vec::new();
-        for cell in 0..cell_count as u32 {
-            let crust = &crusts[cell as usize];
-            if !crust.is_oceanic() || crust.age(self.time) >= sheet.ridge_push_age {
-                continue;
-            }
-            let plate = self.owners[cell as usize].plate;
-            neighbours.clear();
-            for &n in self.mesh.neighbors(cell) {
-                if self.owners[n as usize].plate == plate {
-                    neighbours.push((self.mesh.vertex(n), push(&crusts[n as usize])));
-                }
-            }
-            let r = self.mesh.vertex(cell);
-            let basis = self.sheet_geometry.basis[cell as usize];
-            if let Some(g) = gradient(r, basis, push(crust), &neighbours) {
-                // Per metre on the planet: the gradient is per unit of the unit sphere.
-                force[cell as usize] = g * (cell_area / radius);
             }
         }
         force
@@ -2641,6 +2600,159 @@ mod tests {
             run(rigid) == run(stiff),
             "stiff deforming plates differ from rigid plates"
         );
+    }
+
+    /// A simulation after a step whose plates are weak everywhere (no rigid blocks, so that no
+    /// plate has a main block carrying its frame).
+    fn weak_everywhere(mean_frame: bool, attach_slivers: bool) -> Simulation {
+        let mut params = TectonicParams::default();
+        params.sheet.rigid_viscosity = f64::INFINITY;
+        params.sheet.mean_frame = mean_frame;
+        params.sheet.attach_slivers = attach_slivers;
+        let mut simulation = Simulation::new(SphereMesh::icosphere(4), 8, params, 7);
+        simulation.step(1.0);
+        simulation
+    }
+
+    /// Adds a sample of plate 0 at a vertex of its frame next to its edge that has one or two
+    /// neighbours in the plate, all of them with at least three (weak samples). Returns the
+    /// vertex and its neighbours in the plate.
+    fn add_sliver(simulation: &mut Simulation) -> (u32, Vec<u32>) {
+        let mesh = &simulation.mesh;
+        let crust = &simulation.plates[0].crust;
+        let in_plate = |v: u32| crust[v as usize].is_some();
+        let count = |v: u32| mesh.neighbors(v).iter().filter(|&&n| in_plate(n)).count();
+        let sliver = (0..mesh.len() as u32)
+            .find(|&v| {
+                !in_plate(v)
+                    && (1..=2).contains(&count(v))
+                    && mesh
+                        .neighbors(v)
+                        .iter()
+                        .filter(|&&n| in_plate(n))
+                        .all(|&n| count(n) >= 3)
+            })
+            .expect("a vertex next to the edge of plate 0");
+        let neighbours: Vec<u32> = mesh
+            .neighbors(sliver)
+            .iter()
+            .copied()
+            .filter(|&n| in_plate(n))
+            .collect();
+        let plate = &mut simulation.plates[0];
+        plate.crust[sliver as usize] = plate.crust[neighbours[0] as usize];
+        (sliver, neighbours)
+    }
+
+    /// A sample with fewer than three neighbours in its plate moves with a weak neighbour
+    /// (#303); without the attachment it forms a block of its own, held by its one or two
+    /// springs against its own drag.
+    #[test]
+    fn slivers_move_with_the_material_next_to_them() {
+        for attach in [true, false] {
+            let mut simulation = weak_everywhere(false, attach);
+            let (sliver, neighbours) = add_sliver(&mut simulation);
+            let before = simulation.sheet_statistics.slivers;
+            simulation.deform_plates(1.0);
+            let velocity = &simulation.plates[0].sheet.velocity;
+            let own = velocity[sliver as usize];
+            assert!(
+                neighbours
+                    .iter()
+                    .all(|&n| velocity[n as usize] != DVec3::ZERO)
+            );
+            if attach {
+                assert!(simulation.sheet_statistics.slivers > before);
+                assert!(
+                    neighbours.iter().any(|&n| velocity[n as usize] == own),
+                    "{own} vs {:?}",
+                    neighbours
+                        .iter()
+                        .map(|&n| velocity[n as usize])
+                        .collect::<Vec<_>>()
+                );
+            } else {
+                assert_eq!(simulation.sheet_statistics.slivers, 0);
+                assert!(neighbours.iter().all(|&n| velocity[n as usize] != own));
+            }
+        }
+    }
+
+    /// A sample of a plate without a neighbour in its plate and without a neighbouring cell
+    /// of its plate moves with the plate's frame.
+    #[test]
+    fn isolated_samples_move_with_the_frame() {
+        let mut simulation = weak_everywhere(false, true);
+        let mesh = &simulation.mesh;
+        let crust = &simulation.plates[0].crust;
+        let lonely = (0..mesh.len() as u32)
+            .find(|&v| {
+                crust[v as usize].is_none()
+                    && mesh.neighbors(v).iter().all(|&n| {
+                        crust[n as usize].is_none()
+                            && mesh
+                                .neighbors(n)
+                                .iter()
+                                .all(|&m| crust[m as usize].is_none())
+                    })
+            })
+            .expect("a vertex far from plate 0");
+        let any = crust.iter().flatten().next().copied();
+        simulation.plates[0].crust[lonely as usize] = any;
+        simulation.deform_plates(1.0);
+        let plate = &simulation.plates[0];
+        assert_eq!(plate.sheet.velocity[lonely as usize], DVec3::ZERO);
+        assert!(plate.angular_velocity.is_finite());
+    }
+
+    /// With `mean_frame`, a plate without a main block takes its material's mean rigid motion
+    /// as its rotation (#303); the material's velocity stays the same.
+    #[test]
+    fn mean_frame_keeps_the_material_velocity() {
+        let material = |simulation: &Simulation| {
+            let mut velocities = Vec::new();
+            for plate in &simulation.plates {
+                for local in 0..plate.crust.len() as u32 {
+                    if plate.crust[local as usize].is_some() {
+                        let r = simulation.mesh.vertex(local);
+                        velocities.push(
+                            plate.angular_velocity.cross(plate.rotation * r)
+                                + plate.rotation * plate.sheet.velocity[local as usize],
+                        );
+                    }
+                }
+            }
+            velocities
+        };
+        let rms = |simulation: &Simulation| {
+            let (mut sum, mut count) = (0.0, 0);
+            for plate in &simulation.plates {
+                for velocity in &plate.sheet.velocity {
+                    sum += velocity.length_squared();
+                    count += 1;
+                }
+            }
+            (sum / count as f64).sqrt()
+        };
+        let mut off = weak_everywhere(false, false);
+        let mut on = weak_everywhere(false, false);
+        on.params.sheet.mean_frame = true;
+        off.deform_plates(1.0);
+        on.deform_plates(1.0);
+        let (a, b) = (material(&off), material(&on));
+        let scale = a.iter().map(|v| v.length()).fold(0.0, f64::max);
+        assert!(scale > 0.0);
+        for (a, b) in a.iter().zip(&b) {
+            assert!((*a - *b).length() < 1e-6 * scale, "{a} vs {b}");
+        }
+        // The rotations take up the material's mean motion: less is left to the deformation.
+        assert!(
+            off.plates
+                .iter()
+                .zip(&on.plates)
+                .any(|(a, b)| a.angular_velocity != b.angular_velocity)
+        );
+        assert!(rms(&on) < rms(&off), "{} vs {}", rms(&on), rms(&off));
     }
 
     /// A simulation whose plate 0 has the deformation velocity `field(r)` (rad/Myr, plate
