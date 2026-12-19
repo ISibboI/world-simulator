@@ -26,8 +26,8 @@ const PHI_MAX: f64 = 30_000.0;
 
 /// The bin of a thermal parameter Φ (km).
 pub fn phi_bin(phi: f64) -> usize {
-    let width = (PHI_MAX / PHI_MIN).ln() / PHI_BINS as f64;
-    let index = (phi.max(PHI_MIN).ln() - PHI_MIN.ln()) / width;
+    let width = math::ln(PHI_MAX / PHI_MIN) / PHI_BINS as f64;
+    let index = (math::ln(phi.max(PHI_MIN)) - math::ln(PHI_MIN)) / width;
     if index.is_finite() {
         (index.max(0.0) as usize).min(PHI_BINS - 1)
     } else {
@@ -37,8 +37,8 @@ pub fn phi_bin(phi: f64) -> usize {
 
 /// The centre (km, geometric) of bin `index`.
 pub fn bin_centre(index: usize) -> f64 {
-    let width = (PHI_MAX / PHI_MIN).ln() / PHI_BINS as f64;
-    math::exp(PHI_MIN.ln() + (index as f64 + 0.5) * width)
+    let width = math::ln(PHI_MAX / PHI_MIN) / PHI_BINS as f64;
+    math::exp(math::ln(PHI_MIN) + (index as f64 + 0.5) * width)
 }
 
 /// What subducted with the slabs so far (cumulative), by the slab's thermal parameter Φ: per
@@ -370,7 +370,7 @@ impl MantleParams {
 /// around a mean that rises with T_p): the share of slabs colder than the decarbonation
 /// temperature. Here: today's spread of Φ, 300–6000 km, uniform in ln Φ, at the crust level.
 pub fn honing_share(params: &MantleParams, mantle_temperature: f64) -> f64 {
-    let (low, high) = (300.0_f64.ln(), 6000.0_f64.ln());
+    let (low, high) = (math::ln(300.0), math::ln(6000.0));
     let n = 200;
     let survived = (0..n)
         .filter(|&i| {
