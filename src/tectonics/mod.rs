@@ -68,7 +68,7 @@ pub use cover::{CohortMasses, CoverBudget, CoverMasses, CoverTerm};
 pub use crust::*;
 pub use deformation::MIN_BAND_STRENGTH;
 pub use display::{BoundaryClass, BoundaryMap};
-pub use eclogite::{EclogiteParams, felsic_heat_by_layer};
+pub use eclogite::{EclogiteParams, REFERENCE_MANTLE_TEMPERATURE, felsic_heat_by_layer};
 pub use events::{
     EventCounts, PLUME_SPLIT_DISTANCES, PlateEventParams, SplitCause, WEAK_BELT_THRESHOLD,
 };
@@ -823,6 +823,8 @@ pub struct SeaLevelBudget {
     /// Carbonate precipitated and the dissolved load taken from the clastic deposits (#200, see
     /// [`Simulation::exchange_carbonate`]).
     pub carbonate: f64,
+    /// Water exchanged with the mantle (#235, see [`Simulation::exchange_mantle_water`]).
+    pub mantle_water: f64,
 }
 
 impl SeaLevelBudget {
@@ -836,6 +838,7 @@ impl SeaLevelBudget {
             + self.lakes
             + self.escape
             + self.carbonate
+            + self.mantle_water
     }
 }
 
@@ -1044,6 +1047,10 @@ pub struct Simulation {
     sea_level: f64,
     /// Water held in lakes (m³, see [`Simulation::set_lake_water`]).
     lake_water: f64,
+    /// Water (m³) the mantle gave the ocean so far, less what it took (#235), and water removed
+    /// by [`Simulation::remove_water`] so far.
+    mantle_water: f64,
+    escaped_water: f64,
     /// The sea level after the initial setup (m).
     initial_sea_level: f64,
     /// Changes of the sea level so far (m) per process.
@@ -1300,6 +1307,8 @@ impl Simulation {
             cover_start: [0.0; 3],
             sea_level: 0.0,
             lake_water: 0.0,
+            mantle_water: 0.0,
+            escaped_water: 0.0,
             initial_sea_level: 0.0,
             sea_level_budget: SeaLevelBudget::default(),
             surface_sharing: SurfaceSharing::default(),
@@ -1869,10 +1878,30 @@ impl Simulation {
         // A negative volume returns water (#202: water made by the chemistry of the air).
         let volume = volume.min(self.ocean_volume().max(0.0));
         self.params.ocean_volume -= volume;
+        self.escaped_water += volume;
         self.lake_water = self.lake_water.min(self.params.ocean_volume);
         let sea_level = self.solve_sea_level();
         self.sea_level_budget.escape += sea_level - self.sea_level;
         self.sea_level = sea_level;
+    }
+
+    /// Adds `volume` m³ of water from the mantle to the ocean (#235; negative: the slabs take
+    /// it), at most what the ocean holds besides the lakes; the sea level is solved again and
+    /// the change booked in [`SeaLevelBudget::mantle_water`].
+    pub fn exchange_mantle_water(&mut self, volume: f64) {
+        let volume = volume.max(-self.ocean_volume().max(0.0));
+        self.params.ocean_volume += volume;
+        self.mantle_water += volume;
+        self.lake_water = self.lake_water.min(self.params.ocean_volume);
+        let sea_level = self.solve_sea_level();
+        self.sea_level_budget.mantle_water += sea_level - self.sea_level;
+        self.sea_level = sea_level;
+    }
+
+    /// The planet's surface water (m³) at the start: what it holds now less the mantle's net
+    /// degassing so far and plus what escaped (#235, for the log).
+    pub fn initial_water_volume(&self) -> f64 {
+        self.params.ocean_volume - self.mantle_water + self.escaped_water
     }
 
     /// The new sea floor made at ridges so far (m²) by full spreading rate, in 1 cm/yr bins (the
@@ -1937,6 +1966,11 @@ impl Simulation {
                 + self.trench_sediment.altered_foundered)
                 * cell_area,
         }
+    }
+
+    /// What subducted with the slabs so far by their thermal parameter Φ (#235), in m² and mol.
+    pub fn slab_record(&self) -> crate::mantle::SlabRecord {
+        self.trench_sediment.slab.scaled(self.cell_area())
     }
 
     /// All crust samples, hidden ones included, in a fixed order (plates, local vertices).

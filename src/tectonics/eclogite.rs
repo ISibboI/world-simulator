@@ -1025,6 +1025,7 @@ impl Simulation {
         }
         self.ledger.mafic_melt += total.mafic_melt;
         self.trench_sediment.altered_foundered += total.altered;
+        self.trench_sediment.slab.foundered += total.altered;
         if let Some(melting) = &melting {
             self.record_underplating(melting);
         }
