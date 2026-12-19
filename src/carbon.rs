@@ -124,8 +124,8 @@ pub struct CarbonParams {
     /// floor (mol/m²) at today's CO₂ and the reference bottom water temperature (°C), `u₀`, its
     /// CO₂ exponent and activation energy (J/mol). The uptake saturates at
     /// [`Self::seafloor_max_areal_carbon`]. The default is #154's 0.015 mol per kg of new 7 km
-    /// crust (~1.0 Tmol/yr on today's ~65 Gt/yr) times [`NEW_CRUST_AREAL_MASS`], ~305 mol/m²,
-    /// so today's uptake is unchanged.
+    /// crust (~1.0 Tmol/yr on today's ~65 Gt/yr) times [`NEW_CRUST_AREAL_MASS`],
+    /// ~3.05 × 10⁵ mol/m², so today's uptake is unchanged.
     pub seafloor_areal_carbon: f64,
     pub seafloor_co2_exponent: f64,
     pub seafloor_activation_energy: f64,
