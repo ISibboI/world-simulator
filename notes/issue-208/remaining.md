@@ -14,19 +14,21 @@ matter. Barren planet; every run starts at epoch 0 (4.0 Ga, #245).
 **#208's four quantities are all set at the start and all change during a run.** Three things
 are still open that no other issue covers:
 
-1. **Nobody has looked at a run that reaches the present day.** Every evaluation so far ends at
-   1000 Myr (3.0 Ga). An offline integration of the model's own heat budget (below) says the
-   mantle keeps cooling to **~1250–1315 °C at 4000 Myr**, 35–100 K below the 1350 °C that the
-   model's laws are calibrated at, and is still falling by 100–140 K/Gyr there. That is the
-   first thing to check with real runs (stage 0 of the plan; no code).
+1. **Only one seed has reached the present day**, and it looks plausible there: the 5000 Myr
+   run on main (seed 0, finished after the first version of this note) has a mantle of 1333 °C
+   at 4000 Myr, cooling by ~90 K/Gyr, 6.6 km ridge crust, a steady to slightly growing felsic
+   crust, land rising from 13 to 34% and a 24.0 h day. Every other evaluation ends at 1000 Myr.
+   The other seven seeds are stage 0 of the plan (no code).
 2. **The sea floor's elevation does not follow the mantle temperature**, although the forces on
    the plates do. The slab column, the subduction decision and ridge push already count the
    buoyant residue of the hot mantle's extra melt and the larger thermal contraction; the
    isostasy that sets the bathymetry, the sea level and the flooding counts neither (piece A).
    Phase 3 listed this as "not modelled, of order ±1 km of freeboard".
 3. **The ridge's melt law is a provisional straight line** (`RIDGE_MELT_PER_KELVIN`, "a
-   provisional slope for #208 phase 3"). It makes ridge crust vanish at 1262.5 °C, which the
-   cooling mantle is likely to reach near or soon after the present day (piece B).
+   provisional slope for #208 phase 3"). It makes ridge crust vanish at 1262.5 °C. The long run
+   reached that at ~4900 Myr: new ridge crust 0.00 km, ridge CO₂ 0, and the run **aborted at
+   4934 Myr** (lakes and temperature blew up, then the deformation runaway check). Whether the
+   zero crust caused the blow-up is not shown, but it is the state the run was in (piece B).
 
 A fourth item is deliberate so far and I recommend leaving it: the core's heat flow (10 TW) and
 the plumes' birth rate and size do not change with time (piece C, optional).
@@ -66,10 +68,9 @@ What it does **not** feed:
 
 ### What exists
 
-- The 5000 Myr single-seed run on main (`~/baselines/runs/f457382-s0-5000myr`, request
-  `r1219-124535-9a9a`, started for #299) was **still queued** when this note was written: no
-  output yet. Stage 0 of the plan reads it.
-- No other run goes past 1000 Myr. The numbers below are from 8 seeds × 1000 Myr at `4496263`
+- **The 5000 Myr single-seed run on main** (`~/baselines/runs/f457382-s0-5000myr`, seed 0,
+  7537 s locally) ran to 4934 Myr; its log is valid to 4930 Myr (§ "The long run" below).
+- No other run goes past 1000 Myr, so the seed spread beyond that is unknown. The numbers below are from 8 seeds × 1000 Myr at `4496263`
   (main before #301; `~/worktrees/issue-302/agent-scratch/runs/base-default`), mean (range over
   seeds):
 
@@ -90,6 +91,41 @@ So up to 3.0 Ga: the mantle warms to a peak at ~500 Myr and has just started to 
 continental crust loses ~12% of its felsic mass in the first 250 Myr and is steady after; the
 day follows its table.
 
+### The long run (seed 0, main `f457382`)
+
+| Myr | 0 | 500 | 1000 | 1500 | 2000 | 2500 | 3000 | 3500 | **4000** | 4500 | 4900 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| T_p (°C) | 1550 | 1578 | 1580 | 1559 | 1518 | 1477 | 1430 | 1381 | **1333** | 1291 | 1258 |
+| mantle radiogenic heat (TW) | 51.2 | 40.2 | 32.4 | 27.1 | 22.9 | 20.1 | 17.7 | 15.9 | 14.5 | 13.4 | 12.6 |
+| loss, sea floor + continents (TW) | 43.9 | 48.0 | 46.9 | 49.3 | 47.4 | 43.8 | 41.2 | 37.9 | 41.5 | 36.9 | 36.0 |
+| Urey ratio of the mantle | 1.17 | 0.84 | 0.69 | 0.55 | 0.48 | 0.46 | 0.43 | 0.42 | 0.35 | 0.36 | 0.35 |
+| oceanic crust, mean (km) | 23.0 | 23.4 | 24.5 | 22.7 | 20.1 | 17.1 | 13.8 | 10.0 | **6.6** | 3.0 | 0.85 |
+| continental crust (% of cells) | 40.0 | 37.0 | 36.7 | 36.4 | 35.8 | 35.5 | 38.2 | 39.7 | 36.9 | 36.7 | 37.5 |
+| felsic crust (10⁹ Gt) | 18.3 | 15.7 | 16.0 | 16.6 | 17.4 | 18.1 | 18.9 | 19.8 | 18.5 | 17.3 | 17.1 |
+| ocean (% of the surface) | 100 | 87 | 81 | 79 | 81 | 72 | 74 | 66 | 66 | 69 | 67 |
+| day (h) | 13.20 | 14.45 | 15.69 | 16.90 | 17.74 | 18.54 | 20.08 | 21.80 | **24.00** | 25.42 | 26.56 |
+| global temperature (°C) | 34.3 | 24.5 | 23.0 | 24.0 | 24.8 | 24.0 | 26.8 | 28.2 | 30.6 | 31.4 | 28.7 |
+| pCO₂ (bar) | 7.2 | 1.12 | 0.61 | 0.46 | 0.34 | 0.23 | 0.12 | 0.077 | 0.072 | 0.0068 | 0.0021 |
+| sea level lost to escape (m) | – | 11 | 20 | 29 | 39 | 45 | 53 | 59 | 65 | 69 | 74 |
+
+- **The mantle cools after the peak**: 1580 °C at ~1000 Myr, then monotonically to 1333 °C at
+  4000 Myr, at ~90 K/Gyr there. Urey ratio 0.35. Inside Earth's own ranges.
+- **The crust**: the felsic mass falls 14% in the first 500 Myr, then grows by ~26% to 3500 Myr
+  and falls back 7–13%; the continental share of the cells stays at 36–40%. Near-steady with
+  slow net growth through the middle of the run.
+- **The land emerges**: ocean 87% of the surface at 500 Myr, 66% at 4000 Myr, as the ridge crust
+  thins from 24 to 6.6 km.
+- **The day** reaches 24.00 h at 4000 Myr.
+- **The ocean** loses 65 m of sea level to escape by 4000 Myr (~2% of it): still ~1.22× today's.
+- **Climate**: 23–31 °C throughout, no snowball; pCO₂ falls from 1.1 to 0.07 bar at 4000 Myr
+  while the Sun brightens. The warm, rising temperature late in the run is a climate question,
+  not #208's.
+- **After the present day the ridge law fails**: mean oceanic crust 3.0 km at 4500 Myr; new
+  ridge crust 0.29 km at 4800 Myr and 0.00 km at 4900 Myr (T_p 1257.5 °C); ridge CO₂ 0.00
+  Tmol/yr; the run aborts at 4934 Myr.
+
+This is one seed. The first 1000 Myr of 8 seeds spread by ±10 K in T_p and ±8% in felsic mass.
+
 ### The day
 
 `rotation::day_length(4000) = 24.0` exactly (the table's last point), 15.69 h at 1000 Myr as
@@ -99,7 +135,7 @@ logged. Nothing to check in a run. The day is an input taken from Earth's record
 respond to the model's own oceans and continents. The tides themselves (tidal range,
 tidal mixing) are not modelled anywhere, and no part of the model asks for them.
 
-### The mantle: an offline integration
+### The mantle: an offline integration (written before the long run finished)
 
 `C dT/dt = H(t) + 10 TW − Q(T)` from the logged state at 1000 Myr (seed 0: 1574 °C, H = 32.6 TW,
 Q = 45.6 TW), with `C` = 5 × 10²⁷ J/K, the isotopes of `thermal.rs`, the withheld crust heat
@@ -113,6 +149,11 @@ mantle cools:
 | ∝ ΔT^0.5 | between | 1511 / 1402 / **1287** / 1170 | 115 K/Gyr |
 | ∝ ΔT (β = 0) | #272's re-measurement: 36–39.5 TW at 1350 °C against 42–46 as run | 1513 / 1413 / **1314** / 1219 | 100 K/Gyr |
 | classical (β = 1/3, Arrhenius) | not what the model does (#275) | 1530 / 1482 / 1449 / 1425 | 30 K/Gyr |
+
+Measured since: 1518 / 1430 / **1333** / (1258 at 4900) °C and 90 K/Gyr at 4000 Myr. The model's loss
+falls faster with the mantle temperature than the laws tried here (46.9 TW at 1580 °C, 41.5 at
+1333 °C, 36 at 1258 °C), so the estimate was ~20–80 K too cold. The reading below stands in
+direction; its numbers are superseded by the table above.
 
 Reading:
 
@@ -139,8 +180,8 @@ Reading:
   **0 km from 1262.5 °C down**. With the flat law that point is reached at ~3900 Myr, with the
   others at 4200–4500 Myr; runs may go on to 5900 Myr. A real mantle of 1262 °C still makes
   ~2.5 km of crust (melting-column law, piece B); the zero is the straight line's. (The column
-  law has its own zero at the solidus, 1120 °C, which the flat law reaches at ~4900 Myr: there
-  ridge melting really ends.)
+  law has its own zero at the solidus, 1120 °C, which the measured cooling reaches only after
+  ~6500 Myr: there ridge melting really ends.)
 
 A cold-mantle spot check is recorded in § "Cold mantle: does the code survive?" below.
 
@@ -159,8 +200,8 @@ issues (#304 foundering, #274 keels, #298 hot lower crust).
 The ocean stays near 1.25× (escape only). The flooding then changes through the basins: as the
 mantle cools from 1575 to ~1300 °C the ridge crust thins from 24 to ~4 km and the sea floor
 sinks by ~2 km against the continents, so land should grow strongly between 1000 and 4000 Myr
-(#299 has ~50% of the continental crust flooded at 1000 Myr). Nobody has seen this part of a
-run. Stage 0 measures it; the 5000 Myr run was started for exactly this.
+(#299 has ~50% of the continental crust flooded at 1000 Myr). The long run shows it for one seed
+(ocean 81% → 66% of the surface from 1000 to 4000 Myr); stage 0 adds the other seeds.
 
 ## The missing pieces
 
@@ -235,8 +276,7 @@ planet, so this tests only the tectonics' handling of a cold mantle.
 | 1240 °C | 0 | **0.00 km** (100% thinner than 2 km) | 2.6 × 10⁷ Gt (1% of the 1300 °C run's) | runs; one diagnostic prints `NaN Gt found no bedrock` at 40 Myr |
 
 So main does not panic in a mantle below the zero-crust point within 40 Myr: it makes sea floor
-without crust (bare mantle at ~3.5 km depth) and at least one diagnostic turns NaN. It is not
-known whether it survives hundreds of Myr like that; the 5000 Myr run will show. A planet whose
+without crust (bare mantle at ~3.5 km depth) and at least one diagnostic turns NaN. The long run then reached this state by itself at ~4900 Myr and aborted 34 Myr later. A planet whose
 ridges stop making crust at 1262 °C is the line's artefact, not physics (piece B).
 
 ## Already covered elsewhere (not planned here)

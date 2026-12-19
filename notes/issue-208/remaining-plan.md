@@ -37,21 +37,22 @@ Notes of the work go to `notes/issue-208/remaining/` (`results-longrun.md`, `res
 
 ### Why
 
-No evaluation has gone past 1000 Myr. The offline heat budget
-([remaining.md § The mantle](remaining.md)) predicts 1250–1315 °C at 4000 Myr and vanishing ridge
-crust from 1262.5 °C down. This step replaces the prediction by measurements and fixes the
-baseline for A and B.
+One seed has gone past 1000 Myr: the 5000 Myr run on main (seed 0), which is plausible at the
+present day (1333 °C, 6.6 km ridge crust, 34% land, [remaining.md § The long run](remaining.md))
+and aborted at 4934 Myr with zero-thickness ridge crust. This step adds the other seven seeds,
+so that the present day is judged on 8 seeds, and fixes the baseline for A and B.
 
 ### Runs
 
-1. Read seed 0 of `~/baselines/runs/f457382-s0-5000myr` (request `r1219-124535-9a9a`, started
-   for #299; read-only, registered in `~/baselines/INDEX.tsv`). If it failed or panicked, the
-   log's last lines are the first finding: report them before anything else.
+1. Seed 0 is `~/baselines/runs/f457382-s0-5000myr` (read-only, registered in
+   `~/baselines/INDEX.tsv`): valid to 4930 Myr; it stopped at 4934 Myr (lake volume 3.7 × 10³⁵ m³,
+   then the temperature, then `sheet.rs:1876`'s runaway check). Use its first 4000 Myr.
 2. Submit seeds 1–7 with the same model and arguments, 4000 Myr:
    `runs submit --seeds 1-7 --source f457382 --args "--duration 4000 --snapshot-interval 100
    --cell-dump" --out ~/baselines/runs/f457382-main-s1-7-4000myr`, then `runs wait <id>` in the
-   background. Append a row to `~/baselines/INDEX.tsv`. A 4000 Myr run takes ~2.5–3 h on a GitHub
-   runner (1000 Myr: 31–41 min); the runners' limit is 6 h.
+   background. Append a row to `~/baselines/INDEX.tsv`. Seed 0 took 7537 s locally for 4934 Myr, so a 4000 Myr
+   run is ~1.7 h locally and ~2.5–3 h on a GitHub runner (1000 Myr: 31–41 min); the runners'
+   limit is 6 h. (main has since gained #305, docs and notes only: `f457382`'s model is main's.)
    - If main has moved since `f457382` in a way that changes results (state hash of seed 0 at
      50 Myr differs), run seeds 0–7 at the current main instead (8 runs,
      `~/baselines/runs/<sha>-main-8x4000`) and use that for A and B.
@@ -102,9 +103,9 @@ Write `notes/issue-208/remaining/results-longrun.md` (table every 500 Myr, the b
 paragraph per finding with its mechanism; name the margin cells' 4–5 TW (#272) where the
 mantle's undershoot is discussed: an accepted grid effect).
 
-- **Gate B.** If ridge crust falls below 3 km or a run fails in a cold mantle: B is required
-  (expected). If T_p stays above ~1320 °C to 5000 Myr in seed 0: B is still the better law, but
-  say in the PR that its cold end was not reached.
+- **Gate B.** Met by seed 0 already: ridge crust is below 3 km from ~4500 Myr and zero at
+  4900 Myr, and the run aborts. B is required. Record in the results how many of the other seeds
+  are still above 3 km at 4000 Myr.
 - **Gate A.** None: A is a consistency fix. Step 0's flooding series is its baseline.
 - Anything else outside a band and not explained by B, A, #235, #274, #298, #299 or #304: a new
   issue with labels (`geology`, plus `bug`/`enhancement`), linked from the results. Do not fix
@@ -151,8 +152,9 @@ Limits of the law, to state in the code's docs and the results:
   somewhat: clinopyroxene runs out at F ≈ 0.2–0.25 and the productivity drops; the melting
   column ends at the base of the crust it makes, not at the surface; the solidus curves at
   > 3 GPa. The literature's 25–35 km brackets them.
-- **Cold end.** The crust goes to zero at the solidus, 1120 °C. With the flat loss law the
-  mantle gets there at ~4900 Myr and runs may go to 5900 Myr. That zero is physical (ridges stop
+- **Cold end.** The crust goes to zero at the solidus, 1120 °C. At the long run's
+  ~85 K/Gyr the mantle is at ~1175 °C at 5900 Myr, the longest run (0.4 km of crust), and at
+  1120 °C only after ~6500 Myr. That zero is physical (ridges stop
   melting), but the code must survive it: the audit below covers it.
 
 Not changed: the slow-spreading factor `1 − exp(−rate / 1 cm/yr)`, the density law (MgO of the
@@ -391,7 +393,7 @@ All through `runs submit … --out <dir>` and `runs wait <id>` in the background
 | arm | model | seeds × Myr | new runs | against |
 |---|---|---|---|---|
 | M1000 | main | 8 × 1000 | 0 (reuse `f457382-main-8x1000`) | — |
-| M4000 | main | 8 × 4000 | 7 (step 0; seed 0 from the 5000 Myr run) | — |
+| M4000 | main | 8 × 4000 | 7 (step 0; seed 0 = the first 4000 Myr of the 5000 Myr run) | — |
 | B300 | B on, A off | 8 × 300 | 8 | M1000's first 300 Myr |
 | AB300 | B and A on | 8 × 300 | 8 | B300, M1000 |
 | AB1000 | B and A on | 8 × 1000 | 8 | M1000 |
@@ -488,7 +490,7 @@ plan's count.
 | A and #274 (keels) both touch isostasy. | A acts only where `thermal_weight` > 0 (oceanic lithosphere); keels act on continental columns. Whoever merges second re-runs their hash checks. |
 | Threading `RidgeMelt` and `Isostasy` through ~90 call sites conflicts with open PRs (#298, #302, #303). | Mechanical changes in their own commits (steps 1 and 4), rebased last; follow the stacking rule if another PR targets main at the same time. |
 | 4000 Myr jobs near the runners' 6 h limit if late epochs are slower. | Step 0 measures the runtime per 1000 Myr; if a job would exceed ~5 h, submit with `--placement local`. |
-| The present-day mantle ends below 1350 °C. | Not a defect by itself (decision 4); with B the crust stays physical. |
+| The abort at 4934 Myr has another cause than the zero ridge crust. | The cold gate and AB4000 show it; if runs still blow up with B, it becomes its own issue (`bug`), not part of this task. |
 
 ## Decisions for Sebastian
 
@@ -505,9 +507,12 @@ plan's count.
 3. **Piece B:** replace the provisional linear melt law by the melting-column law? Hot crust
    24.5–27.4 km instead of 23–25; up to 0.7 km thinner between 1350 and ~1495 °C; crust reaches
    zero at the solidus (1120 °C) instead of at 1262 °C. Recommended: yes.
-4. **A present-day mantle below 1350 °C** (estimated 1250–1315 °C, cooling 100–140 K/Gyr): accept
-   as emergent? Most of it is the margin cells' extra heat loss (#272, accepted as a grid
-   effect). Recommended: accept, and judge the measured value in step 0.
+4. **Runs past the present day.** Seed 0 is plausible at 4000 Myr (1333 °C, cooling 90 K/Gyr)
+   but on main cannot go much past 4900 Myr (zero ridge crust, abort at 4934 Myr). B removes the
+   artificial zero at 1262 °C; the mantle keeps cooling, and ridge melting ends for physical
+   reasons at 1120 °C, far beyond the longest run at the measured rate. Is a planet whose ridge
+   crust thins to ~3 km by 5000 Myr acceptable as emergent? Recommended: yes. The abort itself
+   (hydrology and climate blow-up) should get its own issue if it still happens with B.
 5. **Piece C** (core heat and plumes): leave constant (recommended), or open a low-priority
    issue for it?
 6. **Close #208** with the PR for A and B? The rest is tracked in #235, #274, #268, #298, #299,
@@ -558,6 +563,9 @@ off and neutral at 1350 °C; 41 runs is added up correctly).
 Taken:
 
 - the cold-mantle spot check is now in remaining.md (it was a placeholder when reviewed);
+- after the review the 5000 Myr run finished: its series replaced the offline estimate as the
+  basis (the review's remark that the estimate read too reassuring is moot: the measured mantle
+  is warmer, 1333 °C at 4000 Myr), and step 0, gate B and decision 4 were rewritten for it;
 - Korenaga, Planavsky & Evans 2017 is no longer cited as support for A (the phase 3 note reads it
   the other way; not re-read); A rests on consistency, and decision 2 says so;
 - B: the crossover with the line (thinner at 1350–1495 °C), the three hot-end simplifications,
