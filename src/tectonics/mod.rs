@@ -1635,8 +1635,8 @@ impl Simulation {
         let finite = speeds.rotation.is_finite()
             && speeds.material.is_finite()
             && max_deformation.is_finite();
-        // `!(speed <= limit)` also stops on a non-finite limit (a non-finite mantle).
-        let over = |speed: f64| !(speed * to_cm_per_yr <= limit);
+        // Also stops on a NaN limit (a non-finite mantle temperature).
+        let over = |speed: f64| limit.is_nan() || speed * to_cm_per_yr > limit;
         if finite
             && !over(speeds.rotation_angle)
             && !over(material.iter().copied().fold(0.0, f64::max))
