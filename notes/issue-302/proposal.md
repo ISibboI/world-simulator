@@ -88,5 +88,19 @@ today's mantle: a sample moving faster than a slab can sink is not physical (a g
 artefact of the weak samples, #64), but it is a single-step spike, not a runaway. With the
 sheet check these configurations stop (see decisions).
 
-The default model (T_p ~1550–1580 °C over 1000 Myr, today's drag, switch on): see
+**The default model** (T_p 1550–1584 °C over 1000 Myr, today's drag, fix switch on;
+8 seeds × 1000 Myr, 8000 steps): rotation ≤ 112 cm/yr, sheet material ≤ 334 cm/yr against a
+limit of 1397–2046 cm/yr, so at most **18 % of the limit**; no seed stopped (with #301 merged:
+≤ 17 %, 8 more seeds). Details:
 [results.md](results.md).
+
+## Decisions for Sebastian
+
+1. **Accept the limit** (free-sinking speed, 106 cm/yr at 1350 °C scaled with T_p), or pick
+   another value at 1350 °C (`speed_limit`), or a fixed value without the scaling (then
+   say so and I'll drop the scaling).
+2. **The sheet check.** As asked, the sheet's material speed is checked too. It never fires
+   in the default model, but it stops some weak-drag runs (derived drag ≥ 1450 °C, classical
+   1550 °C) and today's-mantle runs at 1350 °C on single-step, single-sample spikes, which
+   are a grid/solver artefact rather than a runaway. Keep it (such runs stop and show the
+   artefact), or check only the plates' rotations against the limit.
