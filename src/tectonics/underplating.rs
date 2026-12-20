@@ -2,7 +2,7 @@
 //!
 //! Two sources of basalt that the model's mantle makes but did not add to the crust before:
 //!
-//! - **Rifts** ([`Melting::rift_melt`]): stretching lithosphere by β lifts its base from `L` to
+//! - **Rifts** ([`Melting::rift`]): stretching lithosphere by β lifts its base from `L` to
 //!   `L/β`, and the asthenosphere melts by decompression once it rises above the depth `z_s` at
 //!   which it starts to melt (McKenzie & Bickle 1988; White & McKenzie 1989). The melt of a
 //!   column whose top rises to `L` is `M(L) = h_r ((z_s − L)/z_s)²` (a ridge for `L` = 0), the
@@ -151,8 +151,9 @@ impl Melting {
         self.rift_melt_below(0.0, before, after)
     }
 
-    /// [`Melting::rift_melt`] of lithosphere `lid` m thick under crust of the reference
-    /// thickness where that is thicker than [`Melting::lid`] (a keel, #274; 0 without).
+    /// The rift melt ([`Melting::rift`]) of lithosphere `lid` m thick under crust of the
+    /// reference thickness where that is thicker than [`Melting::lid`] (a keel, #274; 0
+    /// without).
     fn rift_melt_below(&self, lid: f64, before: f64, after: f64) -> f64 {
         if !self.rift || after >= before || after < 0.0 {
             return 0.0;
