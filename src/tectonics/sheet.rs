@@ -135,6 +135,24 @@ pub struct SheetParams {
     /// zone at a trench moved under its slab pull against nothing but the basal drag and its
     /// own viscosity, so that under a weak drag it ran away. On by default (2026-12-19).
     pub implicit_resistances: bool,
+    /// Samples that cannot resolve deformation (fewer than three neighbours in their plate's
+    /// mesh: slivers, necks one cell wide, single samples) and that are not part of a larger
+    /// rigid block move with the material next to them, and their force and basal drag act
+    /// there (#303): with a weak neighbour in the mesh, else with the sample shown at a
+    /// neighbouring cell of the plate, else with the plate's frame. Lithosphere transmits
+    /// stress; a piece of a plate moves with the plate around it. Off (0): such samples form
+    /// rigid blocks of their own, held by at most two central springs or by none, so that they
+    /// move against the basal drag alone (up to tens of m/yr over a hot mantle). On by default
+    /// (2026-12-19).
+    pub attach_slivers: bool,
+    /// The frame of a plate without a substantial rigid block (see the module documentation)
+    /// is the plate's mean rigid motion, the drag-weighted rigid fit to the velocities of its
+    /// material (#303). Bookkeeping: the material's velocity is the same, but the plate's
+    /// rotation is then what its material does, and the deformation velocity what is left.
+    /// Off (0): such plates keep the torque balance's rotation, which a lagged coupling can
+    /// set far from the material's motion (rotation and deformation then cancel). On by
+    /// default (2026-12-19).
+    pub mean_frame: bool,
 }
 
 impl Default for SheetParams {
@@ -160,6 +178,8 @@ impl Default for SheetParams {
             orogenic_min_rate: RIFT_FABRIC_MIN_RATE,
             strain_conditioning: true,
             implicit_resistances: true,
+            attach_slivers: true,
+            mean_frame: true,
         }
     }
 }
@@ -182,6 +202,14 @@ impl SheetParams {
             }
             "implicit_resistances" => {
                 self.implicit_resistances = value != 0.0;
+                return Ok(());
+            }
+            "attach_slivers" => {
+                self.attach_slivers = value != 0.0;
+                return Ok(());
+            }
+            "mean_frame" => {
+                self.mean_frame = value != 0.0;
                 return Ok(());
             }
             "max_iterations" => {
@@ -413,6 +441,9 @@ pub struct SheetStatistics {
     /// Samples that are weak (unknowns of the solve) and rigid blocks.
     pub weak_samples: usize,
     pub blocks: usize,
+    /// Samples attached to the material next to them, summed over all solves so far (see
+    /// [`SheetParams::attach_slivers`]).
+    pub slivers: u64,
     /// RMS and largest deformation speed (cm/yr) over weak samples.
     pub rms_speed: f64,
     pub max_speed: f64,
@@ -984,6 +1015,13 @@ impl Simulation {
             weak: Vec<bool>,
             block: Vec<u32>,
             node: Vec<u32>,
+            /// Fewer than three neighbours in the plate.
+            few: Vec<bool>,
+            /// With `attach_slivers`: the sample (position in `samples`) whose motion a
+            /// sliver sample takes (u32::MAX: none).
+            master: Vec<u32>,
+            /// Whether the sample is a sliver attached to another sample or to the frame.
+            sliver: Vec<bool>,
         }
         let mut work: Vec<Work> = self
             .plates
@@ -1006,6 +1044,9 @@ impl Simulation {
                     weak: vec![false; n],
                     block: vec![u32::MAX; n],
                     node: vec![u32::MAX; n],
+                    few: vec![false; n],
+                    master: vec![u32::MAX; n],
+                    sliver: vec![false; n],
                 }
             })
             .collect();
@@ -1048,6 +1089,7 @@ impl Simulation {
                     .filter(|&&n| w.index[n as usize] != u32::MAX)
                     .count();
                 w.weak[i] = w.viscosity[i] < sheet.rigid_viscosity && neighbours >= 3;
+                w.few[i] = neighbours < 3;
             }
         }
         // Forces only for plates that can deform (a plate without weak samples is rigid), and
@@ -1167,16 +1209,22 @@ impl Simulation {
                 }
             }
             // Rigid blocks: connected components of rigid samples.
+            let mut members: Vec<u32> = Vec::new();
+            let mut sliver_blocks: Vec<Vec<u32>> = Vec::new();
             for first in 0..w.samples.len() {
-                if w.weak[first] || w.block[first] != u32::MAX {
+                if w.weak[first] || w.block[first] != u32::MAX || w.sliver[first] {
                     continue;
                 }
                 let id = blocks.len() as u32;
                 w.block[first] = id;
                 stack.push(first as u32);
+                members.clear();
                 let (mut m, mut f, mut count) = (DMat3::ZERO, DVec3::ZERO, 0);
+                let mut slivers_only = true;
                 while let Some(i) = stack.pop() {
+                    members.push(i);
                     let i = i as usize;
+                    slivers_only &= w.few[i];
                     let r = mesh.vertex(w.samples[i]);
                     m += (DMat3::IDENTITY - dynamics::outer(r, r)) * w.drag[i];
                     f += r.cross(w.force[i]);
@@ -1189,11 +1237,117 @@ impl Simulation {
                         }
                     }
                 }
+                if sheet.attach_slivers && slivers_only {
+                    // A block of slivers only: no block of its own (#303).
+                    for &i in &members {
+                        w.block[i as usize] = u32::MAX;
+                        w.sliver[i as usize] = true;
+                    }
+                    members.sort_unstable();
+                    sliver_blocks.push(members.clone());
+                    continue;
+                }
                 // A small drag against spinning about the block's own axis keeps blocks of a
                 // single sample (and nearly so) positive definite.
                 let m = m + DMat3::IDENTITY * (1e-3 * params.basal_drag * cell_area);
                 blocks.push((p as u32, unknowns, m, f, count));
                 unknowns += 3;
+            }
+            // Slivers take the motion of the material next to them (#303): of a weak
+            // neighbour in the plate's mesh (through other slivers of their block, if need
+            // be), or else of the sample shown at a neighbouring cell of the plate.
+            let mut extra_drag: Vec<f64> = Vec::new();
+            let mut extra_force: Vec<DVec3> = Vec::new();
+            if !sliver_blocks.is_empty() {
+                extra_drag = vec![0.0; w.samples.len()];
+                extra_force = vec![DVec3::ZERO; w.samples.len()];
+                // Cells showing each sliver sample, for those without a neighbour in the mesh.
+                let mut shown: HashMap<u32, Vec<u32>> = HashMap::default();
+                for (cell, owner) in self.owners.iter().enumerate() {
+                    if owner.plate as usize == p {
+                        let i = w.index[owner.local as usize];
+                        if i != u32::MAX && w.sliver[i as usize] {
+                            shown.entry(i).or_default().push(cell as u32);
+                        }
+                    }
+                }
+                for members in &sliver_blocks {
+                    // Masters from weak neighbours in the mesh, then through the block.
+                    let mut changed = true;
+                    while changed {
+                        changed = false;
+                        for &i in members {
+                            if w.master[i as usize] != u32::MAX {
+                                continue;
+                            }
+                            let mut master = u32::MAX;
+                            for &n in mesh.neighbors(w.samples[i as usize]) {
+                                let j = w.index[n as usize];
+                                if j == u32::MAX {
+                                    continue;
+                                }
+                                if w.weak[j as usize] {
+                                    master = j;
+                                    break;
+                                }
+                                if w.sliver[j as usize] && w.master[j as usize] != u32::MAX {
+                                    master = w.master[j as usize];
+                                    break;
+                                }
+                            }
+                            if master != u32::MAX {
+                                w.master[i as usize] = master;
+                                changed = true;
+                            }
+                        }
+                    }
+                    // Otherwise the sample shown at a neighbouring cell of the plate: a weak
+                    // one becomes the master, a rigid one's block takes the slivers in.
+                    let mut via_cells = (u32::MAX, u32::MAX);
+                    if members.iter().all(|&i| w.master[i as usize] == u32::MAX) {
+                        'search: for &i in members {
+                            for &cell in shown.get(&i).map_or(&[][..], |cells| &cells[..]) {
+                                for &n in mesh.neighbors(cell) {
+                                    let owner = self.owners[n as usize];
+                                    if owner.plate as usize != p {
+                                        continue;
+                                    }
+                                    let j = w.index[owner.local as usize];
+                                    if j == u32::MAX || w.sliver[j as usize] {
+                                        continue;
+                                    }
+                                    if w.weak[j as usize] {
+                                        via_cells = (j, u32::MAX);
+                                        break 'search;
+                                    }
+                                    if w.block[j as usize] != u32::MAX {
+                                        via_cells = (u32::MAX, w.block[j as usize]);
+                                        break 'search;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for &i in members {
+                        let i = i as usize;
+                        if w.master[i] == u32::MAX && via_cells.0 != u32::MAX {
+                            w.master[i] = via_cells.0;
+                        }
+                        if w.master[i] != u32::MAX {
+                            extra_drag[w.master[i] as usize] += w.drag[i];
+                            extra_force[w.master[i] as usize] += w.force[i];
+                        } else if via_cells.1 != u32::MAX {
+                            let block = &mut blocks[via_cells.1 as usize];
+                            let r = mesh.vertex(w.samples[i]);
+                            block.2 += (DMat3::IDENTITY - dynamics::outer(r, r)) * w.drag[i];
+                            block.3 += r.cross(w.force[i]);
+                            block.4 += 1;
+                            w.block[i] = via_cells.1;
+                        }
+                        // Else it moves with the plate's frame.
+                    }
+                }
+                statistics.slivers += sliver_blocks.iter().map(Vec::len).sum::<usize>() as u64;
             }
             // Nodes: weak samples and rigid samples next to a weak one.
             for (i, &local) in w.samples.iter().enumerate() {
@@ -1201,11 +1355,18 @@ impl Simulation {
                     let first = unknowns;
                     unknowns += 2;
                     let (e1, e2) = geometry.basis[local as usize];
-                    drag.push(w.drag[i]);
-                    rhs.push(w.force[i].dot(e1));
-                    rhs.push(w.force[i].dot(e2));
+                    let (mut c, mut force) = (w.drag[i], w.force[i]);
+                    if !extra_drag.is_empty() {
+                        c += extra_drag[i];
+                        force += extra_force[i];
+                    }
+                    drag.push(c);
+                    rhs.push(force.dot(e1));
+                    rhs.push(force.dot(e2));
                     statistics.weak_samples += 1;
                     Node::Weak(first)
+                } else if w.sliver[i] {
+                    continue;
                 } else if mesh.neighbors(local).iter().any(|&n| {
                     let j = w.index[n as usize];
                     j != u32::MAX && w.weak[j as usize]
@@ -1216,6 +1377,12 @@ impl Simulation {
                 };
                 w.node[i] = nodes.len() as u32;
                 nodes.push((p as u32, local, kind));
+            }
+            // Slivers share the node of their master.
+            for i in 0..w.samples.len() {
+                if w.sliver[i] && w.master[i] != u32::MAX {
+                    w.node[i] = w.node[w.master[i] as usize];
+                }
             }
         }
         statistics.blocks = blocks.len();
@@ -1270,7 +1437,12 @@ impl Simulation {
                     continue;
                 }
                 let other = w.node[j as usize];
-                if other == u32::MAX || (other as usize) < index {
+                if other == u32::MAX || other as usize == index {
+                    continue;
+                }
+                // Each pair once; an edge to a sliver (which shares its master's node) is
+                // only seen from this side.
+                if (other as usize) < index && !w.sliver[j as usize] {
                     continue;
                 }
                 if let (Node::Rigid(a), Node::Rigid(b)) = (kind, nodes[other as usize].2)
@@ -1587,7 +1759,31 @@ impl Simulation {
             let main = main.filter(|&index| {
                 blocks[index].4 >= min_block.max(1) && 5 * blocks[index].4 >= w.samples.len()
             });
-            let frame = main.map_or(DVec3::ZERO, block_rotation);
+            let mut frame = main.map_or(DVec3::ZERO, block_rotation);
+            if sheet.mean_frame && main.is_none() && deforming[p] {
+                // The plate's mean rigid motion (#303): the rotation whose drag balances the
+                // drag of the deformation velocities.
+                let (mut m, mut t) = (DMat3::ZERO, DVec3::ZERO);
+                for (i, &local) in w.samples.iter().enumerate() {
+                    let r = mesh.vertex(local);
+                    let u = if w.block[i] != u32::MAX {
+                        block_rotation(w.block[i] as usize).cross(r)
+                    } else if w.node[i] != u32::MAX {
+                        node_velocity(&x, w.node[i] as usize)
+                    } else {
+                        // Moves with the frame.
+                        continue;
+                    };
+                    m += (DMat3::IDENTITY - dynamics::outer(r, r)) * w.drag[i];
+                    t += r.cross(u) * w.drag[i];
+                }
+                // As for the blocks: a small drag against spinning keeps plates of a sample
+                // or two solvable.
+                let m = m + DMat3::IDENTITY * (1e-3 * params.basal_drag * cell_area);
+                if m.determinant().abs() > 0.0 {
+                    frame = m.inverse() * t;
+                }
+            }
             let mut velocity = vec![DVec3::ZERO; w.samples.len()];
             let mut moving = false;
             for (i, &local) in w.samples.iter().enumerate() {
@@ -2406,6 +2602,159 @@ mod tests {
             run(rigid) == run(stiff),
             "stiff deforming plates differ from rigid plates"
         );
+    }
+
+    /// A simulation after a step whose plates are weak everywhere (no rigid blocks, so that no
+    /// plate has a main block carrying its frame).
+    fn weak_everywhere(mean_frame: bool, attach_slivers: bool) -> Simulation {
+        let mut params = TectonicParams::default();
+        params.sheet.rigid_viscosity = f64::INFINITY;
+        params.sheet.mean_frame = mean_frame;
+        params.sheet.attach_slivers = attach_slivers;
+        let mut simulation = Simulation::new(SphereMesh::icosphere(4), 8, params, 7);
+        simulation.step(1.0);
+        simulation
+    }
+
+    /// Adds a sample of plate 0 at a vertex of its frame next to its edge that has one or two
+    /// neighbours in the plate, all of them with at least three (weak samples). Returns the
+    /// vertex and its neighbours in the plate.
+    fn add_sliver(simulation: &mut Simulation) -> (u32, Vec<u32>) {
+        let mesh = &simulation.mesh;
+        let crust = &simulation.plates[0].crust;
+        let in_plate = |v: u32| crust[v as usize].is_some();
+        let count = |v: u32| mesh.neighbors(v).iter().filter(|&&n| in_plate(n)).count();
+        let sliver = (0..mesh.len() as u32)
+            .find(|&v| {
+                !in_plate(v)
+                    && (1..=2).contains(&count(v))
+                    && mesh
+                        .neighbors(v)
+                        .iter()
+                        .filter(|&&n| in_plate(n))
+                        .all(|&n| count(n) >= 3)
+            })
+            .expect("a vertex next to the edge of plate 0");
+        let neighbours: Vec<u32> = mesh
+            .neighbors(sliver)
+            .iter()
+            .copied()
+            .filter(|&n| in_plate(n))
+            .collect();
+        let plate = &mut simulation.plates[0];
+        plate.crust[sliver as usize] = plate.crust[neighbours[0] as usize];
+        (sliver, neighbours)
+    }
+
+    /// A sample with fewer than three neighbours in its plate moves with a weak neighbour
+    /// (#303); without the attachment it forms a block of its own, held by its one or two
+    /// springs against its own drag.
+    #[test]
+    fn slivers_move_with_the_material_next_to_them() {
+        for attach in [true, false] {
+            let mut simulation = weak_everywhere(false, attach);
+            let (sliver, neighbours) = add_sliver(&mut simulation);
+            let before = simulation.sheet_statistics.slivers;
+            simulation.deform_plates(1.0);
+            let velocity = &simulation.plates[0].sheet.velocity;
+            let own = velocity[sliver as usize];
+            assert!(
+                neighbours
+                    .iter()
+                    .all(|&n| velocity[n as usize] != DVec3::ZERO)
+            );
+            if attach {
+                assert!(simulation.sheet_statistics.slivers > before);
+                assert!(
+                    neighbours.iter().any(|&n| velocity[n as usize] == own),
+                    "{own} vs {:?}",
+                    neighbours
+                        .iter()
+                        .map(|&n| velocity[n as usize])
+                        .collect::<Vec<_>>()
+                );
+            } else {
+                assert_eq!(simulation.sheet_statistics.slivers, 0);
+                assert!(neighbours.iter().all(|&n| velocity[n as usize] != own));
+            }
+        }
+    }
+
+    /// A sample of a plate without a neighbour in its plate and without a neighbouring cell
+    /// of its plate moves with the plate's frame.
+    #[test]
+    fn isolated_samples_move_with_the_frame() {
+        let mut simulation = weak_everywhere(false, true);
+        let mesh = &simulation.mesh;
+        let crust = &simulation.plates[0].crust;
+        let lonely = (0..mesh.len() as u32)
+            .find(|&v| {
+                crust[v as usize].is_none()
+                    && mesh.neighbors(v).iter().all(|&n| {
+                        crust[n as usize].is_none()
+                            && mesh
+                                .neighbors(n)
+                                .iter()
+                                .all(|&m| crust[m as usize].is_none())
+                    })
+            })
+            .expect("a vertex far from plate 0");
+        let any = crust.iter().flatten().next().copied();
+        simulation.plates[0].crust[lonely as usize] = any;
+        simulation.deform_plates(1.0);
+        let plate = &simulation.plates[0];
+        assert_eq!(plate.sheet.velocity[lonely as usize], DVec3::ZERO);
+        assert!(plate.angular_velocity.is_finite());
+    }
+
+    /// With `mean_frame`, a plate without a main block takes its material's mean rigid motion
+    /// as its rotation (#303); the material's velocity stays the same.
+    #[test]
+    fn mean_frame_keeps_the_material_velocity() {
+        let material = |simulation: &Simulation| {
+            let mut velocities = Vec::new();
+            for plate in &simulation.plates {
+                for local in 0..plate.crust.len() as u32 {
+                    if plate.crust[local as usize].is_some() {
+                        let r = simulation.mesh.vertex(local);
+                        velocities.push(
+                            plate.angular_velocity.cross(plate.rotation * r)
+                                + plate.rotation * plate.sheet.velocity[local as usize],
+                        );
+                    }
+                }
+            }
+            velocities
+        };
+        let rms = |simulation: &Simulation| {
+            let (mut sum, mut count) = (0.0, 0);
+            for plate in &simulation.plates {
+                for velocity in &plate.sheet.velocity {
+                    sum += velocity.length_squared();
+                    count += 1;
+                }
+            }
+            (sum / count as f64).sqrt()
+        };
+        let mut off = weak_everywhere(false, false);
+        let mut on = weak_everywhere(false, false);
+        on.params.sheet.mean_frame = true;
+        off.deform_plates(1.0);
+        on.deform_plates(1.0);
+        let (a, b) = (material(&off), material(&on));
+        let scale = a.iter().map(|v| v.length()).fold(0.0, f64::max);
+        assert!(scale > 0.0);
+        for (a, b) in a.iter().zip(&b) {
+            assert!((*a - *b).length() < 1e-6 * scale, "{a} vs {b}");
+        }
+        // The rotations take up the material's mean motion: less is left to the deformation.
+        assert!(
+            off.plates
+                .iter()
+                .zip(&on.plates)
+                .any(|(a, b)| a.angular_velocity != b.angular_velocity)
+        );
+        assert!(rms(&on) < rms(&off), "{} vs {}", rms(&on), rms(&off));
     }
 
     /// A simulation whose plate 0 has the deformation velocity `field(r)` (rad/Myr, plate

@@ -1,0 +1,966 @@
+diff --git a/src/tectonics/diag303.rs b/src/tectonics/diag303.rs
+new file mode 100644
+index 0000000..3407ea4
+--- /dev/null
++++ b/src/tectonics/diag303.rs
+@@ -0,0 +1,910 @@
++//! Diagnostics for #303 (not part of the model): what the torque balance and the sheet did to a
++//! plate whose rotation or deformation spikes, and what the coupled solve converges to when
++//! the torque balance and the sheet are iterated within the step.
++//!
++//! Enabled by the environment: `WS_DIAG303=<cm/yr>` (threshold on the fastest cell of a
++//! rotation), `WS_DIAG303_DEF=<cm/yr>` (threshold on the fastest deformation, default 5×),
++//! `WS_DIAG303_SWEEPS=<n>` (iterated sweeps, default 12).
++
++#![allow(clippy::all)]
++
++use glam::{DMat3, DVec3};
++
++use super::dynamics::{BoundaryKind, SECONDS_PER_MYR, outer};
++use super::*;
++
++/// What the torque balance saw, saved before the sheet's solve.
++pub(super) struct Capture {
++    /// The plates' rotations from the torque balance (rad/Myr).
++    omega: Vec<DVec3>,
++    /// The absolute deformation velocity of every cell before the sheet's solve (rad/Myr).
++    u_old: Vec<DVec3>,
++}
++
++pub(super) fn threshold() -> Option<f64> {
++    static VALUE: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
++    *VALUE.get_or_init(|| std::env::var("WS_DIAG303").ok().and_then(|v| v.parse().ok()))
++}
++
++fn env(name: &str, default: f64) -> f64 {
++    std::env::var(name)
++        .ok()
++        .and_then(|v| v.parse().ok())
++        .unwrap_or(default)
++}
++
++#[derive(Default, Clone, Copy)]
++struct Part {
++    rot: DVec3,
++    lag: DVec3,
++}
++
++fn eigenvalues(m: DMat3) -> [f64; 3] {
++    // Symmetric 3×3: Jacobi iterations.
++    let mut a = [
++        [m.x_axis.x, m.y_axis.x, m.z_axis.x],
++        [m.x_axis.y, m.y_axis.y, m.z_axis.y],
++        [m.x_axis.z, m.y_axis.z, m.z_axis.z],
++    ];
++    for _ in 0..50 {
++        let mut off = 0.0;
++        for (p, q) in [(0, 1), (0, 2), (1, 2)] {
++            off += a[p][q] * a[p][q];
++            if a[p][q].abs() < 1e-300 {
++                continue;
++            }
++            let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
++            let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
++            let c = 1.0 / (t * t + 1.0).sqrt();
++            let s = t * c;
++            let mut b = a;
++            for k in 0..3 {
++                b[k][p] = c * a[k][p] - s * a[k][q];
++                b[k][q] = s * a[k][p] + c * a[k][q];
++            }
++            let mut d = b;
++            for k in 0..3 {
++                d[p][k] = c * b[p][k] - s * b[q][k];
++                d[q][k] = s * b[p][k] + c * b[q][k];
++            }
++            a = d;
++        }
++        if off < 1e-30 * (a[0][0].abs() + a[1][1].abs() + a[2][2].abs()).powi(2) {
++            break;
++        }
++    }
++    let mut e = [a[0][0], a[1][1], a[2][2]];
++    e.sort_by(|x, y| x.total_cmp(y));
++    e
++}
++
++impl Simulation {
++    pub(super) fn diag303_capture(&self) -> Option<Capture> {
++        threshold()?;
++        Some(Capture {
++            omega: self.plates.iter().map(|p| p.angular_velocity).collect(),
++            u_old: (0..self.mesh.len() as u32)
++                .map(|cell| self.deformation_velocity_absolute(cell))
++                .collect(),
++        })
++    }
++
++    /// Fastest cell (cm/yr) of every plate by its rotation, by its deformation and by its
++    /// material velocity, and its cell count.
++    fn diag303_speeds(&self) -> Vec<(f64, f64, f64, usize)> {
++        let to_cm = self.params.planet_radius * 100.0 / 1e6;
++        let mut result = vec![(0.0f64, 0.0f64, 0.0f64, 0usize); self.plates.len()];
++        for cell in 0..self.mesh.len() as u32 {
++            let owner = self.owners[cell as usize];
++            let plate = &self.plates[owner.plate as usize];
++            let r = self.mesh.vertex(cell);
++            let rot = plate.angular_velocity.cross(r);
++            let u = plate.rotation * plate.sheet.velocity[owner.local as usize];
++            let e = &mut result[owner.plate as usize];
++            e.0 = e.0.max(rot.length() * to_cm);
++            e.1 = e.1.max(u.length() * to_cm);
++            e.2 = e.2.max((rot + u).length() * to_cm);
++            e.3 += 1;
++        }
++        // The deformation of all active samples, also those no cell shows (as the step's log
++        // line and the check of the speed limit).
++        for (p, plate) in self.plates.iter().enumerate() {
++            for &local in &plate.sheet.active {
++                let u = plate.sheet.velocity[local as usize].length() * to_cm;
++                result[p].1 = result[p].1.max(u);
++            }
++        }
++        result
++    }
++
++    /// Per plate: the fastest cell (cm/yr) of the rigid rotation that fits the material
++    /// velocity of its cells best (least squares), and the median material speed of its cells.
++    fn diag303_fit(&self) -> Vec<(f64, f64)> {
++        let to_cm = self.params.planet_radius * 100.0 / 1e6;
++        let material = self.diag303_material();
++        let n = self.plates.len();
++        let mut m = vec![DMat3::ZERO; n];
++        let mut t = vec![DVec3::ZERO; n];
++        let mut all: Vec<Vec<f64>> = vec![Vec::new(); n];
++        for cell in 0..self.mesh.len() as u32 {
++            let p = self.owners[cell as usize].plate as usize;
++            let r = self.mesh.vertex(cell);
++            m[p] += DMat3::IDENTITY - outer(r, r);
++            t[p] += r.cross(material[cell as usize]);
++            all[p].push(material[cell as usize].length() * to_cm);
++        }
++        let w: Vec<DVec3> = (0..n)
++            .map(|p| (m[p] + DMat3::IDENTITY * 1e-9).inverse() * t[p])
++            .collect();
++        let mut fit = vec![0.0f64; n];
++        for cell in 0..self.mesh.len() as u32 {
++            let p = self.owners[cell as usize].plate as usize;
++            fit[p] = fit[p].max(w[p].cross(self.mesh.vertex(cell)).length() * to_cm);
++        }
++        (0..n)
++            .map(|p| {
++                all[p].sort_by(|a, b| a.total_cmp(b));
++                let median = if all[p].is_empty() {
++                    0.0
++                } else {
++                    all[p][all[p].len() / 2]
++                };
++                (fit[p], median)
++            })
++            .collect()
++    }
++
++    /// The material velocity (rad/Myr, world) of every cell.
++    fn diag303_material(&self) -> Vec<DVec3> {
++        (0..self.mesh.len() as u32)
++            .map(|cell| {
++                let owner = self.owners[cell as usize];
++                let plate = &self.plates[owner.plate as usize];
++                plate.angular_velocity.cross(self.mesh.vertex(cell))
++                    + plate.rotation * plate.sheet.velocity[owner.local as usize]
++            })
++            .collect()
++    }
++
++    /// Runs the diagnostics if the step's rotations or deformation exceed the thresholds.
++    pub(super) fn diag303(&mut self, capture: &Capture, mantle_velocity: &[DVec3], dt: f64) {
++        let Some(limit) = threshold() else {
++            return;
++        };
++        let def_limit = env("WS_DIAG303_DEF", 5.0 * limit);
++        let speeds = self.diag303_speeds();
++        let mut plates: Vec<usize> = (0..self.plates.len())
++            .filter(|&p| speeds[p].0 > limit || speeds[p].1 > def_limit)
++            .collect();
++        if plates.is_empty() {
++            return;
++        }
++        plates.sort_by(|&a, &b| speeds[b].0.total_cmp(&speeds[a].0));
++        plates.truncate(3);
++        tracing::debug!(
++            time = self.time,
++            plates = ?plates,
++            "DIAG303 begin"
++        );
++        for &p in &plates {
++            self.diag303_plate(p, capture, &speeds);
++            self.diag303_sample(p);
++        }
++        // Sweeps only when a plate rotates fast (a fast sample alone is known to stay as it
++        // is): as the step solves them, with the sheet solved to a tight tolerance, and with
++        // the sliver samples attached (the prototype), each from the same state.
++        if plates.iter().any(|&p| speeds[p].0 > limit) {
++            self.diag303_sweeps(&plates, mantle_velocity, dt, "base", None, false);
++            let tight = env("WS_DIAG303_TIGHT", 0.0);
++            if tight > 0.0 {
++                self.diag303_sweeps(&plates, mantle_velocity, dt, "tight", Some(tight), false);
++            }
++            if env("WS_DIAG303_ATTACH", 0.0) > 0.0 && !self.params.sheet.attach_slivers {
++                self.diag303_sweeps(&plates, mantle_velocity, dt, "attach", None, true);
++            }
++        }
++        tracing::debug!(time = self.time, "DIAG303 end");
++    }
++
++    fn diag303_plate(&self, p: usize, capture: &Capture, speeds: &[(f64, f64, f64, usize)]) {
++        let params = &self.params;
++        let radius = params.planet_radius;
++        let mesh = &self.mesh;
++        let cell_count = mesh.len();
++        let cell_area = 4.0 * std::f64::consts::PI * radius * radius / cell_count as f64;
++        let to_ms = radius / SECONDS_PER_MYR;
++        let cm = 100.0 * (SECONDS_PER_MYR / 1e6);
++        let Some(balance) = self.force_balance.as_ref() else {
++            return;
++        };
++        let pu = p as u32;
++        let cells: Vec<u32> = (0..cell_count as u32)
++            .filter(|&c| self.owners[c as usize].plate == pu)
++            .collect();
++        let v_rot = |plate: u32, r: DVec3| capture.omega[plate as usize].cross(r) * to_ms;
++        let u_abs = |cell: u32| capture.u_old[cell as usize] * to_ms;
++
++        // Drag.
++        let mut drag = DMat3::ZERO;
++        let mut mantle = DVec3::ZERO;
++        let mut continental = 0;
++        for &cell in &cells {
++            let r = mesh.vertex(cell);
++            let is_continental = self.surface_crust(cell).is_continental();
++            continental += usize::from(is_continental);
++            let c = self.basal_drag()
++                * if is_continental {
++                    params.continental_drag_factor
++                } else {
++                    1.0
++                }
++                * cell_area;
++            drag += (DMat3::IDENTITY - outer(r, r)) * c;
++            mantle += r.cross(balance.mantle_velocity[cell as usize]) * c;
++        }
++        let drag_reg = drag + DMat3::IDENTITY * (1e-6 * params.basal_drag * cell_area);
++        let drag_torque = -(drag * (capture.omega[p] * to_ms));
++
++        let mut pull = DVec3::ZERO;
++        let mut ridge = DVec3::ZERO;
++        let mut suction = DVec3::ZERO;
++        let mut suction_res = Part::default();
++        let mut slab = Part::default();
++        let mut pair_t = Part::default();
++        let mut rest_t = Part::default();
++        let mut shear = Part::default();
++        let mut nascent = Part::default();
++        let mut collision = Part::default();
++        let mut k_pp = DMat3::ZERO;
++        let implicit = params.sheet.implicit_resistances;
++        let k_shear = 0.5
++            * params.basal_drag
++            * params.boundary_coupling_width
++            * self.boundary_length_per_cell();
++        let (mut trenches, mut collisions, mut ridges, mut diffuse, mut others, mut as_other) =
++            (0, 0, 0, 0, 0, 0);
++        let mut neighbours: Vec<(u32, usize, f64, f64)> = Vec::new();
++        let material_new = |cell: u32| {
++            let owner = self.owners[cell as usize];
++            let plate = &self.plates[owner.plate as usize];
++            (plate.angular_velocity.cross(mesh.vertex(cell))
++                + plate.rotation * plate.sheet.velocity[owner.local as usize])
++                * to_ms
++        };
++        let mut max_du_old = 0.0f64;
++        for (index, b) in balance.boundaries.iter().enumerate() {
++            if b.plate != pu && b.other != pu {
++                continue;
++            }
++            let sign = if b.plate == pu { 1.0 } else { -1.0 };
++            let r = mesh.vertex(b.cell);
++            let n = b.normal;
++            let du = u_abs(b.cell) - u_abs(b.neighbor);
++            max_du_old = max_du_old.max(du.length() * cm);
++            let rel = v_rot(b.plate, r) - v_rot(b.other, r);
++            if b.plate == pu {
++                match b.kind {
++                    BoundaryKind::Trench { .. } => trenches += 1,
++                    BoundaryKind::Collision => collisions += 1,
++                    BoundaryKind::Ridge => ridges += 1,
++                    BoundaryKind::Diffuse => diffuse += 1,
++                    BoundaryKind::Other => others += 1,
++                }
++                let other = b.other;
++                let speed_rot = (capture.omega[other as usize].cross(r) * to_ms).length() * cm;
++                let speed_mat = material_new(b.neighbor).length() * cm;
++                match neighbours.iter_mut().find(|e| e.0 == other) {
++                    Some(e) => {
++                        e.1 += 1;
++                        e.2 += speed_rot;
++                        e.3 += speed_mat;
++                    }
++                    None => neighbours.push((other, 1, speed_rot, speed_mat)),
++                }
++                let force = self.boundary_force(b);
++                match b.kind {
++                    BoundaryKind::Ridge => ridge += r.cross(force),
++                    _ => pull += r.cross(force),
++                }
++            } else {
++                as_other += 1;
++            }
++            if b.other == pu
++                && let Some(s) = self.trench_suction(b)
++            {
++                for (cell, d, force, k) in s.per_cell(mesh) {
++                    let rc = mesh.vertex(cell);
++                    let m = rc.cross(d);
++                    suction += m * force;
++                    if k > 0.0 {
++                        let v = v_rot(pu, rc) - balance.mantle_velocity[cell as usize];
++                        suction_res.rot += m * (-k * v.dot(d));
++                        if implicit {
++                            suction_res.lag += m * (-k * u_abs(cell).dot(d));
++                        }
++                        k_pp += outer(m, m) * k;
++                    }
++                }
++            }
++            let (res, bend) = self.slab_resistances(b);
++            let m = r.cross(n);
++            if b.plate == pu && res > 0.0 {
++                let v = v_rot(pu, r) - balance.mantle_velocity[b.cell as usize];
++                slab.rot += m * (-res * v.dot(n));
++                if implicit {
++                    slab.lag += m * (-res * u_abs(b.cell).dot(n));
++                }
++                k_pp += outer(m, m) * res;
++            }
++            if bend > 0.0 {
++                let pair = balance.bending_pair.get(index).copied().unwrap_or(bend);
++                let rest = bend - pair;
++                pair_t.rot += m * (-pair * rel.dot(n) * sign);
++                if implicit {
++                    pair_t.lag += m * (-pair * du.dot(n) * sign);
++                }
++                k_pp += outer(m, m) * pair;
++                if b.plate == pu && rest > 0.0 {
++                    let v = v_rot(pu, r) - balance.mantle_velocity[b.cell as usize];
++                    rest_t.rot += m * (-rest * v.dot(n));
++                    if implicit {
++                        rest_t.lag += m * (-rest * u_abs(b.cell).dot(n));
++                    }
++                    k_pp += outer(m, m) * rest;
++                }
++            }
++            if k_shear > 0.0 {
++                let d = r.cross(balance.normals[index]);
++                let m = r.cross(d);
++                shear.rot += m * (-k_shear * rel.dot(d) * sign);
++                shear.lag += m * (-k_shear * du.dot(d) * sign);
++                k_pp += outer(m, m) * k_shear;
++            }
++        }
++        // Yielding contacts.
++        let to_m_per_s = |cm_per_yr: f64| cm_per_yr / 100.0 / (SECONDS_PER_MYR / 1e6);
++        let (locked_speed, diffuse_speed) = (
++            to_m_per_s(params.locked_convergence),
++            to_m_per_s(params.diffuse_convergence),
++        );
++        let mut coupling_of = vec![0.0; balance.boundaries.len()];
++        for &(index, k) in &balance.nascent {
++            coupling_of[index] = k;
++        }
++        // (contacts with strength, locked, yielding, open in the balance)
++        let mut counts = (0, 0, 0, 0);
++        // In the balance's state: largest force / strength. After the sheet's solve: largest
++        // linear force / strength in compression and in tension, open contacts that converge
++        // (count and fastest, cm/yr).
++        let (mut tb_ratio, mut new_ratio, mut new_tension) = (0.0f64, 0.0f64, 0.0f64);
++        let (mut over, mut tension_count) = (0, 0);
++        let (mut open_converging, mut open_fastest) = (0, 0.0f64);
++        let mut largest_k = 0.0f64;
++        let mut strength_sum = 0.0;
++        for (index, b) in balance.boundaries.iter().enumerate() {
++            if b.plate != pu && b.other != pu {
++                continue;
++            }
++            let sign = if b.plate == pu { 1.0 } else { -1.0 };
++            let r = mesh.vertex(b.cell);
++            let n = balance.normals[index];
++            let belt = if b.kind == BoundaryKind::Collision {
++                self.belt_resistance(b.cell)
++            } else {
++                0.0
++            };
++            let strength = self.initiation_strength(b) + belt;
++            if strength <= 0.0 {
++                continue;
++            }
++            let lock = if b.kind != BoundaryKind::Collision && self.is_diffuse_contact(b) {
++                diffuse_speed
++            } else {
++                locked_speed
++            };
++            let k = coupling_of[index];
++            let du = u_abs(b.cell) - u_abs(b.neighbor);
++            let rel = v_rot(b.plate, r) - v_rot(b.other, r);
++            let speed_tb = rel.dot(n) + du.dot(n);
++            let speed_new = (material_new(b.cell) - material_new(b.neighbor)).dot(n);
++            counts.0 += 1;
++            strength_sum += strength;
++            largest_k = largest_k.max(k);
++            if k <= 0.0 {
++                counts.3 += 1;
++                if speed_new > lock {
++                    open_converging += 1;
++                    open_fastest = open_fastest.max(speed_new * cm);
++                }
++                continue;
++            }
++            if speed_tb > lock {
++                counts.2 += 1;
++            } else {
++                counts.1 += 1;
++            }
++            tb_ratio = tb_ratio.max(k * speed_tb / strength);
++            let linear = k * speed_new / strength;
++            if linear > 0.0 {
++                new_ratio = new_ratio.max(linear);
++                over += usize::from(linear > 2.0);
++            } else {
++                new_tension = new_tension.max(-linear);
++                tension_count += usize::from(linear < -0.5);
++            }
++            let m = r.cross(n);
++            nascent.rot += m * (-k * rel.dot(n) * sign);
++            nascent.lag += m * (-k * du.dot(n) * sign);
++            k_pp += outer(m, m) * k;
++        }
++        if balance.collision_coupling > 0.0 {
++            for &index in &balance.active_collisions {
++                let b = &balance.boundaries[index];
++                if b.plate != pu {
++                    continue;
++                }
++                let r = mesh.vertex(b.cell);
++                let n = balance.normals[index];
++                let m = r.cross(n);
++                let du = u_abs(b.cell) - u_abs(b.neighbor);
++                let rel = v_rot(b.plate, r) - v_rot(b.other, r);
++                collision.rot += m * (-balance.collision_coupling * rel.dot(n));
++                collision.lag += m * (-balance.collision_coupling * du.dot(n));
++                k_pp += outer(m, m) * balance.collision_coupling;
++            }
++        }
++
++        // The speed (cm/yr) at the plate's fastest cell of the rotation that a torque would
++        // give against the matrix `a`.
++        let speed_of = |a: DMat3, torque: DVec3| {
++            let w = if a.determinant().abs() > 0.0 {
++                a.inverse() * torque
++            } else {
++                DVec3::ZERO
++            };
++            cells
++                .iter()
++                .map(|&c| w.cross(mesh.vertex(c)).length())
++                .fold(0.0, f64::max)
++                * cm
++        };
++        let lag_total = suction_res.lag
++            + slab.lag
++            + pair_t.lag
++            + rest_t.lag
++            + shear.lag
++            + nascent.lag
++            + collision.lag;
++        let rot_total = drag_torque
++            + suction_res.rot
++            + slab.rot
++            + pair_t.rot
++            + rest_t.rot
++            + shear.rot
++            + nascent.rot
++            + collision.rot;
++        let drive = mantle + pull + ridge + suction;
++        let residual = drive + rot_total + lag_total;
++        let full = drag_reg + k_pp;
++        let d = |t: DVec3| speed_of(drag_reg, t);
++        let f = |t: DVec3| speed_of(full, t);
++
++        // The sheet's state of the plate: weak samples and rigid blocks.
++        let plate = &self.plates[p];
++        let has = |local: u32| plate.crust[local as usize].is_some();
++        let samples: Vec<u32> = (0..cell_count as u32).filter(|&l| has(l)).collect();
++        let weak = |local: u32| {
++            let v = plate.sheet.viscosity[local as usize] as f64;
++            let neighbours = mesh.neighbors(local).iter().filter(|&&n| has(n)).count();
++            v < params.sheet.rigid_viscosity && neighbours >= 3
++        };
++        let weak_count = samples.iter().filter(|&&l| weak(l)).count();
++        let mut block = vec![u32::MAX; cell_count];
++        let mut block_sizes = Vec::new();
++        for &first in &samples {
++            if weak(first) || block[first as usize] != u32::MAX {
++                continue;
++            }
++            let id = block_sizes.len() as u32;
++            let mut stack = vec![first];
++            block[first as usize] = id;
++            let mut size = 0;
++            while let Some(l) = stack.pop() {
++                size += 1;
++                for &n in mesh.neighbors(l) {
++                    if has(n) && !weak(n) && block[n as usize] == u32::MAX {
++                        block[n as usize] = id;
++                        stack.push(n);
++                    }
++                }
++            }
++            block_sizes.push(size);
++        }
++        block_sizes.sort_unstable_by(|a, b| b.cmp(a));
++        block_sizes.truncate(6);
++        // The rigid part (drag-weighted) of the old and the new deformation, and what is left.
++        let rigid_fit = |u: &dyn Fn(u32) -> DVec3| {
++            let (mut m, mut t) = (DMat3::ZERO, DVec3::ZERO);
++            for &cell in &cells {
++                let r = mesh.vertex(cell);
++                m += DMat3::IDENTITY - outer(r, r);
++                t += r.cross(u(cell));
++            }
++            let m = m + DMat3::IDENTITY * 1e-9;
++            let w = m.inverse() * t;
++            let fit = cells
++                .iter()
++                .map(|&c| w.cross(mesh.vertex(c)).length())
++                .fold(0.0, f64::max);
++            let rest = cells
++                .iter()
++                .map(|&c| (u(c) - w.cross(mesh.vertex(c))).length())
++                .fold(0.0, f64::max);
++            (fit * cm, rest * cm)
++        };
++        let u_new = |cell: u32| {
++            let owner = self.owners[cell as usize];
++            let plate = &self.plates[owner.plate as usize];
++            plate.rotation * plate.sheet.velocity[owner.local as usize] * to_ms
++        };
++        let old_fit = rigid_fit(&|c| u_abs(c));
++        let new_fit = rigid_fit(&u_new);
++        let tb_material = cells
++            .iter()
++            .map(|&c| (v_rot(pu, mesh.vertex(c)) + u_abs(c)).length())
++            .fold(0.0, f64::max)
++            * cm;
++        let tb_rotation = cells
++            .iter()
++            .map(|&c| v_rot(pu, mesh.vertex(c)).length())
++            .fold(0.0, f64::max)
++            * cm;
++        let neighbours: Vec<String> = neighbours
++            .iter()
++            .map(|&(other, count, rot, mat)| {
++                format!(
++                    "{other}:{}cells/{count}contacts/rot{:.0}/mat{:.0}",
++                    speeds[other as usize].3,
++                    rot / count as f64,
++                    mat / count as f64
++                )
++            })
++            .collect();
++        tracing::debug!(
++            time = self.time,
++            plate = p,
++            cells = cells.len(),
++            continental,
++            trenches,
++            collisions,
++            ridges,
++            diffuse,
++            others,
++            as_other,
++            tb_rotation,
++            tb_material,
++            rotation = speeds[p].0,
++            deformation = speeds[p].1,
++            material = speeds[p].2,
++            max_du_old,
++            neighbours = ?neighbours,
++            "DIAG303 plate"
++        );
++        tracing::debug!(
++            plate = p,
++            drag_eigen = ?eigenvalues(drag_reg),
++            full_eigen = ?eigenvalues(full),
++            mantle = d(mantle),
++            pull = d(pull),
++            ridge = d(ridge),
++            suction = d(suction),
++            drag = d(drag_torque),
++            slab_rot = d(slab.rot + rest_t.rot + suction_res.rot),
++            slab_lag = d(slab.lag + rest_t.lag + suction_res.lag),
++            pair_rot = d(pair_t.rot),
++            pair_lag = d(pair_t.lag),
++            shear_rot = d(shear.rot),
++            shear_lag = d(shear.lag),
++            nascent_rot = d(nascent.rot),
++            nascent_lag = d(nascent.lag),
++            nascent_net = d(nascent.rot + nascent.lag),
++            drive_total = d(drive),
++            lag_total = d(lag_total),
++            residual = d(residual),
++            drive_response = f(drive),
++            lag_response = f(lag_total),
++            "DIAG303 torques (cm/yr at the fastest cell against the drag alone; responses against drag and couplings)"
++        );
++        tracing::debug!(
++            plate = p,
++            contacts = counts.0,
++            locked = counts.1,
++            yielding = counts.2,
++            open = counts.3,
++            strength_over_drag = d(DVec3::X * strength_sum) ,
++            largest_k,
++            tb_force_over_strength = tb_ratio,
++            new_force_over_strength = new_ratio,
++            new_over_2 = over,
++            new_tension_over_strength = new_tension,
++            new_tension_count = tension_count,
++            open_converging,
++            open_fastest,
++            "DIAG303 yielding contacts"
++        );
++        tracing::debug!(
++            plate = p,
++            samples = samples.len(),
++            weak = weak_count,
++            blocks = ?block_sizes,
++            frame = (plate.sheet.frame.length() * cm),
++            old_rigid_fit = old_fit.0,
++            old_rest = old_fit.1,
++            new_rigid_fit = new_fit.0,
++            new_rest = new_fit.1,
++            "DIAG303 sheet"
++        );
++    }
++
++    /// The sample of plate `p` with the fastest deformation: what it is and what acts on it.
++    fn diag303_sample(&self, p: usize) {
++        let params = &self.params;
++        let radius = params.planet_radius;
++        let mesh = &self.mesh;
++        let cell_count = mesh.len();
++        let cell_area = 4.0 * std::f64::consts::PI * radius * radius / cell_count as f64;
++        let to_ms = radius / SECONDS_PER_MYR;
++        let cm = 100.0 * (SECONDS_PER_MYR / 1e6);
++        let plate = &self.plates[p];
++        // The fastest active sample, shown or not.
++        let Some(&local) = plate.sheet.active.iter().max_by(|&&a, &&b| {
++            plate.sheet.velocity[a as usize]
++                .length()
++                .total_cmp(&plate.sheet.velocity[b as usize].length())
++        }) else {
++            return;
++        };
++        let u = plate.sheet.velocity[local as usize].length() * to_ms * cm;
++        if u <= 0.0 {
++            return;
++        }
++        let has = |l: u32| plate.crust[l as usize].is_some();
++        let neighbours_of =
++            |l: u32| mesh.neighbors(l).iter().filter(|&&n| has(n)).count();
++        let weak = |l: u32| {
++            let v = plate.sheet.viscosity[l as usize] as f64;
++            v < params.sheet.rigid_viscosity && neighbours_of(l) >= 3
++        };
++        let same: Vec<u32> = mesh.neighbors(local).iter().copied().filter(|&n| has(n)).collect();
++        let weak_neighbours = same.iter().filter(|&&n| weak(n)).count();
++        // The rigid block of the sample (connected rigid samples), and whether all of its
++        // samples have fewer than three neighbours in the plate (a sliver).
++        let (mut block, mut slivers_only) = (0usize, true);
++        if !weak(local) {
++            let mut seen = HashSet::default();
++            let mut stack = vec![local];
++            seen.insert(local);
++            while let Some(l) = stack.pop() {
++                block += 1;
++                slivers_only &= neighbours_of(l) < 3;
++                for &n in mesh.neighbors(l) {
++                    if has(n) && !weak(n) && seen.insert(n) {
++                        stack.push(n);
++                    }
++                }
++            }
++        }
++        // Cells that show this sample.
++        let shown_cells: Vec<u32> = (0..cell_count as u32)
++            .filter(|&c| {
++                let o = self.owners[c as usize];
++                o.plate == p as u32 && o.local == local
++            })
++            .collect();
++        let shown = shown_cells.len();
++        // The cell at the sample's place, and who owns it.
++        let place = mesh.nearest(plate.rotation * mesh.vertex(local));
++        let cell = shown_cells.first().copied().unwrap_or(place);
++        let place_owner = self.owners[place as usize].plate;
++        let world_same = mesh
++            .neighbors(cell)
++            .iter()
++            .filter(|&&n| self.owners[n as usize].plate == p as u32)
++            .count();
++        let crust = plate.crust[local as usize].expect("active sample");
++        let c = self.basal_drag()
++            * if crust.is_continental() {
++                params.continental_drag_factor
++            } else {
++                1.0
++            }
++            * cell_area;
++        let force = if shown > 0 {
++            let forces = self.cell_forces(&vec![true; self.plates.len()]);
++            shown_cells
++                .iter()
++                .map(|&c| forces[c as usize])
++                .sum::<DVec3>()
++                .length()
++        } else {
++            0.0
++        };
++        let r = mesh.vertex(cell);
++        let mut entries: Vec<String> = Vec::new();
++        if let Some(balance) = self.force_balance.as_ref() {
++            let mut coupling_of = vec![0.0; balance.boundaries.len()];
++            for &(index, k) in &balance.nascent {
++                coupling_of[index] = k;
++            }
++            for (index, b) in balance.boundaries.iter().enumerate() {
++                if !shown_cells.contains(&b.cell) && !shown_cells.contains(&b.neighbor) {
++                    continue;
++                }
++                let (res, bend) = self.slab_resistances(b);
++                let pair = balance.bending_pair.get(index).copied().unwrap_or(bend);
++                let rel = self.material_relative_velocity(b).dot(b.normal) * to_ms * cm;
++                entries.push(format!(
++                    "{}{:?}/other{}/pull{:.2e}/res{:.2e}/bend{:.2e}/pair{:.2e}/nascent{:.2e}/conv{:.1}",
++                    if shown_cells.contains(&b.cell) { "own:" } else { "nbr:" },
++                    b.kind,
++                    if shown_cells.contains(&b.cell) { b.other } else { b.plate },
++                    self.boundary_force(b).length(),
++                    res,
++                    bend,
++                    pair,
++                    coupling_of[index],
++                    rel
++                ));
++            }
++        }
++        tracing::debug!(
++            plate = p,
++            cell,
++            lat = math::asin(r.z).to_degrees(),
++            lon = math::atan2(r.y, r.x).to_degrees(),
++            u,
++            weak = weak(local),
++            viscosity = plate.sheet.viscosity[local as usize],
++            same_plate_neighbours = same.len(),
++            weak_neighbours,
++            block,
++            slivers_only,
++            shown,
++            place_owner,
++            world_same,
++            continental = crust.is_continental(),
++            thickness = crust.thickness,
++            age = crust.age(self.time),
++            front = plate.sheet.front[local as usize],
++            drag = c,
++            force,
++            force_over_drag = force / c * cm,
++            entries = ?entries,
++            "DIAG303 sample"
++        );
++    }
++
++    /// Iterates the torque balance and the sheet within the step and logs how the speeds
++    /// settle; restores the state afterwards.
++    fn diag303_sweeps(
++        &mut self,
++        plates: &[usize],
++        mantle_velocity: &[DVec3],
++        dt: f64,
++        series: &str,
++        tolerance: Option<f64>,
++        attach: bool,
++    ) {
++        let sweeps = env("WS_DIAG303_SWEEPS", 12.0) as usize;
++        if sweeps == 0 {
++            return;
++        }
++        let saved_params = self.params.sheet.clone();
++        if let Some(tolerance) = tolerance {
++            self.params.sheet.tolerance = tolerance;
++            self.params.sheet.max_iterations = 20_000;
++        }
++        if attach {
++            self.params.sheet.attach_slivers = true;
++        }
++        let to_cm = self.params.planet_radius * 100.0 / 1e6;
++        // Save.
++        let saved_plates: Vec<(DVec3, sheet::PlateSheet)> = self
++            .plates
++            .iter()
++            .map(|p| (p.angular_velocity, p.sheet.clone()))
++            .collect();
++        let saved_balance = self.force_balance.clone();
++        let saved_statistics = self.sheet_statistics.clone();
++        let saved_unsettled = self.unsettled_solves;
++        let saved_polarities = self.polarities.clone();
++        let saved_breakup = self.breakup_statistics.clone();
++        let saved_records = self.section_records.clone();
++        let saved_analysis = self.last_section_analysis;
++
++        let mut last = self.diag303_material();
++        let report = |simulation: &Simulation, sweep: usize, last: &mut Vec<DVec3>| {
++            let speeds = simulation.diag303_speeds();
++            let material = simulation.diag303_material();
++            let change = material
++                .iter()
++                .zip(last.iter())
++                .map(|(a, b)| (*a - *b).length())
++                .fold(0.0, f64::max)
++                * to_cm;
++            let mut change_plates = vec![0.0f64; plates.len()];
++            for (cell, (a, b)) in material.iter().zip(last.iter()).enumerate() {
++                let owner = simulation.owners[cell].plate as usize;
++                if let Some(i) = plates.iter().position(|&p| p == owner) {
++                    change_plates[i] = change_plates[i].max((*a - *b).length() * to_cm);
++                }
++            }
++            let all = speeds.iter().fold((0.0f64, 0.0f64, 0.0f64), |m, s| {
++                (m.0.max(s.0), m.1.max(s.1), m.2.max(s.2))
++            });
++            let fit = simulation.diag303_fit();
++            let per_plate: Vec<String> = plates
++                .iter()
++                .zip(&change_plates)
++                .map(|(&p, change)| {
++                    format!(
++                        "{p}:rot{:.1}/def{:.1}/mat{:.1}/fit{:.1}/median{:.1}/change{:.1}",
++                        speeds[p].0, speeds[p].1, speeds[p].2, fit[p].0, fit[p].1, change
++                    )
++                })
++                .collect();
++            let fastest_rotation = (0..speeds.len())
++                .max_by(|&a, &b| speeds[a].0.total_cmp(&speeds[b].0))
++                .map(|p| format!("{p}:{}cells", speeds[p].3))
++                .unwrap_or_default();
++            let fastest_deformation = (0..speeds.len())
++                .max_by(|&a, &b| speeds[a].1.total_cmp(&speeds[b].1))
++                .map(|p| format!("{p}:{}cells", speeds[p].3))
++                .unwrap_or_default();
++            tracing::debug!(
++                series,
++                sweep,
++                rotation = all.0,
++                deformation = all.1,
++                material = all.2,
++                fastest_rotation,
++                fastest_deformation,
++                change,
++                cg = simulation.sheet_statistics.iterations,
++                residual = simulation.sheet_statistics.residual,
++                plates = ?per_plate,
++                "DIAG303 sweep"
++            );
++            *last = material;
++        };
++        report(self, 0, &mut last);
++        let detail = env("WS_DIAG303_DETAIL", 0.0) > 0.0;
++        for sweep in 1..=sweeps {
++            self.update_plate_velocities(mantle_velocity);
++            let capture = self.diag303_capture();
++            self.deform_plates(dt);
++            report(self, sweep, &mut last);
++            // The first plate's balance and contacts at some sweeps.
++            if detail
++                && [1, 2, 3, 5, 10, 20].contains(&sweep)
++                && let (Some(capture), Some(&p)) = (capture.as_ref(), plates.first())
++            {
++                let speeds = self.diag303_speeds();
++                self.diag303_plate(p, capture, &speeds);
++            }
++        }
++        // Restore.
++        for (plate, (omega, sheet)) in self.plates.iter_mut().zip(saved_plates) {
++            plate.angular_velocity = omega;
++            plate.sheet = sheet;
++        }
++        self.force_balance = saved_balance;
++        self.sheet_statistics = saved_statistics;
++        self.unsettled_solves = saved_unsettled;
++        self.polarities = saved_polarities;
++        self.breakup_statistics = saved_breakup;
++        self.section_records = saved_records;
++        self.last_section_analysis = saved_analysis;
++        self.params.sheet = saved_params;
++    }
++}
+diff --git a/src/tectonics/dynamics.rs b/src/tectonics/dynamics.rs
+index 5232790..1fef932 100644
+--- a/src/tectonics/dynamics.rs
++++ b/src/tectonics/dynamics.rs
+@@ -878,7 +878,7 @@ impl Simulation {
+ 
+     /// Whether a boundary cell belongs to a diffuse contact: no segment yet, or a segment that
+     /// has not localised (see [`super::polarity::Segment::localised`]).
+-    fn is_diffuse_contact(&self, boundary: &BoundaryCell) -> bool {
++    pub(super) fn is_diffuse_contact(&self, boundary: &BoundaryCell) -> bool {
+         boundary
+             .segment
+             .and_then(|id| self.polarities.segment(boundary.plate, boundary.other, id))
+diff --git a/src/tectonics/mod.rs b/src/tectonics/mod.rs
+index 5b1decd..d3401b8 100644
+--- a/src/tectonics/mod.rs
++++ b/src/tectonics/mod.rs
+@@ -41,6 +41,7 @@ mod breakup;
+ mod cover;
+ mod crust;
+ mod deformation;
++mod diag303;
+ mod display;
+ mod dynamics;
+ mod eclogite;
+@@ -1457,7 +1458,11 @@ impl Simulation {
+             self.coupling().plume_speed,
+         );
+         self.update_plate_velocities(&mantle_velocity);
++        let diag303 = self.diag303_capture();
+         self.deform_plates(dt);
++        if let Some(capture) = diag303.as_ref() {
++            self.diag303(capture, &mantle_velocity, dt);
++        }
+         // The farthest any cell moves (a small plate turning about a pole inside it moves its
+         // cells much less than its angular speed suggests).
+         let max_angle = (0..self.mesh.len() as u32)
+diff --git a/src/tectonics/sheet.rs b/src/tectonics/sheet.rs
+index 405b4f7..7e43775 100644
+--- a/src/tectonics/sheet.rs
++++ b/src/tectonics/sheet.rs
+@@ -735,7 +735,7 @@ impl Simulation {
+     /// slab pull, slab resistance, shear coupling and the collision and yielding resistances at
+     /// the solved plate velocities; ridge push spread over the young sea floor instead of the
+     /// ridge cells; and the push of thickened continental crust.
+-    fn cell_forces(&self, deforming: &[bool]) -> Vec<DVec3> {
++    pub(super) fn cell_forces(&self, deforming: &[bool]) -> Vec<DVec3> {
+         let params = &self.params;
+         let radius = params.planet_radius;
+         let cell_count = self.mesh.len();

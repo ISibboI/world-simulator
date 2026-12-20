@@ -558,6 +558,10 @@ impl TectonicParams {
                 self.thrust_belt_series = value != 0.0;
                 return Ok(());
             }
+            "events.capture_stalled" => {
+                self.events.capture_stalled = value != 0.0;
+                return Ok(());
+            }
             "collision_orogeny_strain" => {
                 self.collision_orogeny_strain = value != 0.0;
                 return Ok(());
@@ -1504,6 +1508,7 @@ impl Simulation {
             iterations = self.sheet_statistics.iterations,
             residual = self.sheet_statistics.residual,
             weak = self.sheet_statistics.weak_samples,
+            slivers = self.sheet_statistics.slivers,
             "Tectonic step (fastest rotation and deformation in cm/yr)"
         );
         if tracing::enabled!(tracing::Level::DEBUG) {
