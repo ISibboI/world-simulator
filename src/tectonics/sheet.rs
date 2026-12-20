@@ -2418,6 +2418,7 @@ mod tests {
         }
         let mut params = TectonicParams::default();
         params.set("keel.enabled", 1.0).unwrap();
+        params.set("keel.sheet", 1.0).unwrap();
         let simulation = Simulation::new(crate::sphere::SphereMesh::icosphere(3), 4, params, 1);
         for orogenic in [0.0, 0.3, 0.5, 0.86, 1.0] {
             let crust = continent(215e3, orogenic);

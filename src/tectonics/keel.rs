@@ -231,7 +231,8 @@ pub struct KeelParams {
     /// The keel sets the strength (breakup proxy, collision bands, splits, plume melt gate)
     /// instead of [`Crust::craton`].
     pub strength: bool,
-    /// With `strength`: the thin sheet's strength gains the keel's elastic thickness too.
+    /// With `strength`: the thin sheet's strength gains the keel's elastic thickness too (off by
+    /// default: it stiffened fresh collision belts, #274).
     pub sheet: bool,
     /// The keel sets the thickness of the continental lithosphere of the geotherm (#298):
     /// heat flow out of the mantle and the Moho temperature.
@@ -246,13 +247,16 @@ pub struct KeelParams {
 
 impl Default for KeelParams {
     fn default() -> Self {
+        // The evaluation of #274 (`notes/issue-274/results.md`): with shortening alone few
+        // keels form (the census), so the lower plate's residue is thrust under the upper one;
+        // the sheet's gain stiffened fresh belts by 12 points, so it is off.
         Self {
-            enabled: false,
+            enabled: true,
             strength: true,
-            sheet: true,
+            sheet: false,
             heat_flow: true,
             melting: true,
-            underthrust: false,
+            underthrust: true,
         }
     }
 }
@@ -745,7 +749,7 @@ mod tests {
     /// carried but read by nothing (the passive state) the dynamics are those of the keel off.
     #[test]
     fn passive_keel_does_not_change_the_state() {
-        let mut off = simulation(5, &[]);
+        let mut off = simulation(5, &[("keel.enabled", 0.0)]);
         let mut passive = simulation(
             5,
             &[
@@ -753,6 +757,7 @@ mod tests {
                 ("keel.strength", 0.0),
                 ("keel.heat_flow", 0.0),
                 ("keel.melting", 0.0),
+                ("keel.underthrust", 0.0),
             ],
         );
         let state = |simulation: &Simulation| {
@@ -796,10 +801,14 @@ mod tests {
     #[test]
     fn the_keel_parser_sets_every_switch() {
         let mut params = KeelParams::default();
-        assert!(!params.enabled && !params.strength() && !params.melting());
+        assert!(params.strength() && params.heat_flow() && params.melting());
+        assert!(params.underthrust() && !params.sheet());
+        params.set("enabled", 0.0).unwrap();
+        assert!(!params.strength() && !params.melting() && !params.underthrust());
         params.set("enabled", 1.0).unwrap();
-        assert!(params.strength() && params.sheet() && params.heat_flow() && params.melting());
-        assert!(!params.underthrust());
+        params.set("sheet", 1.0).unwrap();
+        assert!(params.sheet());
+        params.set("underthrust", 0.0).unwrap();
         for name in ["strength", "sheet", "heat_flow", "melting"] {
             params.set(name, 0.0).unwrap();
         }

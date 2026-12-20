@@ -3294,6 +3294,8 @@ mod tests {
     #[test]
     fn weak_belts_take_up_more_of_a_collision() {
         let mut simulation = banded_continent();
+        // The prescribed keel of the fixture (#256), not the carried one (#274).
+        simulation.params.keel.enabled = false;
         let cell = 100u32;
         let rings = rings_from(&simulation, cell);
         let in_ring_2: Vec<u32> = (0..simulation.mesh.len() as u32)

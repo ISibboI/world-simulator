@@ -930,6 +930,8 @@ mod tests {
         // shorter detours than a belt.
         let continent = |half_width: f64, orogenic: f64| {
             let mut simulation = banded_ocean(75f64.to_radians());
+            // The prescribed keel of the fixture (#256), not the carried one (#274).
+            simulation.params.keel.enabled = false;
             let band_normal = DVec3::new(
                 -math::sin(75f64.to_radians()),
                 math::cos(75f64.to_radians()),
