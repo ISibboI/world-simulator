@@ -224,9 +224,9 @@ impl LayeredMantle<'_> {
     /// boundary deflections it drives relative to that of the same mass at the surface
     /// (Richards & Hager 1984; Hager & Clayton 1989). The surface and the CMB deflect relative to
     /// the perturbed equipotentials (their own deflections' potential included), with the
-    /// density jumps [`MANTLE_DENSITY`] (dry surface, as everywhere in the mantle code) and
-    /// [`CMB_DENSITY_JUMP`], the mean density [`MEAN_DENSITY`] and gravity constant with depth
-    /// (as in the propagator). Without self-gravitation it would be
+    /// density jumps [`MANTLE_DENSITY`](crate::isostasy::MANTLE_DENSITY) (dry surface, as
+    /// everywhere in the mantle code) and [`CMB_DENSITY_JUMP`], the mean density
+    /// [`MEAN_DENSITY`] and gravity constant with depth (as in the propagator). Without self-gravitation it would be
     /// `r^l − K_s − K_c r_c^l`. Negative through most of the mantle at low degrees: a sunken slab
     /// is a geoid low there, because the surface and CMB deflections it drives outweigh its own
     /// mass. Reference implementation: `notes/issue-219/diag/kernels2.py` (`geoid_sg`).
