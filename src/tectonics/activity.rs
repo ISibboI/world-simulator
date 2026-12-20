@@ -485,7 +485,12 @@ impl Simulation {
                 // km³/Myr → m³/yr.
                 let volume = volcanism.tail_volume_flux
                     * plume.flux()
-                    * super::volcanism::lid_factor(volcanism, crust, time)
+                    * super::volcanism::lid_factor(
+                        volcanism,
+                        crust,
+                        time,
+                        self.params.keel.melting(),
+                    )
                     * 1e3;
                 if volume > 0.0 {
                     let erupted = if crust.is_continental_origin() {

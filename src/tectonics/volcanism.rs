@@ -29,6 +29,7 @@ use glam::DVec3;
 use rand::rngs::ChaCha8Rng;
 use rand::{Rng, RngExt};
 
+use super::keel::{self, Keel, KeelSource};
 use super::ledger::Term;
 use super::*;
 
@@ -144,10 +145,16 @@ impl VolcanismParams {
 
 /// Thickness (m) of the lithosphere below `crust` at the simulated time `time` (Myr): fixed
 /// for lithosphere of continental origin, `2.32 √(κ t)` of the age since it formed (not the
-/// plume-reset strength age) up to [`VolcanismParams::max_oceanic_lid`] otherwise.
-pub fn lid_thickness(params: &VolcanismParams, crust: &Crust, time: f64) -> f64 {
+/// plume-reset strength age) up to [`VolcanismParams::max_oceanic_lid`] otherwise. With `keel`
+/// (`keel.melting`, #274) continental lithosphere is at least as thick as its keel's
+/// ([`keel::lithosphere`]).
+pub fn lid_thickness(params: &VolcanismParams, crust: &Crust, time: f64, keel: bool) -> f64 {
     if crust.is_continental_origin() {
-        params.continental_lid
+        if keel {
+            params.continental_lid.max(keel::lithosphere(crust))
+        } else {
+            params.continental_lid
+        }
     } else {
         let age = crust.age(time).max(0.0) * SECONDS_PER_MYR;
         (2.32 * (THERMAL_DIFFUSIVITY * age).sqrt()).min(params.max_oceanic_lid)
@@ -157,8 +164,8 @@ pub fn lid_thickness(params: &VolcanismParams, crust: &Crust, time: f64) -> f64 
 /// How much a plume melts below `crust` relative to below no lid (0 to 1): `((Z − z_L) / Z)²`
 /// with the melting depth `Z` and the lid thickness `z_L`. The melt column and its mean melt
 /// fraction both grow with `Z − z_L` (White & McKenzie 1989; Ellam 1992).
-pub fn lid_factor(params: &VolcanismParams, crust: &Crust, time: f64) -> f64 {
-    let column = (params.melting_depth - lid_thickness(params, crust, time)).max(0.0);
+pub fn lid_factor(params: &VolcanismParams, crust: &Crust, time: f64, keel: bool) -> f64 {
+    let column = (params.melting_depth - lid_thickness(params, crust, time, keel)).max(0.0);
     let fraction = (column / params.melting_depth).min(1.0);
     fraction * fraction
 }
@@ -245,7 +252,7 @@ impl Simulation {
         for plume in &plumes {
             let centre = self.mesh.nearest(plume.position);
             let crust = self.surface_crust(centre);
-            let lid = lid_factor(&params, &crust, self.time);
+            let lid = lid_factor(&params, &crust, self.time, self.params.keel.melting());
             let born_before = plume.age - dt;
             if born_before < params.lip_age && plume.age >= params.lip_age {
                 let strength = if mean_peak > 0.0 {
@@ -355,6 +362,10 @@ impl Simulation {
             samples: samples.len(),
             ..Emplacement::default()
         };
+        // The plume's melt leaves residue in the lithosphere (#274).
+        let keel = self.params.keel.enabled;
+        let potential = self.mantle_temperature();
+        let mut residue = Keel::NONE;
         for (owner, weight) in samples {
             let crust = self.plates[owner.plate as usize].crust[owner.local as usize]
                 .as_mut()
@@ -384,6 +395,14 @@ impl Simulation {
             );
             result.mass += crust.mass() - before;
             result.peak_thickness = result.peak_thickness.max(thickness);
+            if keel {
+                let added = Keel::of_melt(crust.mass() - before, potential);
+                crust.keel += added;
+                residue += added;
+            }
+        }
+        if keel {
+            self.book_keel(KeelSource::Plume, residue);
         }
         result
     }
@@ -412,6 +431,7 @@ mod tests {
             orogeny: NO_OROGENY,
             orogenic: 0.0,
             craton: 0.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -427,19 +447,56 @@ mod tests {
         }
     }
 
+    /// With `keel.melting` (#274) plumes melt less under a keel's lid and not at all where it
+    /// reaches the melting depth; without a keel, or off, the fixed continental lid.
+    #[test]
+    fn plumes_and_rifts_do_not_melt_under_a_keel() {
+        let params = VolcanismParams::default();
+        let with = |keel: f64| Crust {
+            keel: Keel {
+                thickness: keel,
+                melt: 0.0,
+                initial: 0.0,
+            },
+            ..continental()
+        };
+        let fertile = lid_factor(&params, &with(60e3), 0.0, true);
+        assert_eq!(fertile, lid_factor(&params, &continental(), 0.0, false));
+        assert!(lid_factor(&params, &with(120e3), 0.0, true) < fertile);
+        assert_eq!(lid_factor(&params, &with(200e3), 0.0, true), 0.0);
+        assert_eq!(lid_factor(&params, &with(200e3), 0.0, false), fertile);
+        // Rifts: a stretched keel melts less than fertile lithosphere stretched alike, and
+        // leaves residue.
+        let mut simulation = simulation(1);
+        simulation.params.keel.enabled = true;
+        let mut melting = simulation.melting().expect("underplating on");
+        let rift = |melting: &mut super::super::underplating::Melting, keel: f64| {
+            let mut crust = with(keel);
+            crust.thickness = 20e3;
+            melting.rift(&mut crust, 40e3, 20e3)
+        };
+        let fertile = rift(&mut melting, 60e3);
+        assert!(fertile > 0.0);
+        assert!(rift(&mut melting, 140e3) < fertile);
+        assert!(melting.keel_rift.thickness > 0.0);
+        simulation.params.keel.melting = false;
+        let mut off = simulation.melting().expect("underplating on");
+        assert_eq!(rift(&mut off, 140e3), fertile);
+    }
+
     #[test]
     fn lid_factor_falls_with_age_and_is_smallest_under_continents() {
         let params = VolcanismParams::default();
         let factors: Vec<f64> = [0.5, 5.0, 25.0, 60.0, 150.0]
             .iter()
-            .map(|&age| lid_factor(&params, &oceanic(age), 0.0))
+            .map(|&age| lid_factor(&params, &oceanic(age), 0.0, false))
             .collect();
         assert!(
             factors.windows(2).all(|pair| pair[0] >= pair[1]),
             "{factors:?}"
         );
         assert!(factors.iter().all(|&f| (0.0..=1.0).contains(&f)));
-        let continent = lid_factor(&params, &continental(), 0.0);
+        let continent = lid_factor(&params, &continental(), 0.0, false);
         assert!(continent < factors[4] && continent > 0.0, "{continent}");
         // Old ocean ~0.22, continent ~0.08.
         assert!((factors[4] - 0.22).abs() < 0.02, "{}", factors[4]);

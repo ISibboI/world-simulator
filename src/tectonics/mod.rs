@@ -46,6 +46,7 @@ mod dynamics;
 mod eclogite;
 mod events;
 mod generation;
+mod keel;
 mod kernels;
 mod layers;
 mod ledger;
@@ -73,6 +74,7 @@ pub use events::{
     EventCounts, PLUME_SPLIT_DISTANCES, PlateEventParams, SplitCause, WEAK_BELT_THRESHOLD,
 };
 pub use generation::InitialConfiguration;
+pub use keel::{Keel, KeelFlows, KeelParams};
 pub use layers::{Layers, MAX_LAYERS, Merging, Placement, take_merge_counts};
 pub use ledger::{Alteration, AlteredCarbonFlows, CarbonateFlows, MarbleFlows, MassLedger};
 pub use lithosphere::LithosphereParams;
@@ -398,6 +400,8 @@ pub struct TectonicParams {
     pub thermal: ThermalParams,
     /// How the plates respond to the mantle temperature (see [`lithosphere`], #208 step 2).
     pub lithosphere: LithosphereParams,
+    /// Cratonic keels that form during the run (see [`keel`], #274).
+    pub keel: KeelParams,
     /// How plates are matched to cells.
     pub matching: MatchingParams,
     /// Rifting, subduction initiation and suturing.
@@ -506,6 +510,7 @@ impl Default for TectonicParams {
             underplating: UnderplatingParams::default(),
             thermal: ThermalParams::default(),
             lithosphere: LithosphereParams::default(),
+            keel: KeelParams::default(),
             matching: MatchingParams::default(),
             events: PlateEventParams::default(),
             polarity_memory: 20.0,
@@ -548,6 +553,9 @@ impl TectonicParams {
         }
         if let Some(name) = name.strip_prefix("lithosphere.") {
             return self.lithosphere.set(name, value);
+        }
+        if let Some(name) = name.strip_prefix("keel.") {
+            return self.keel.set(name, value);
         }
         let field = match name {
             "matching.distinct" => {
@@ -1004,6 +1012,8 @@ pub struct Simulation {
     event_counts: EventCounts,
     /// Where crust mass came from and went to.
     ledger: MassLedger,
+    /// The books of the keels' residue (#274).
+    keel_flows: KeelFlows,
     /// How plates were matched to cells.
     matching_statistics: MatchingStatistics,
     matching_scratch: matching::MatchingScratch,
@@ -1201,6 +1211,7 @@ impl Simulation {
                     orogeny: NO_OROGENY,
                     orogenic: weak_zones::initial_thermotectonic_deficit(craton_term[cell]),
                     craton: craton_term[cell],
+                    keel: crate::tectonics::keel::Keel::NONE,
                     rifted: 0.0,
                     reheated: NO_REHEATING,
                     cohort: Cohort::NONE,
@@ -1283,6 +1294,7 @@ impl Simulation {
             trench_sediment: TrenchSediment::default(),
             event_counts: EventCounts::default(),
             ledger: MassLedger::default(),
+            keel_flows: KeelFlows::default(),
             matching_statistics: MatchingStatistics::default(),
             matching_scratch: matching::MatchingScratch::default(),
             rng: owned_rng,
@@ -1331,6 +1343,8 @@ impl Simulation {
         for (pair, overriding) in initial_subduction {
             simulation.seed_subduction(pair, overriding, max_slab_length);
         }
+        // The keels first: the initial heat flow reads them (#274).
+        simulation.set_initial_keels();
         simulation.start_thermal();
         simulation
     }
@@ -1801,6 +1815,8 @@ impl Simulation {
         // Thick mafic lower crust turns to eclogite and founders (#228); the Moho temperature
         // follows its steady value with a lag, and hot bases melt (#267).
         self.founder_eclogite(dt);
+        // Residue below the cratonic limit erodes (#274).
+        self.cap_keels();
         let after_deep = self.felsic_and_sediment();
         let deep = &mut self.material_budget.deep;
         deep.0 += after_deep.0 - before_deep.0;
@@ -3856,6 +3872,7 @@ mod tests {
             orogeny: NO_OROGENY,
             orogenic: 0.0,
             craton: 0.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -3889,6 +3906,7 @@ mod tests {
                         orogeny: NO_OROGENY,
                         orogenic: 0.0,
                         craton: 0.0,
+                        keel: crate::tectonics::keel::Keel::NONE,
                         rifted: 0.0,
                         reheated: NO_REHEATING,
                         cohort: Cohort::NONE,
@@ -3926,6 +3944,7 @@ mod tests {
                     orogeny: NO_OROGENY,
                     orogenic: 0.0,
                     craton: 0.0,
+                    keel: crate::tectonics::keel::Keel::NONE,
                     rifted: 0.0,
                     reheated: NO_REHEATING,
                     cohort: Cohort::NONE,
@@ -3951,6 +3970,7 @@ mod tests {
             orogeny: NO_OROGENY,
             orogenic: 0.0,
             craton: 0.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -3980,6 +4000,7 @@ mod tests {
                 orogeny: NO_OROGENY,
                 orogenic: 0.0,
                 craton: 0.0,
+                keel: crate::tectonics::keel::Keel::NONE,
                 rifted: 0.0,
                 reheated: NO_REHEATING,
                 cohort: Cohort::NONE,
@@ -4018,6 +4039,7 @@ mod tests {
             orogeny: NO_OROGENY,
             orogenic: 0.0,
             craton: 0.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,

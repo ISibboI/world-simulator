@@ -473,6 +473,8 @@ struct Mixture {
     orogenic: f64,
     rifted: f64,
     craton: f64,
+    /// The residue of mantle melting (#274): extensive, summed by share (unnormalised).
+    keel: Keel,
     orogeny: f64,
     reheated: f64,
     /// Thermal uplift fractions of the contributors' lithosphere times their area (the share of
@@ -522,6 +524,7 @@ impl Mixture {
         self.orogenic += mass * crust.orogenic;
         self.rifted += mass * crust.rifted;
         self.craton += mass * crust.craton;
+        self.keel += crust.keel * share;
         self.orogeny = self.orogeny.max(crust.orogeny);
         self.reheated = self.reheated.max(crust.reheated);
         self.heat += share * thermal_fraction(crust.age(time));
@@ -560,6 +563,7 @@ impl Mixture {
             orogeny: NO_OROGENY,
             orogenic: 0.0,
             craton: 0.0,
+            keel: self.keel,
             rifted: 0.0,
             reheated: self.reheated,
             cohort: if self.sediment > 0.0 {
@@ -585,12 +589,32 @@ impl Mixture {
     }
 }
 
-/// Scales a column to the share `share` of itself (thickness and sediment; the rest is
-/// unchanged).
+/// The gain of the thin sheet's strength of continental `crust` by its keel (#274): the ratio
+/// of the continental strength ([`super::weak_zones::continental_strength`]) with the carried
+/// keel ([`super::keel::carried_craton`]) to that without one, at the same deficit and with
+/// crust of the reference thickness. 1 without a keel (dry base no deeper than the plate) and
+/// at a deficit of 1 (both lids are the hot one); up to 2 near a deficit of 0.5 on a full keel;
+/// 1.59 healed, where the elastic thickness saturates at old ocean's.
+pub(super) fn keel_gain(crust: &Crust) -> f64 {
+    let reference = deformation::REFERENCE_THICKNESS;
+    let fertile = super::weak_zones::continental_strength(crust.orogenic, 0.0, reference);
+    if fertile <= 0.0 {
+        return 1.0;
+    }
+    super::weak_zones::continental_strength(
+        crust.orogenic,
+        super::keel::carried_craton(crust),
+        reference,
+    ) / fertile
+}
+
+/// Scales a column to the share `share` of itself (thickness, sediment and the residue below
+/// it; the rest is unchanged).
 fn scaled(crust: &Crust, share: f64) -> Crust {
     Crust {
         thickness: crust.thickness * share,
         sediment: crust.sediment * share,
+        keel: crust.keel * share,
         ..*crust
     }
 }
@@ -677,6 +701,11 @@ impl Simulation {
         .max(super::weak_zones::MIN_STRENGTH);
         if crust.is_continental_origin() {
             strength *= self.params.sheet.continental_strength;
+            if self.params.keel.sheet() {
+                // The keel's elastic thickness (#274): the gain against fertile lithosphere at
+                // the same deficit and with normal crust; 1 without a keel and on fresh belts.
+                strength = (strength * keel_gain(crust)).min(1.0);
+            }
             let thickness = crust.thickness.max(1.0);
             let reference = deformation::REFERENCE_THICKNESS;
             if thickness > reference {
@@ -2309,6 +2338,104 @@ mod tests {
         mixture.add(&new_oceanic_crust(time - 400.0), 0.5, time);
         mixture.add(&new_oceanic_crust(time - 450.0), 0.5, time);
         assert!(mixture.crust(time).age(time) <= 450.0);
+    }
+
+    /// The residue of mantle melting (#274) is extensive: mixtures sum it by share, so that
+    /// converging columns thicken it with their crust and the transport conserves it; a
+    /// column split by a moving front keeps it in its two parts.
+    #[test]
+    fn sheet_transport_conserves_the_keel() {
+        let time = 100.0;
+        let keel = |thickness: f64| Keel {
+            thickness,
+            melt: 0.2 * thickness * crate::isostasy::MANTLE_DENSITY,
+            initial: 0.5 * thickness,
+        };
+        let a = Crust {
+            keel: keel(100e3),
+            ..new_oceanic_crust(time - 20.0)
+        };
+        let b = Crust {
+            keel: keel(60e3),
+            ..new_oceanic_crust(time - 50.0)
+        };
+        let mut mixture = Mixture::new(Merging::composition(2));
+        mixture.add(&a, 1.0, time);
+        mixture.add(&b, 0.5, time);
+        let mixed = mixture.crust(time);
+        assert_eq!(mixed.keel, a.keel + b.keel * 0.5);
+        // Converging: the column takes half of its neighbour, crust and residue alike.
+        let mut mixture = Mixture::new(Merging::composition(2));
+        mixture.add(&a, 1.0, time);
+        mixture.add(&a, 0.5, time);
+        let thickened = mixture.crust(time);
+        let crust_factor = thickened.thickness / a.thickness;
+        let keel_factor = thickened.keel.thickness / a.keel.thickness;
+        assert!((crust_factor - 1.5).abs() < 1e-12 && (keel_factor - 1.5).abs() < 1e-12);
+        let (outer, inner) = (scaled(&a, 0.3), scaled(&a, 0.7));
+        let sum = outer.keel + inner.keel;
+        assert!((sum.thickness - a.keel.thickness).abs() < 1e-9);
+        assert!((sum.melt - a.keel.melt).abs() < 1e-6);
+        assert!((sum.initial - a.keel.initial).abs() < 1e-9);
+    }
+
+    /// The keel's gain of the sheet's strength (#274): 1 without a keel and on fresh belts,
+    /// growing with the keel, the values of the plan's table for a full keel, and the strength
+    /// at most 1.
+    #[test]
+    fn the_gain_is_one_without_a_keel_and_on_fresh_belts() {
+        let continent = |keel: f64, orogenic: f64| {
+            let mut crust = new_oceanic_crust(-1000.0);
+            crust.thickness = 35e3;
+            crust.density = crate::isostasy::CONTINENTAL_DENSITY;
+            crust.layers = super::super::layers::Layers::continental([0.5; 3]);
+            crust.orogenic = orogenic;
+            crust.keel = Keel {
+                thickness: keel,
+                melt: 0.0,
+                initial: 0.0,
+            };
+            crust
+        };
+        assert_eq!(keel_gain(&continent(60e3, 0.3)), 1.0);
+        assert_eq!(keel_gain(&continent(75e3, 0.0)), 1.0);
+        assert!((keel_gain(&continent(215e3, 1.0)) - 1.0).abs() < 1e-12);
+        let mut last = 1.0;
+        for keel in [90e3, 120e3, 150e3, 180e3, 215e3] {
+            let gain = keel_gain(&continent(keel, 0.5));
+            assert!(gain >= last, "{keel}: {gain}");
+            last = gain;
+        }
+        for (orogenic, expected) in [
+            (0.86, 1.32),
+            (0.7, 1.75),
+            (0.5, 2.0),
+            (0.3, 1.94),
+            (0.0, 1.59),
+        ] {
+            let gain = keel_gain(&continent(215e3, orogenic));
+            assert!((gain - expected).abs() < 0.02, "{orogenic}: {gain}");
+        }
+        let mut params = TectonicParams::default();
+        params.set("keel.enabled", 1.0).unwrap();
+        params.set("keel.sheet", 1.0).unwrap();
+        let simulation = Simulation::new(crate::sphere::SphereMesh::icosphere(3), 4, params, 1);
+        for orogenic in [0.0, 0.3, 0.5, 0.86, 1.0] {
+            let crust = continent(215e3, orogenic);
+            let strength = simulation.sheet_strength(&crust);
+            assert!(strength <= 1.0, "{strength}");
+            let mut off = simulation.params.clone();
+            off.keel.sheet = false;
+            assert!(
+                strength
+                    >= 0.999 * {
+                        let mut s =
+                            Simulation::new(crate::sphere::SphereMesh::icosphere(3), 4, off, 1);
+                        s.time = simulation.time;
+                        s.sheet_strength(&crust)
+                    }
+            );
+        }
     }
 
     /// Crustal flow mixing continental crust into a sample of sea floor (#248): the thermal

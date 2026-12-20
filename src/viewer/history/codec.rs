@@ -2,8 +2,8 @@
 //! encoding of a frame as a keyframe or as the difference to the previous one, compressed with
 //! lz4 ([`encode`], [`decode`]).
 //!
-//! Each attribute of [`CellInfo`] becomes a channel of 1 or 2 bytes per cell (74 bytes per cell
-//! instead of 200, see [`CHANNELS`]). A 2-byte channel is stored as two planes, the low bytes of
+//! Each attribute of [`CellInfo`] becomes a channel of 1 or 2 bytes per cell (76 bytes per cell
+//! instead of 204, see [`CHANNELS`]). A 2-byte channel is stored as two planes, the low bytes of
 //! all cells and then the high bytes, so that the high bytes, which rarely change, form long runs.
 //! A delta frame is the byte-wise difference (wrapping) of its planes to those of the previous
 //! frame: zero where nothing changed. lz4 then compresses the runs.
@@ -53,7 +53,7 @@ impl Code {
 
 /// The channels in the order of the planes: the attributes of [`CellInfo`] in its order, except
 /// the melt term of the strength (#216), which follows the sea-floor age.
-const CHANNELS: [Code; 50] = [
+const CHANNELS: [Code; 51] = [
     // Elevation: 1 m, ±32 km.
     Code::Signed(1.0),
     // Crust thickness: 10 m, up to 655 km.
@@ -156,6 +156,8 @@ const CHANNELS: [Code; 50] = [
     Code::Share,
     // Felsic heat production of the bottom crust layer (#278): 0.001 µW/m³, up to 65.
     Code::Unsigned(0.001),
+    // Depth of the dry lithosphere's base (#274): 10 m, up to 655 km, as the crust thickness.
+    Code::Unsigned(10.0),
 ];
 
 /// The channels of the integer attributes: plate, flags, drainage and climate class.
@@ -241,6 +243,7 @@ fn attributes(cell: &CellInfo) -> [f32; CHANNELS.len()] {
         cell.bottom_depletion,
         cell.bottom_restite,
         cell.bottom_heat,
+        cell.dry_base,
     ]
 }
 
@@ -470,6 +473,7 @@ impl Planes {
                     bottom_depletion: value(47),
                     bottom_restite: value(48),
                     bottom_heat: value(49),
+                    dry_base: value(50),
                 }
             })
             .collect()
@@ -496,8 +500,8 @@ pub struct State {
 /// Version of the format, the first byte of every frame (21: channel 7 holds the continental
 /// strength term of #214 instead of the thinning term; 22: channel 43, the melt term of #216;
 /// 23: channels 44–48, the crust layers and the Moho temperature of #267; 24: channel 49, the
-/// bottom layer's heat production of #278).
-const VERSION: u8 = 24;
+/// bottom layer's heat production of #278; 25: channel 50, the dry lithosphere's base of #274).
+const VERSION: u8 = 25;
 /// Bytes per plate: its rotation (angular velocity), id and orientation.
 pub const PLATE_BYTES: usize = 32;
 /// Bytes before the compressed part: version, kind, time, cells, plates and the global state
@@ -749,6 +753,11 @@ mod tests {
             } else {
                 300.0 + 1.3 * x
             },
+            dry_base: if index.is_multiple_of(5) {
+                f32::NAN
+            } else {
+                (x * 731.0) % 300e3
+            },
         }
     }
 
@@ -780,6 +789,7 @@ mod tests {
             (original.bottom_restite, decoded.bottom_restite, 0.5 / 254.0),
             (original.bottom_heat, decoded.bottom_heat, 0.0005),
             (original.moho_temperature, decoded.moho_temperature, 0.25),
+            (original.dry_base, decoded.dry_base, 5.0),
             (original.sediment, decoded.sediment, 0.5),
             (original.orogenic, decoded.orogenic, 0.5 / 254.0),
             (original.rifted, decoded.rifted, 0.5 / 254.0),
@@ -920,7 +930,7 @@ mod tests {
         for (original, decoded) in original.iter().zip(&decoded) {
             assert_close(original, decoded);
         }
-        assert_eq!(BYTES_PER_CELL, 74);
+        assert_eq!(BYTES_PER_CELL, 76);
     }
 
     #[test]

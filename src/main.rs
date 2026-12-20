@@ -1681,6 +1681,9 @@ fn snapshot(
         statistics.metamorphosed.0 + statistics.metamorphosed.1,
         statistics.metamorphosed.1,
     );
+    if let Some(keels) = simulation.keel_summary() {
+        info!("    {keels}");
+    }
     let sheet = simulation.sheet_statistics();
     info!(
         "    deformation: strain rate ≥ 1e-16/s {:.1}% of the surface (continental {:.1}%, {:.1}% of \
@@ -2675,7 +2678,8 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
              lon,t_annual,t_jan,t_jul,evap,p_jan,p_jul,orogeny,dyn,orogenic,rifted,strength_age,strength,ocean,strain,dil,u_east,u_north,lake,lake_evap,lake_air,sample,drain,ice,\
              regolith,bare,production,bed_erosion,carbonate,carb_dep,floor_age,top_felsic,bottom_felsic,\
              upper_share,layers,moho_t,sed_mafic,bottom_share,bottom_depl,bottom_restite,layer_parts,\
-             craton,heat_flow,excess_melt,layer_heat,sed_hp"
+             craton,heat_flow,excess_melt,layer_heat,sed_hp,keel,keel_melt,keel_initial,eff_craton,\
+             sheet_strength"
     )?;
     for cell in 0..cell_count {
         let crust = simulation.surface_crust(cell);
@@ -2703,7 +2707,7 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
             "{cell},{:.3},{e:.1},{:.1},{:.1},{:.1},{:.1},{:.3},{:.1},{class},{},{:.1},{},{},{:.4},{:.4e},\
              {:.3},{:.2},{:.2},{:.2},{:.4},{:.4},{:.4},{},{:.1},{:.3},{:.3},{:.1},{:.3},{},{:.3e},{:.3e},\
              {:.3},{:.3},{:.1},{:.4},{:.4},{},{:.1},{:.3},{:.3},{:.3},{:.3e},{:.3e},{:.4},{:.3},{},\
-             {:.4},{:.4},{:.4},{},{:.1},{:.4},{:.4},{:.4},{:.4},{},{:.3},{:.4},{:.4},{},{:.4}",
+             {:.4},{:.4},{:.4},{},{:.1},{:.4},{:.4},{:.4},{:.4},{},{:.3},{:.4},{:.4},{},{:.4},{:.1},{:.4e},{:.1},{:.4},{:.4}",
             math::asin(mesh.vertex(cell).z).to_degrees(),
             crust.sediment,
             isostasy::sediment_bulk_thickness(crust.sediment),
@@ -2791,6 +2795,12 @@ fn write_cell_dump(planet: &Planet, path: &std::path::Path) -> anyhow::Result<()
             } else {
                 0.0
             },
+            // The keel's residue (#274; 0 without `keel.enabled`).
+            crust.keel.thickness,
+            crust.keel.melt,
+            crust.keel.initial,
+            simulation.effective_craton(&crust),
+            simulation.sheet_strength_at(cell),
         )?;
     }
     file.flush()?;

@@ -2,7 +2,7 @@
 //!
 //! Two sources of basalt that the model's mantle makes but did not add to the crust before:
 //!
-//! - **Rifts** ([`Melting::rift_melt`]): stretching lithosphere by β lifts its base from `L` to
+//! - **Rifts** ([`Melting::rift`]): stretching lithosphere by β lifts its base from `L` to
 //!   `L/β`, and the asthenosphere melts by decompression once it rises above the depth `z_s` at
 //!   which it starts to melt (McKenzie & Bickle 1988; White & McKenzie 1989). The melt of a
 //!   column whose top rises to `L` is `M(L) = h_r ((z_s − L)/z_s)²` (a ridge for `L` = 0), the
@@ -32,6 +32,7 @@
 
 use super::crust::{normal_ridge_thickness, ridge_crust_density};
 use super::eclogite::{REFERENCE_MANTLE_TEMPERATURE, latent_moho_change};
+use super::keel::{self, Keel, KeelSource};
 use super::weak_zones::REFERENCE_CONTINENTAL_THICKNESS;
 use super::*;
 use crate::isostasy::MANTLE_DENSITY;
@@ -122,6 +123,15 @@ pub(super) struct Melting {
     pub added_rift: f64,
     pub added_delamination: f64,
     pub heat: f64,
+    /// Whether the melts leave residue in the lithosphere (`keel.enabled`, #274), at the mantle
+    /// potential temperature `potential` (°C), and what they left so far (summed over samples).
+    pub keel: bool,
+    pub potential: f64,
+    pub keel_rift: Keel,
+    pub keel_delamination: Keel,
+    /// Whether continental lithosphere melts below its keel's lid where it is thicker than
+    /// [`Melting::lid`] (`keel.melting`, #274).
+    pub keel_lid: bool,
 }
 
 impl Melting {
@@ -136,12 +146,31 @@ impl Melting {
 
     /// Melt mass (kg/m²) of stretching continental lithosphere whose crust thins from `before`
     /// to `after` m (see the module documentation); 0 if the rift source is off.
+    #[cfg(test)]
     pub fn rift_melt(&self, before: f64, after: f64) -> f64 {
+        self.rift_melt_below(0.0, before, after)
+    }
+
+    /// The rift melt ([`Melting::rift`]) of lithosphere `lid` m thick under crust of the
+    /// reference thickness where that is thicker than [`Melting::lid`] (a keel, #274; 0
+    /// without).
+    fn rift_melt_below(&self, lid: f64, before: f64, after: f64) -> f64 {
         if !self.rift || after >= before || after < 0.0 {
             return 0.0;
         }
-        let base = |thickness: f64| self.lid * thickness / REFERENCE_CONTINENTAL_THICKNESS;
+        let lid = if lid > self.lid { lid } else { self.lid };
+        let base = |thickness: f64| lid * thickness / REFERENCE_CONTINENTAL_THICKNESS;
         (self.column_melt(base(after)) - self.column_melt(base(before))).max(0.0)
+    }
+
+    /// Thickness (m) of the cold lithosphere of `crust`: [`Melting::lid`], or the keel's
+    /// lithosphere where it is thicker (`keel.melting`, #274).
+    pub fn lid_of(&self, crust: &Crust) -> f64 {
+        if self.keel_lid && crust.is_continental_origin() {
+            self.lid.max(keel::lithosphere(crust))
+        } else {
+            self.lid
+        }
     }
 
     /// Melt fraction (by mass) of mantle that rose from below the melting depth to `depth` (m).
@@ -167,9 +196,23 @@ impl Melting {
         foundered / density * MANTLE_DENSITY * fraction
     }
 
-    /// Thickness (m) of the lithosphere of `crust` with the thermal fraction `fraction`.
-    pub fn lithosphere_base(&self, fraction: f64) -> f64 {
-        self.lid * (1.0 - fraction.clamp(0.0, 1.0))
+    /// Thickness (m) of the lithosphere of `crust` with the thermal fraction `fraction`
+    /// ([`Melting::lid_of`]).
+    pub fn lithosphere_base_of(&self, crust: &Crust, fraction: f64) -> f64 {
+        self.lid_of(crust) * (1.0 - fraction.clamp(0.0, 1.0))
+    }
+
+    /// Adds the residue of `melt` kg/m² of decompression melt to the lithosphere of `crust`
+    /// (#274, [`Keel::of_melt`]), its thickness at most `cap` m; returns it. Nothing without
+    /// [`Melting::keel`].
+    pub fn add_residue(&self, crust: &mut Crust, melt: f64, cap: f64) -> Keel {
+        if !self.keel || melt <= 0.0 {
+            return Keel::NONE;
+        }
+        let mut residue = Keel::of_melt(melt, self.potential);
+        residue.thickness = residue.thickness.min(cap.max(0.0));
+        crust.keel += residue;
+        residue
     }
 
     /// Adds `melt` kg/m² of basalt to `crust`: the intrusive part at the base (with its heat at
@@ -220,9 +263,10 @@ impl Melting {
     /// Melts the lithosphere below `crust`, whose crust thinned from `before` to `after` m,
     /// and underplates the melt; returns the mass added.
     pub fn rift(&mut self, crust: &mut Crust, before: f64, after: f64) -> f64 {
-        let melt = self.rift_melt(before, after);
+        let melt = self.rift_melt_below(self.lid_of(crust), before, after);
         let added = self.underplate(crust, melt);
         self.added_rift += added;
+        self.keel_rift += self.add_residue(crust, added, f64::INFINITY);
         added
     }
 }
@@ -249,6 +293,11 @@ impl Simulation {
             added_rift: 0.0,
             added_delamination: 0.0,
             heat: 0.0,
+            keel: self.params.keel.enabled,
+            potential,
+            keel_rift: Keel::NONE,
+            keel_delamination: Keel::NONE,
+            keel_lid: self.params.keel.melting(),
         })
     }
 
@@ -261,6 +310,8 @@ impl Simulation {
         self.ledger.underplating_rift += melting.added_rift;
         self.ledger.underplating_delamination += melting.added_delamination;
         self.ledger.underplating_heat += melting.heat;
+        self.book_keel(KeelSource::Rift, melting.keel_rift);
+        self.book_keel(KeelSource::Delamination, melting.keel_delamination);
     }
 }
 
@@ -281,6 +332,11 @@ mod tests {
             added_rift: 0.0,
             added_delamination: 0.0,
             heat: 0.0,
+            keel: false,
+            potential,
+            keel_rift: Keel::NONE,
+            keel_delamination: Keel::NONE,
+            keel_lid: false,
         }
     }
 
