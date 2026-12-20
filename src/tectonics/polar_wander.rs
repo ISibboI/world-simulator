@@ -69,16 +69,14 @@ pub fn eigen(matrix: &Symmetric3) -> ([f64; 3], [DVec3; 3]) {
             let c = 1.0 / (t * t + 1.0).sqrt();
             let s = t * c;
             // A ← Jᵀ A J with J the rotation in the (p, q) plane.
-            for k in 0..3 {
-                let (akp, akq) = (a[k][p], a[k][q]);
-                a[k][p] = c * akp - s * akq;
-                a[k][q] = s * akp + c * akq;
+            for row in &mut a {
+                let (akp, akq) = (row[p], row[q]);
+                row[p] = c * akp - s * akq;
+                row[q] = s * akp + c * akq;
             }
-            for k in 0..3 {
-                let (apk, aqk) = (a[p][k], a[q][k]);
-                a[p][k] = c * apk - s * aqk;
-                a[q][k] = s * apk + c * aqk;
-            }
+            let (row_p, row_q) = (a[p], a[q]);
+            a[p] = std::array::from_fn(|k| c * row_p[k] - s * row_q[k]);
+            a[q] = std::array::from_fn(|k| s * row_p[k] + c * row_q[k]);
             a[p][q] = 0.0;
             a[q][p] = 0.0;
             for row in &mut v {
@@ -265,7 +263,7 @@ impl super::Simulation {
             // The equation's own speed limit, (λ₃ − λ₁) / (2 T B).
             let limit = (values[2] - values[0]) / (2.0 * relaxation * bulge);
             debug_assert!(
-                !(rotation.length() > limit * dt * (1.0 + 1e-9) + 1e-12),
+                rotation.length() <= limit * dt * (1.0 + 1e-9) + 1e-12,
                 "polar wander faster than its limit: {} > {}",
                 rotation.length(),
                 limit * dt
@@ -442,11 +440,11 @@ mod tests {
     fn the_rate_law_follows_the_analytic_solution() {
         // tan θ(t) = tan θ₀ exp(−Δ t / (T B)).
         let theta0 = 0.7f64;
-        let e = DVec3::new(theta0.sin(), 0.0, theta0.cos());
+        let e = DVec3::new(math::sin(theta0), 0.0, math::cos(theta0));
         let (delta, tb) = (0.003, 0.036);
         let (values, vectors) = prolate(e, delta);
         let angle = |n: DVec3| math::angle_between(n, e);
-        let expected = |t: f64| (theta0.tan() * (-delta * t / tb).exp()).atan();
+        let expected = |t: f64| math::atan(math::tan(theta0) * math::exp(-delta * t / tb));
         let one = advance(DVec3::Z, &values, &vectors, 1.0 / tb);
         let mut many = DVec3::Z;
         for _ in 0..100 {
@@ -460,14 +458,14 @@ mod tests {
         let (values, vectors) = prolate(e, 0.003);
         let dt = 1e-3;
         let n = advance(DVec3::Z, &values, &vectors, dt / 0.036);
-        let speed = n.cross(DVec3::Z).length().asin().to_degrees() / dt;
+        let speed = math::asin(n.cross(DVec3::Z).length()).to_degrees() / dt;
         assert!((speed - 2.387).abs() < 0.01, "{speed}");
     }
 
     #[test]
     fn the_axis_leaves_the_unstable_point() {
         let theta0 = (90.0f64 - 1e-6).to_radians();
-        let e = DVec3::new(theta0.sin(), 0.0, theta0.cos());
+        let e = DVec3::new(math::sin(theta0), 0.0, math::cos(theta0));
         let (values, vectors) = prolate(e, 1.0);
         let n = advance(DVec3::Z, &values, &vectors, 25.0);
         assert!(math::angle_between(n, e) < 1f64.to_radians());

@@ -3359,9 +3359,7 @@ mod tests {
             simulation.step(1.0);
             for plate in &mut simulation.plates {
                 plate.angular_velocity = DVec3::ZERO;
-                for velocity in &mut plate.sheet.velocity {
-                    *velocity = DVec3::ZERO;
-                }
+                plate.sheet.velocity.fill(DVec3::ZERO);
                 plate.sheet.active.clear();
                 plate.sheet.moving = false;
             }

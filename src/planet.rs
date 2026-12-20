@@ -2612,10 +2612,6 @@ mod tests {
 
     const RADIUS: f64 = 6.371e6;
 
-    fn small_planet() -> Planet {
-        small_planet_with(TectonicParams::default())
-    }
-
     fn small_planet_with(params: TectonicParams) -> Planet {
         let simulation = Simulation::new(SphereMesh::icosphere(3), 6, params, 2);
         Planet::new(
