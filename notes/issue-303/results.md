@@ -41,7 +41,7 @@ temporary branch with the diagnostics of `diag303.patch`, switches off) against 
 | A + B + C | **0 of 16** | 2 / 0 | **0** | 187 | 12.5 / 47 / 315 | 0 | 4.3 (32) |
 
 - All six aborts on main are the speed check of #306 tripped by one sample of the sheet at
-  30–43 m/yr ("by its deforming sheet at one of its samples"), the class of evaluation 4.1.
+  29–43 m/yr ("by its deforming sheet at one of its samples"), the class of evaluation 4.1.
   So the prototype's "prevents the aborts", inferred then, is now counted: 6 of 16 against 0 of
   16 (main's base changed since the evaluation, now it aborts).
 - Plates above 1 m/yr with A + B + C (all classified with `triggers.py`): two ridge-push
@@ -66,8 +66,9 @@ temporary branch with the diagnostics of `diag303.patch`, switches off) against 
 - **The land effect of the prototype is dismissed at weak drag:** with 16 seeds land at
   300 Myr is 1.8 points *higher* (2.9 SE, 10 paired seeds), over 100–300 Myr unchanged. The
   prototype's −3.7 points came from eight seeds on the older main.
-- Less continental crust at weak drag (−5 % at 300 Myr): arc production −8 %, consistent with
-  ~7 fewer plates and less trench length. See section 3 for the same mechanism at default.
+- Less continental crust at weak drag (−5 % at 300 Myr, 7 SE) and arc production −8 %, with
+  ~7 fewer plates. Flooding moves the other way here (−7.8 points at 300 Myr): the effect of
+  the captures on land depends on the regime (see section 3).
 
 ## 3 Default settings: 16 seeds × 1000 Myr
 
@@ -108,21 +109,33 @@ Reading:
   one standard error.
 - **C causes a land effect at default settings, late:** none up to 500 Myr, −3.5 points at
   1000 Myr (2.6 SE, 16 seeds; −5.6 against A + B on seeds 0–7). Over 100–1000 Myr it is −1.3
-  points (2.4 SE). C captures about 3.5 times as many tiny plates (45 against 13 per seed over
-  1000 Myr), so the planet has about 4 plates fewer (25 against 30) and less trench length
-  (97 000 against 107 000–116 000 km at 1000 Myr, seeds 0–7). The continents are as large and
-  as massive, but sit lower: median continental crust 35 km against 36–37 km, freeboard −644 m
-  against −423/−517 m, flooded continental crust +11–15 points. Fewer stalled microplates stay
-  on their own and collide later, so there is less collisional thickening. Heat flow is
-  1.3 TW lower (2 %) and T_p up to 8 °C higher at 1000 Myr, a consequence of fewer plates and
-  boundaries.
+  points (2.4 SE). It builds up steadily from about 600 Myr on, and both halves of the seeds
+  agree (−4.0 and −2.9 points at 1000 Myr for seeds 0–7 and 8–15); the −5.6 against A + B is
+  inflated by an A + B arm that happened to sit high. C captures about 3.5 times as many tiny
+  plates (45 against 13 per seed over 1000 Myr), so the planet has about 4 plates fewer (25
+  against 30). The continents are as large and as massive, but sit lower: freeboard −644 m
+  against −423/−517 m (seeds 0–7), flooded continental crust +11 points. Most likely cause:
+  less collisional stacking. Collision length is 37–53 % shorter and collision stacking about
+  45 % lower; stalled microplates that are captured no longer collide and stack later. Trench
+  length is not the cause (on seeds 8–15 it differs by 3.5 %, and at 500 Myr there are already
+  4 plates fewer at equal trench length; independent review). Heat flow is 1.3 TW lower (2 %,
+  3.7 SE) and T_p up to 8 °C higher at 1000 Myr (3.6 SE), with fewer plate boundaries.
+- **Caveat:** the land and flooding differences still grow at 1000 Myr; A + B + C was not run
+  longer here.
 - Is this plausible for an Earth-like planet? Yes, both are: 14–15 % land with 61 % of the
   continental crust flooded, and 18–19 % with 50 %, are both in the range of an Earth-like
   planet, and the mechanism is physical. The microplates that C captures stalled at a
-  collision, which is when real microplates join a neighbour (Farallon fragments, evaluation
-  section 2). The old rule kept them as independent plates until their slab broke off.
+  collision (or whose boundary became diffuse or diverging), which is when real microplates
+  join a neighbour (Farallon fragments, evaluation section 2). The old rule kept them as
+  independent plates until their slab broke off.
 - Run time: A + B + C ran 1744 s per seed against main's 2275 s (seeds 8–15, GitHub runners),
   23 % faster (fewer substeps and plates).
+
+Fine points of the code (independent review, [review-results.md](review-results.md)): a spring
+between two adjacent attached samples whose masters differ is dropped (a little stiffness
+lost); samples tied only to the plate's frame (no neighbour in the mesh, no neighbouring cell
+of the plate) carry no force or drag in the solve and move with the frame, which B changes, so
+"the material's velocity is unchanged" holds for all other samples. Neither showed in the runs.
 
 ## 4 Main beyond 1000 Myr (observation, not part of this check)
 
