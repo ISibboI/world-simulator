@@ -335,7 +335,12 @@ impl Simulation {
     /// without plume melt and magma, in sliding (closing: times [`BreakupParams::compression`])
     /// and in opening (see [`Strength`]).
     fn cell_strength(&self, crust: &Crust, r: DVec3) -> (f64, f64, f64) {
-        let s = lithosphere_strength(crust, self.time, self.coupling().lid);
+        let s = lithosphere_strength(
+            crust,
+            self.time,
+            self.coupling().lid,
+            self.params.keel.strength(),
+        );
         // A plume head's pervasive melt weakens all modes (#216), never below a ridge axis.
         let melted = (s * self.melt_strength_at(crust, r)).max(MIN_STRENGTH.min(s));
         // Magma-assisted opening (dykes), at most as strong as in sliding.
@@ -1626,6 +1631,7 @@ mod tests {
             orogeny: NO_OROGENY,
             orogenic: 0.0,
             craton: 0.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -1633,7 +1639,12 @@ mod tests {
         *simulation.surface_crust_mut(0) = continent;
         let ocean = new_oceanic_crust(simulation.time - 80.0);
         *simulation.surface_crust_mut(1) = ocean;
-        let before = lithosphere_strength(&continent, simulation.time, simulation.coupling().lid);
+        let before = lithosphere_strength(
+            &continent,
+            simulation.time,
+            simulation.coupling().lid,
+            false,
+        );
         simulation.creep_sections(&[(0, 0.2, 0.2), (1, 0.2, 0.2)]);
         let crept = simulation.surface_crust(0);
         assert!((crept.rifted - 0.2).abs() < 1e-12);
@@ -1644,7 +1655,7 @@ mod tests {
         *simulation.surface_crust_mut(2) = continent;
         simulation.creep_sections(&[(2, 0.01, 1e-3)]);
         assert_eq!(simulation.surface_crust(2).rifted, 0.0);
-        let after = lithosphere_strength(&crept, simulation.time, simulation.coupling().lid);
+        let after = lithosphere_strength(&crept, simulation.time, simulation.coupling().lid, false);
         assert!(after < before, "{before} {after}");
         let untouched = simulation.surface_crust(1);
         assert_eq!(untouched.birth, ocean.birth);

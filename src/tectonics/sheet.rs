@@ -473,6 +473,8 @@ struct Mixture {
     orogenic: f64,
     rifted: f64,
     craton: f64,
+    /// The residue of mantle melting (#274): extensive, summed by share (unnormalised).
+    keel: Keel,
     orogeny: f64,
     reheated: f64,
     /// Thermal uplift fractions of the contributors' lithosphere times their area (the share of
@@ -522,6 +524,7 @@ impl Mixture {
         self.orogenic += mass * crust.orogenic;
         self.rifted += mass * crust.rifted;
         self.craton += mass * crust.craton;
+        self.keel += crust.keel * share;
         self.orogeny = self.orogeny.max(crust.orogeny);
         self.reheated = self.reheated.max(crust.reheated);
         self.heat += share * thermal_fraction(crust.age(time));
@@ -560,6 +563,7 @@ impl Mixture {
             orogeny: NO_OROGENY,
             orogenic: 0.0,
             craton: 0.0,
+            keel: self.keel,
             rifted: 0.0,
             reheated: self.reheated,
             cohort: if self.sediment > 0.0 {
@@ -585,12 +589,32 @@ impl Mixture {
     }
 }
 
-/// Scales a column to the share `share` of itself (thickness and sediment; the rest is
-/// unchanged).
+/// The gain of the thin sheet's strength of continental `crust` by its keel (#274): the ratio
+/// of the continental strength ([`super::weak_zones::continental_strength`]) with the carried
+/// keel ([`super::keel::carried_craton`]) to that without one, at the same deficit and with
+/// crust of the reference thickness. 1 without a keel (dry base no deeper than the plate) and
+/// at a deficit of 1 (both lids are the hot one); up to 2 near a deficit of 0.5 on a full keel;
+/// 1.59 healed, where the elastic thickness saturates at old ocean's.
+pub(super) fn keel_gain(crust: &Crust) -> f64 {
+    let reference = deformation::REFERENCE_THICKNESS;
+    let fertile = super::weak_zones::continental_strength(crust.orogenic, 0.0, reference);
+    if fertile <= 0.0 {
+        return 1.0;
+    }
+    super::weak_zones::continental_strength(
+        crust.orogenic,
+        super::keel::carried_craton(crust),
+        reference,
+    ) / fertile
+}
+
+/// Scales a column to the share `share` of itself (thickness, sediment and the residue below
+/// it; the rest is unchanged).
 fn scaled(crust: &Crust, share: f64) -> Crust {
     Crust {
         thickness: crust.thickness * share,
         sediment: crust.sediment * share,
+        keel: crust.keel * share,
         ..*crust
     }
 }
@@ -677,6 +701,11 @@ impl Simulation {
         .max(super::weak_zones::MIN_STRENGTH);
         if crust.is_continental_origin() {
             strength *= self.params.sheet.continental_strength;
+            if self.params.keel.sheet() {
+                // The keel's elastic thickness (#274): the gain against fertile lithosphere at
+                // the same deficit and with normal crust; 1 without a keel and on fresh belts.
+                strength = (strength * keel_gain(crust)).min(1.0);
+            }
             let thickness = crust.thickness.max(1.0);
             let reference = deformation::REFERENCE_THICKNESS;
             if thickness > reference {

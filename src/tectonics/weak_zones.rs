@@ -177,8 +177,11 @@ pub(super) const UNBREAKABLE: f64 = 1e12;
 /// `lid` is the lithosphere's thickness relative to that over today's mantle (#208 step 2): a
 /// hotter mantle thins the thermal lid and thickens the stiff dehydrated one (see [`Lid`]); it
 /// scales the thermal term (see [`lid_strength`]).
-pub(super) fn lithosphere_strength(crust: &Crust, time: f64, lid: Lid) -> f64 {
-    let terms = StrengthTerms::of(crust, time, lid);
+///
+/// `keel` (`keel.strength`, #274): the keel is the carried residue
+/// ([`super::keel::carried_craton`]) instead of [`Crust::craton`].
+pub(super) fn lithosphere_strength(crust: &Crust, time: f64, lid: Lid, keel: bool) -> f64 {
+    let terms = StrengthTerms::of(crust, time, lid, keel);
     combine_strength(terms.thermal, terms.continental, crust.rifted, terms.melt)
 }
 
@@ -199,9 +202,13 @@ pub struct StrengthTerms {
 
 impl StrengthTerms {
     /// The terms without melt (see [`Simulation::lithosphere_strength_terms`] for those with).
-    fn of(crust: &Crust, time: f64, lid: Lid) -> Self {
+    fn of(crust: &Crust, time: f64, lid: Lid, keel: bool) -> Self {
         let continental = if crust.is_continental_origin() {
-            continental_strength(crust.orogenic, crust.craton, crust.thickness)
+            continental_strength(
+                crust.orogenic,
+                super::keel::effective_craton(crust, keel),
+                crust.thickness,
+            )
         } else {
             1.0
         };
@@ -296,9 +303,12 @@ pub(super) fn continental_lithosphere_thickness(orogenic: f64, craton: f64) -> f
 /// ([`continental_lithosphere_thickness`]), times the thermal term of its age since formation
 /// or stretching ([`Crust::age`], [`thermal_strength`]) — not of the plume's own reheating,
 /// which the head applies above itself before the breakup sees it.
-fn unheated_lithosphere_thickness(crust: &Crust, time: f64) -> f64 {
+fn unheated_lithosphere_thickness(crust: &Crust, time: f64, keel: bool) -> f64 {
     let steady = if crust.is_continental_origin() {
-        continental_lithosphere_thickness(crust.orogenic, crust.craton)
+        continental_lithosphere_thickness(
+            crust.orogenic,
+            super::keel::effective_craton(crust, keel),
+        )
     } else {
         PLATE_THICKNESS
     };
@@ -365,19 +375,21 @@ pub(super) fn melt_supply(plumes: &[Plume], r: DVec3, head_melt_time: f64) -> f6
 /// around cratonic keels (Thompson & Gibson 1991; Sleep 1997). `g = (Z − L)/(Z − L_plate)`,
 /// from 1 for lithosphere no thicker than old sea floor ([`PLATE_THICKNESS`]: ocean, fertile
 /// continents, belts) to 0 for a keel of the melting depth
-/// ([`unheated_lithosphere_thickness`]). The volcanism (`volcanism::lid_factor`) still uses a
-/// fixed continental lid of its own, without keels.
+/// ([`unheated_lithosphere_thickness`]; the carried keel with `keel`, #274). The volcanism
+/// (`volcanism::lid_factor`) uses a fixed continental lid of its own, and the keel's only with
+/// `keel.melting`.
 pub fn melt_strength(
     crust: &Crust,
     time: f64,
     supply: f64,
     pervaded: f64,
     melting_depth: f64,
+    keel: bool,
 ) -> f64 {
     if supply <= 0.0 || pervaded >= 1.0 {
         return 1.0;
     }
-    let lithosphere = unheated_lithosphere_thickness(crust, time);
+    let lithosphere = unheated_lithosphere_thickness(crust, time, keel);
     let gate = if melting_depth > PLATE_THICKNESS {
         ((melting_depth - lithosphere) / (melting_depth - PLATE_THICKNESS)).clamp(0.0, 1.0)
     } else if lithosphere < melting_depth {
@@ -532,6 +544,7 @@ impl Simulation {
             supply,
             params.pervasive_melt_strength,
             params.volcanism.melting_depth,
+            params.keel.strength(),
         )
     }
 
@@ -549,7 +562,12 @@ impl Simulation {
         let crust = self.surface_crust(cell);
         StrengthTerms {
             melt: self.melt_strength_at(&crust, self.mesh.vertex(cell)),
-            ..StrengthTerms::of(&crust, self.time, self.coupling().lid)
+            ..StrengthTerms::of(
+                &crust,
+                self.time,
+                self.coupling().lid,
+                self.params.keel.strength(),
+            )
         }
     }
 }
@@ -938,6 +956,7 @@ mod tests {
                         orogeny: if belt { -400.0 } else { NO_OROGENY },
                         orogenic: if belt { orogenic } else { 0.0 },
                         craton: 1.0,
+                        keel: crate::tectonics::keel::Keel::NONE,
                         rifted: 0.0,
                         reheated: NO_REHEATING,
                         cohort: Cohort::NONE,
@@ -1047,6 +1066,7 @@ mod tests {
             orogeny: NO_OROGENY,
             orogenic: 0.0,
             craton: 1.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -1058,16 +1078,25 @@ mod tests {
             excess_melt: 0.0,
             ..craton
         };
-        assert_eq!(lithosphere_strength(&old_ocean, 0.0, Lid::REFERENCE), 1.0);
-        assert_eq!(lithosphere_strength(&craton, 0.0, Lid::REFERENCE), 1.0);
-        assert!(lithosphere_strength(&young_ocean, 0.0, Lid::REFERENCE) < 0.25);
-        assert!(lithosphere_strength(&rifted, 0.0, Lid::REFERENCE) < 0.25);
+        assert_eq!(
+            lithosphere_strength(&old_ocean, 0.0, Lid::REFERENCE, false),
+            1.0
+        );
+        assert_eq!(
+            lithosphere_strength(&craton, 0.0, Lid::REFERENCE, false),
+            1.0
+        );
+        assert!(lithosphere_strength(&young_ocean, 0.0, Lid::REFERENCE, false) < 0.25);
+        assert!(lithosphere_strength(&rifted, 0.0, Lid::REFERENCE, false) < 0.25);
         // Thin crust is not weak once its lithosphere has cooled.
         let margin = Crust {
             thickness: 22e3,
             ..craton
         };
-        assert_eq!(lithosphere_strength(&margin, 0.0, Lid::REFERENCE), 1.0);
+        assert_eq!(
+            lithosphere_strength(&margin, 0.0, Lid::REFERENCE, false),
+            1.0
+        );
         // Fresh sutures have no competent mantle lid: as weak as ~10 Myr old sea floor, even
         // on a craton.
         let suture = Crust {
@@ -1076,22 +1105,23 @@ mod tests {
             thickness: 35e3,
             ..craton
         };
-        let fresh = lithosphere_strength(&suture, 0.0, Lid::REFERENCE);
+        let fresh = lithosphere_strength(&suture, 0.0, Lid::REFERENCE, false);
         assert!((0.28..0.34).contains(&fresh), "{fresh}");
         // Fertile lithosphere without a keel heals only to the strength of the plate
         // thickness: weaker than old sea floor.
         let fertile = Crust {
             craton: 0.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             ..craton
         };
-        let healed = lithosphere_strength(&fertile, 0.0, Lid::REFERENCE);
+        let healed = lithosphere_strength(&fertile, 0.0, Lid::REFERENCE, false);
         assert!((0.55..0.7).contains(&healed), "{healed}");
         // Thick crust is weaker.
         let thick = Crust {
             thickness: 50e3,
             ..fertile
         };
-        assert!(lithosphere_strength(&thick, 0.0, Lid::REFERENCE) < 0.5 * healed);
+        assert!(lithosphere_strength(&thick, 0.0, Lid::REFERENCE, false) < 0.5 * healed);
     }
 
     #[test]
@@ -1110,11 +1140,13 @@ mod tests {
             orogeny: if orogenic > 0.0 { -400.0 } else { NO_OROGENY },
             orogenic,
             craton: 1.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
         };
-        let strength = |orogenic: f64| lithosphere_strength(&craton(orogenic), 0.0, Lid::REFERENCE);
+        let strength =
+            |orogenic: f64| lithosphere_strength(&craton(orogenic), 0.0, Lid::REFERENCE, false);
         assert_eq!(strength(0.0), 1.0);
         assert!(strength(1.0) < 0.35);
         // The strength grows monotonically as the belt heals; a sample that received a tenth
@@ -1162,19 +1194,22 @@ mod tests {
         // become stronger, and a reset is never undone by a weaker heating.
         let mut old_ocean = new_oceanic_crust(-250.0);
         old_ocean.reheat(0.0, PLUME_HEAD_THERMAL_AGE);
-        assert!((lithosphere_strength(&old_ocean, 0.0, Lid::REFERENCE) - 0.5).abs() < 1e-9);
+        assert!((lithosphere_strength(&old_ocean, 0.0, Lid::REFERENCE, false) - 0.5).abs() < 1e-9);
         old_ocean.reheat(0.0, 80.0);
-        assert!((lithosphere_strength(&old_ocean, 0.0, Lid::REFERENCE) - 0.5).abs() < 1e-9);
+        assert!((lithosphere_strength(&old_ocean, 0.0, Lid::REFERENCE, false) - 0.5).abs() < 1e-9);
         let young_ocean = new_oceanic_crust(-4.0);
         let mut heated = young_ocean;
         heated.reheat(0.0, PLUME_HEAD_THERMAL_AGE);
         assert_eq!(
-            lithosphere_strength(&heated, 0.0, Lid::REFERENCE),
-            lithosphere_strength(&young_ocean, 0.0, Lid::REFERENCE)
+            lithosphere_strength(&heated, 0.0, Lid::REFERENCE, false),
+            lithosphere_strength(&young_ocean, 0.0, Lid::REFERENCE, false)
         );
         // The heated lithosphere cools again: full strength 75 Myr later.
-        assert!(lithosphere_strength(&old_ocean, 40.0, Lid::REFERENCE) < 1.0);
-        assert_eq!(lithosphere_strength(&old_ocean, 75.0, Lid::REFERENCE), 1.0);
+        assert!(lithosphere_strength(&old_ocean, 40.0, Lid::REFERENCE, false) < 1.0);
+        assert_eq!(
+            lithosphere_strength(&old_ocean, 75.0, Lid::REFERENCE, false),
+            1.0
+        );
     }
 
     #[test]
@@ -1243,6 +1278,7 @@ mod tests {
                 supply,
                 params.pervasive_melt_strength,
                 params.volcanism.melting_depth,
+                false,
             )
         };
         let old_ocean = new_oceanic_crust(-250.0);
@@ -1262,6 +1298,7 @@ mod tests {
             orogeny: NO_OROGENY,
             orogenic: 0.0,
             craton: 1.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -1274,12 +1311,14 @@ mod tests {
         assert_eq!(factor(&heated, 1.0), 1.0);
         let fertile = Crust {
             craton: 0.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             ..craton
         };
         assert!((factor(&fertile, 1.0) - 0.3).abs() < 1e-12);
         // A half keel (180 km) is at the melting depth.
         let half = Crust {
             craton: 0.5,
+            keel: crate::tectonics::keel::Keel::NONE,
             ..craton
         };
         assert!(factor(&half, 1.0) > 0.999);
@@ -1290,7 +1329,14 @@ mod tests {
         assert!((factor(&belt, 1.0) - 0.3).abs() < 1e-12);
         // Switched off.
         assert_eq!(
-            melt_strength(&old_ocean, 0.0, 1.0, 1.0, params.volcanism.melting_depth),
+            melt_strength(
+                &old_ocean,
+                0.0,
+                1.0,
+                1.0,
+                params.volcanism.melting_depth,
+                false
+            ),
             1.0
         );
     }
@@ -1311,6 +1357,7 @@ mod tests {
             orogeny: NO_OROGENY,
             orogenic: 0.0,
             craton: 1.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -1321,7 +1368,7 @@ mod tests {
         rift.mark_extension(2.0);
         assert_eq!(rift.rifted, 1.0);
         assert_eq!(
-            lithosphere_strength(&rift, 0.0, Lid::REFERENCE),
+            lithosphere_strength(&rift, 0.0, Lid::REFERENCE, false),
             RIFT_FABRIC_WEAKENING
         );
         // Oceanic crust carries none.
@@ -1337,7 +1384,7 @@ mod tests {
         // Heals with the orogenic weakening.
         rift.heal_orogenic(math::exp(-1.0f64));
         assert!((rift.rifted - math::exp(-1.0f64)).abs() < 1e-12);
-        let healed = lithosphere_strength(&rift, 0.0, Lid::REFERENCE);
+        let healed = lithosphere_strength(&rift, 0.0, Lid::REFERENCE, false);
         assert!(healed > RIFT_FABRIC_WEAKENING && healed < 1.0, "{healed}");
     }
 
@@ -1369,19 +1416,22 @@ mod tests {
             orogeny: -200.0,
             orogenic: math::exp(-1.0f64),
             craton: 0.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
         };
-        let healed = lithosphere_strength(&belt, 0.0, Lid::REFERENCE);
+        let healed = lithosphere_strength(&belt, 0.0, Lid::REFERENCE, false);
         assert!(healed > 0.45 && healed < 0.55, "{healed}");
         let cratonic = lithosphere_strength(
             &Crust {
                 craton: 1.0,
+                keel: crate::tectonics::keel::Keel::NONE,
                 ..belt
             },
             0.0,
             Lid::REFERENCE,
+            false,
         );
         assert_eq!(cratonic, 1.0);
         // The decay is linear, so the orogenic mass decays exactly: the mixing by mass

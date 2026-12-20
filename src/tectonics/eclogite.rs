@@ -165,6 +165,10 @@ pub struct EclogiteParams {
     /// basal heat flow and the half-space cooling of the strength age.
     /// `eclogite.lithospheric_geotherm=0` gives main's geotherm bit for bit.
     pub lithospheric_geotherm: bool,
+    /// Whether the geotherm's lithosphere follows the carried keel (#274,
+    /// [`super::keel::carried_craton`]) instead of [`Crust::craton`]: set per step from
+    /// `keel.heat_flow` by [`Simulation::eclogite_heat_params`], not a parameter of its own.
+    pub keel: bool,
     /// Radiogenic heat production (W/m³) per unit of each element's inventory in the layers
     /// (#278, see [`super::Layers::elements_of`]) for the step, set by the simulation when the
     /// layers' element inventories carry the felsic heat (`thermal.crust_heat_layers`); `None`
@@ -238,6 +242,7 @@ impl Default for EclogiteParams {
             hpe_uht_full: 950.0,
             latent_heat: 3e5,
             lithospheric_geotherm: true,
+            keel: false,
             layer_heat: None,
         }
     }
@@ -457,8 +462,10 @@ pub fn continental_geotherm(
     let scale = excess / (REFERENCE_MANTLE_TEMPERATURE - SURFACE_TEMPERATURE);
     let base = (super::weak_zones::LITHOSPHERE_BASE_TEMPERATURE - SURFACE_TEMPERATURE) * scale;
     let h = crust.thickness.max(0.0);
-    let lithosphere = (super::weak_zones::continental_lithosphere_thickness(0.0, crust.craton)
-        * super::weak_zones::thermal_strength(crust.strength_age(time)))
+    let lithosphere = (super::weak_zones::continental_lithosphere_thickness(
+        0.0,
+        super::keel::effective_craton(crust, params.keel),
+    ) * super::weak_zones::thermal_strength(crust.strength_age(time)))
     .max(h);
     let radiogenic = radiogenic_moment(params, crust) / CRUST_CONDUCTIVITY;
     let resistance = h / CRUST_CONDUCTIVITY + (lithosphere - h) / MANTLE_LID_CONDUCTIVITY;
@@ -912,7 +919,9 @@ pub(super) fn founder(
     let mut underplated = 0.0;
     if let Some(melting) = melting {
         let moho = crust.thickness + crust.sediment.max(0.0);
-        let lid = melting.lithosphere_base(thermal_fraction(crust.strength_age(time)));
+        let lid = melting.lithosphere_base_of(crust, thermal_fraction(crust.strength_age(time)));
+        // The residue fills at most the space of the foundered root (#274).
+        let root = (foundered - melt) / MAFIC_DENSITY.max(before.density);
         let melt = melting.delamination_melt(
             foundered - melt,
             MAFIC_DENSITY.max(before.density),
@@ -921,6 +930,7 @@ pub(super) fn founder(
         );
         underplated = melting.underplate(crust, melt);
         melting.added_delamination += underplated;
+        melting.keel_delamination += melting.add_residue(crust, underplated, root);
     }
     Foundered {
         mass,
@@ -947,6 +957,7 @@ impl Simulation {
         params.felsic_heat_production *= factors.felsic;
         params.mafic_heat_production *= factors.mafic;
         params.layer_heat = self.layer_heat().map(|heat| heat.production);
+        params.keel = self.params.keel.heat_flow();
         params
     }
 
@@ -1220,6 +1231,7 @@ mod tests {
         );
         let keel = Crust {
             craton: 1.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             ..fertile
         };
         let cratonic = continental_geotherm(&params, &keel, time, mantle).unwrap();

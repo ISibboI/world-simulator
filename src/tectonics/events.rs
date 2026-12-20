@@ -1053,7 +1053,7 @@ impl Simulation {
             } else {
                 let lithosphere = weak_zones::continental_strength(
                     crust.orogenic,
-                    crust.craton,
+                    super::keel::effective_craton(&crust, self.params.keel.strength()),
                     crust.thickness.min(35e3),
                 );
                 let thick = terms.continental / lithosphere.max(1e-9);
@@ -2144,6 +2144,7 @@ mod tests {
                     orogeny: NO_OROGENY,
                     orogenic: 0.0,
                     craton: 0.0,
+                    keel: crate::tectonics::keel::Keel::NONE,
                     rifted: 0.0,
                     reheated: NO_REHEATING,
                     cohort: Cohort::NONE,
@@ -2362,6 +2363,7 @@ mod tests {
                     orogeny: NO_OROGENY,
                     orogenic: 0.0,
                     craton: 0.0,
+                    keel: crate::tectonics::keel::Keel::NONE,
                     rifted: 0.0,
                     reheated: NO_REHEATING,
                     cohort: Cohort::NONE,
@@ -2431,6 +2433,7 @@ mod tests {
                     orogeny: NO_OROGENY,
                     orogenic: 0.0,
                     craton: 0.0,
+                    keel: crate::tectonics::keel::Keel::NONE,
                     rifted: 0.0,
                     reheated: NO_REHEATING,
                     cohort: Cohort::NONE,
@@ -2640,6 +2643,7 @@ mod tests {
             orogeny: NO_OROGENY,
             orogenic: 0.0,
             craton: 0.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -2786,6 +2790,7 @@ mod tests {
                     orogeny: NO_OROGENY,
                     orogenic: 0.0,
                     craton: 0.0,
+                    keel: crate::tectonics::keel::Keel::NONE,
                     rifted: 0.0,
                     reheated: NO_REHEATING,
                     cohort: Cohort::NONE,

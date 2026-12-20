@@ -8,6 +8,7 @@ use crate::isostasy::{
 use crate::math;
 
 use super::eclogite::REFERENCE_MANTLE_TEMPERATURE;
+use super::keel::Keel;
 use super::layers::{ELEMENTS, HeatMix, Layers, MAX_LAYERS, Merging, Placement};
 use super::lithosphere::SubductionCriterion;
 
@@ -241,8 +242,13 @@ pub struct Crust {
     /// plate thickness by small-scale convection, like the sea floor (see
     /// `weak_zones::continental_strength`). Set at the start for the craton nuclei; mixed by mass
     /// like [`Crust::orogenic`] (only on continental lithosphere), never formed or destroyed
-    /// otherwise.
+    /// otherwise. Read only with the keel off (`keel.enabled=0`); with it on, the carried
+    /// residue ([`Crust::keel`]) sets the keel (#274).
     pub craton: f64,
+    /// The residue of mantle melting in the sample's lithospheric mantle (#274, see
+    /// [`super::keel`]): per unit area, moved with the lithosphere (not with the crust), lost
+    /// with subducted samples. [`Keel::NONE`] with `keel.enabled=0`.
+    pub keel: Keel,
     /// Simulated time in Myr to which a plume last reset the thermal age of the lithosphere,
     /// or [`NO_REHEATING`]: a plume heats and thins the lithosphere above it as if it had
     /// formed at this time (thermal rejuvenation), and it cools again from there. Carried with
@@ -1274,6 +1280,7 @@ pub(super) fn new_ridge_crust(time: f64, thickness: f64, mantle_excess: f64) -> 
         orogeny: NO_OROGENY,
         orogenic: 0.0,
         craton: 0.0,
+        keel: crate::tectonics::keel::Keel::NONE,
         rifted: 0.0,
         reheated: NO_REHEATING,
         cohort: Cohort::NONE,
@@ -1406,6 +1413,7 @@ mod tests {
             orogeny: NO_OROGENY,
             orogenic: 0.0,
             craton: 0.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -1509,6 +1517,7 @@ mod tests {
             orogeny: NO_OROGENY,
             orogenic: 0.0,
             craton: 0.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -1546,6 +1555,7 @@ mod tests {
             orogeny: 200.0,
             orogenic: 1.0,
             craton: 0.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -1580,6 +1590,7 @@ mod tests {
             orogeny: NO_OROGENY,
             orogenic: 0.0,
             craton: 0.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,

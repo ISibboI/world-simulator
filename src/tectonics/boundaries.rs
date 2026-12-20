@@ -411,9 +411,14 @@ impl Simulation {
             cover_budget,
             shared_rates,
             thermal,
+            keel_flows,
             ..
         } = self;
         let time = *time;
+        // New sea floor carries the residue of its melting column (#274).
+        let keel = params.keel.enabled;
+        let potential = thermal.temperature;
+        let underthrust = params.keel.underthrust();
         // Sediment carries its heat-producing elements into the crust it becomes (#285).
         let elements_active = params.thermal.sediment_elements_active();
         // New sea floor melts from the mantle of the step (#208 phase 3).
@@ -585,7 +590,11 @@ impl Simulation {
                     kind: AdditionKind::Shortening,
                     sediment: loser_crust.sediment,
                     cohort: loser_crust.cohort,
+                    // The lower plate does not subduct here: its lithosphere, residue and all,
+                    // shortens with the crust (#274).
+                    keel: loser_crust.keel,
                 });
+                keel_flows.consumed += loser_crust.keel;
             } else if loser_crust.resists_subduction(criterion) || overridden_upper_plate {
                 // Collision or terrane accretion: buoyant crust of the lower plate (continents,
                 // thick arcs, plateaus) is stacked onto the overriding plate instead of
@@ -704,10 +713,23 @@ impl Simulation {
                     kind: AdditionKind::Collision,
                     sediment: 0.0,
                     cohort: Cohort::NONE,
+                    // The lower plate's mantle lithosphere subducts, unless it is thrust under
+                    // the upper plate (`keel.underthrust`, #274).
+                    keel: if underthrust {
+                        loser_crust.keel
+                    } else {
+                        Keel::NONE
+                    },
                 });
+                if underthrust {
+                    keel_flows.consumed += loser_crust.keel;
+                } else {
+                    keel_flows.collision_lost += loser_crust.keel;
+                }
             } else {
                 // Subduction: the lower plate's crust and most of its sediment sink into the
                 // mantle; melting above the slab builds an arc on the overriding plate.
+                keel_flows.subducted += loser_crust.keel;
                 let crust_mass = loser_crust.thickness * loser_crust.density;
                 let term = if loser_crust.is_oceanic() {
                     Term::SubductedOceanic
@@ -764,6 +786,7 @@ impl Simulation {
                     kind: AdditionKind::Arc,
                     sediment: 0.0,
                     cohort: Cohort::NONE,
+                    keel: Keel::NONE,
                 });
                 // At accretionary margins (thick trench fill, slow convergence; see
                 // `Simulation::update_slab_lengths`) the sediment above a décollement is scraped
@@ -899,6 +922,7 @@ impl Simulation {
                         kind: AdditionKind::Accretion,
                         sediment: 0.0,
                         cohort: Cohort::NONE,
+                        keel: Keel::NONE,
                     });
                 }
                 if !accretionary {
@@ -965,7 +989,8 @@ impl Simulation {
         if queue.is_empty() {
             // All crust was destroyed, which can only happen in degenerate configurations.
             // Restart with the first plate covering the first cell.
-            let crust = new_normal_ridge_crust(time, mantle_excess);
+            let mut crust = new_normal_ridge_crust(time, mantle_excess);
+            keel::set_ridge_keel(&mut crust, keel, potential, keel_flows);
             plates[0].crust[0] = Some(crust);
             ledger.record(Term::NewSeaFloor, crust.mass());
             new_owners[0] = Some(Ownership { plate: 0, local: 0 });
@@ -1044,11 +1069,12 @@ impl Simulation {
                     if plate.crust[local as usize].is_none() {
                         // Full spreading rate in cm/yr, which sets the crust's thickness (#141).
                         let rate = opening.unwrap_or(0.0) * params.planet_radius * 100.0 / 1e6;
-                        let crust = new_ridge_crust(
+                        let mut crust = new_ridge_crust(
                             time,
                             ridge_crust_thickness(rate, mantle_excess),
                             mantle_excess,
                         );
+                        keel::set_ridge_keel(&mut crust, keel, potential, keel_flows);
                         ledger.record(Term::NewSeaFloor, crust.mass());
                         gap_statistics.record_new_sea_floor(&crust);
                         let bin = (rate.max(0.0) as usize).min(SPREADING_RATE_BINS - 1);
@@ -1095,10 +1121,14 @@ impl Simulation {
                         // plate is open sea floor.
                         gap_statistics.new_crust_cells += 1;
                         let replaced = plate.crust[local as usize].map_or(0.0, |c| c.mass());
+                        if let Some(old) = plate.crust[local as usize] {
+                            keel_flows.removed += old.keel;
+                        }
                         // No opening measured here: crust of normal thickness. Its whole area
                         // is new sea floor (for the seafloor weathering), also where it
                         // replaces consumed crust (the ledger books the net mass).
-                        let crust = new_normal_ridge_crust(time, mantle_excess);
+                        let mut crust = new_normal_ridge_crust(time, mantle_excess);
+                        keel::set_ridge_keel(&mut crust, keel, potential, keel_flows);
                         ledger.record(Term::NewSeaFloor, crust.mass() - replaced);
                         gap_statistics.record_new_sea_floor(&crust);
                         plate.crust[local as usize] = Some(crust);
@@ -1288,8 +1318,11 @@ impl Simulation {
             self.params.collision_band_width,
             self.params.planet_radius * self.mesh.mean_edge_angle(),
         );
+        // Residue given to receivers and lost with additions that found no room (#274).
+        let (mut received, mut lost) = (Keel::NONE, Keel::NONE);
 
         for (event_index, addition) in additions.iter().enumerate() {
+            let mut given = Keel::NONE;
             let profile = match addition.kind {
                 AdditionKind::Collision | AdditionKind::Shortening => {
                     &self.params.collision_profile
@@ -1352,6 +1385,7 @@ impl Simulation {
             seen.clear();
             let time = self.time;
             let lid = self.coupling().lid;
+            let keel = self.params.keel.strength();
             let crust_at = |plates: &[Plate], owner: Ownership| {
                 plates[owner.plate as usize].crust[owner.local as usize]
                     .expect("owners always point to existing crust")
@@ -1370,6 +1404,7 @@ impl Simulation {
                                 ring,
                                 band_rings,
                                 lid,
+                                keel,
                             )
                         } else {
                             0.0
@@ -1391,6 +1426,7 @@ impl Simulation {
             let total_weight: f64 = weights.iter().sum();
             if total_weight <= 0.0 {
                 self.ledger.additions_unplaced_events += 1;
+                lost += addition.keel;
                 // Its sediment's heat-producing elements are lost with it (#285).
                 add_elements(
                     &mut self.trench_sediment.elements_lost,
@@ -1430,6 +1466,9 @@ impl Simulation {
                     let floor = addition.mixed_floor_birth(crust, fitting);
                     crust.add_crust_with(&addition.added(fitting), max_thickness, layers);
                     (crust.floor_birth, crust.excess_melt) = floor;
+                    let keel = addition.keel_share(fitting);
+                    crust.keel += keel;
+                    given += keel;
                     // Sediment moved along goes onto the same cells, without a thickness cap
                     // (collisions carry none: their sediment is stacked as metasediment).
                     if pass == 0 {
@@ -1479,6 +1518,9 @@ impl Simulation {
                 let floor = addition.mixed_floor_birth(crust, fitting);
                 crust.add_crust_with(&addition.added(fitting), max_thickness, layers);
                 (crust.floor_birth, crust.excess_melt) = floor;
+                let keel = addition.keel_share(fitting);
+                crust.keel += keel;
+                given += keel;
                 change += crust.mass() - before;
                 remaining -= fitting;
             }
@@ -1517,10 +1559,18 @@ impl Simulation {
                     let floor = addition.mixed_floor_birth(crust, share);
                     crust.add_crust_with(&addition.added(share), f64::INFINITY, layers);
                     (crust.floor_birth, crust.excess_melt) = floor;
+                    let keel = addition.keel_share(share);
+                    crust.keel += keel;
+                    given += keel;
                     change += crust.mass() - before;
                 }
             }
+            // What is left after the passes (rounding) is lost, so that the books close.
+            received += given;
+            lost += addition.keel - given;
         }
+        self.keel_flows.received += received;
+        self.keel_flows.additions_lost += lost;
         // The thermotectonic deficit of crust thickened by collisions: the thickening strain of
         // the whole call (all additions, all passes), where the lithosphere thickens fast enough
         // to be reworked (see `SheetParams::orogenic_min_rate`), like the sheet's shortening.
@@ -1960,6 +2010,8 @@ fn stretch_rift_marking(
     let (mut donor_thickness, mut donor_heat) = (0.0, 0.0);
     let (mut orogeny, mut orogenic, mut rifted) = (NO_OROGENY, 0.0, 0.0);
     let mut craton = 0.0;
+    // The residue stretches with the lithosphere: each donor gives its share (#274).
+    let mut keel = Keel::NONE;
     // A plume's heating is kept as a reset of the strength age (the latest of the donors'); it
     // does not enter the heat budget of the stretching, which follows `birth`.
     let mut floor = FloorMix::default();
@@ -1968,6 +2020,9 @@ fn stretch_rift_marking(
         let crust = plate.crust[donor as usize]
             .as_mut()
             .expect("donors have crust");
+        let given_keel = crust.keel * share;
+        keel += given_keel;
+        crust.keel -= given_keel;
         orogeny = orogeny.max(crust.orogeny);
         reheated = reheated.max(crust.reheated);
         orogenic += crust.thickness * share * crust.density * crust.orogenic;
@@ -2025,6 +2080,7 @@ fn stretch_rift_marking(
         orogeny: NO_OROGENY,
         orogenic: 0.0,
         craton: 0.0,
+        keel,
         rifted: 0.0,
         reheated,
         cohort: Cohort {
@@ -2113,12 +2169,17 @@ fn heal_gap(
     let mut birth = f64::NEG_INFINITY;
     let (mut orogeny, mut orogenic, mut rifted) = (NO_OROGENY, 0.0, 0.0);
     let mut craton = 0.0;
+    // And 1/(k + 1) of its residue (#274).
+    let mut keel = Keel::NONE;
     let mut floor = FloorMix::default();
     let mut reheated = NO_REHEATING;
     for &neighbor in &neighbors {
         let crust = plate.crust[neighbor as usize]
             .as_mut()
             .expect("enclosed by crust");
+        let given_keel = crust.keel * share;
+        keel += given_keel;
+        crust.keel -= given_keel;
         orogeny = orogeny.max(crust.orogeny);
         reheated = reheated.max(crust.reheated);
         orogenic += crust.thickness * share * crust.density * crust.orogenic;
@@ -2159,6 +2220,7 @@ fn heal_gap(
         orogeny: NO_OROGENY,
         orogenic: 0.0,
         craton: 0.0,
+        keel,
         rifted: 0.0,
         reheated,
         cohort: Cohort {
@@ -2209,6 +2271,10 @@ pub(super) struct CrustAddition {
     /// fractions (see [`Crust::cohort`]).
     sediment: f64,
     cohort: Cohort,
+    /// The lower plate's residue (over one cell, #274) that goes with the crust: in diffuse
+    /// shortening, and in collisions with `keel.underthrust`; spread over the receivers in
+    /// proportion to the crust each gets. [`Keel::NONE`] otherwise.
+    keel: Keel,
 }
 
 impl CrustAddition {
@@ -2232,6 +2298,16 @@ impl CrustAddition {
             floor.birth()
         };
         (birth, floor.excess())
+    }
+
+    /// The residue that goes with `thickness` m of this addition (#274): its share of the
+    /// crust.
+    fn keel_share(&self, thickness: f64) -> Keel {
+        if self.thickness > 0.0 && self.keel != Keel::NONE {
+            self.keel * (thickness / self.thickness)
+        } else {
+            Keel::NONE
+        }
     }
 
     /// `thickness` m of this addition as crust to add to a sample.
@@ -2356,6 +2432,7 @@ mod tests {
                             orogeny: NO_OROGENY,
                             orogenic: 0.0,
                             craton: 0.0,
+                            keel: crate::tectonics::keel::Keel::NONE,
                             rifted: 0.0,
                             reheated: NO_REHEATING,
                             cohort: Cohort::NONE,
@@ -2379,6 +2456,7 @@ mod tests {
                             orogeny: NO_OROGENY,
                             orogenic: 0.0,
                             craton: 0.0,
+                            keel: crate::tectonics::keel::Keel::NONE,
                             rifted: 0.0,
                             reheated: NO_REHEATING,
                             cohort: Cohort::NONE,
@@ -2438,6 +2516,7 @@ mod tests {
             orogeny: 400.0,
             orogenic: 1.0,
             craton: 0.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -2583,6 +2662,7 @@ mod tests {
                 orogeny: NO_OROGENY,
                 orogenic: 0.0,
                 craton: 0.0,
+                keel: crate::tectonics::keel::Keel::NONE,
                 rifted: 0.0,
                 reheated: NO_REHEATING,
                 cohort: Cohort::NONE,
@@ -2626,6 +2706,7 @@ mod tests {
             orogeny: NO_OROGENY,
             orogenic: 0.0,
             craton: 0.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -2652,6 +2733,7 @@ mod tests {
             orogeny: NO_OROGENY,
             orogenic: 0.0,
             craton: 0.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -2700,6 +2782,7 @@ mod tests {
                 kind: AdditionKind::Arc,
                 sediment: 0.0,
                 cohort: Cohort::NONE,
+                keel: Keel::NONE,
             }],
             1.0,
         );
@@ -2745,6 +2828,7 @@ mod tests {
                 orogenic: 0.0,
                 // Old cratonic lithosphere at full strength.
                 craton: 1.0,
+                keel: crate::tectonics::keel::Keel::NONE,
                 rifted: 0.0,
                 reheated: NO_REHEATING,
                 cohort: Cohort::NONE,
@@ -2976,6 +3060,7 @@ mod tests {
             carbon: CrustCarbon::NONE,
             sediment: 0.0,
             cohort: Cohort::NONE,
+            keel: Keel::NONE,
             floor_birth: NO_SEA_FLOOR,
             excess_melt: 0.0,
             kind: AdditionKind::Collision,
@@ -3059,6 +3144,7 @@ mod tests {
             carbon: CrustCarbon::NONE,
             sediment: 0.0,
             cohort: Cohort::NONE,
+            keel: Keel::NONE,
             floor_birth: NO_SEA_FLOOR,
             excess_melt: 0.0,
             kind: AdditionKind::Collision,
@@ -3413,6 +3499,7 @@ mod tests {
             orogeny: NO_OROGENY,
             orogenic: 0.0,
             craton: 0.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort::NONE,
@@ -3881,6 +3968,7 @@ mod tests {
                 orogeny: NO_OROGENY,
                 orogenic: 0.0,
                 craton: 0.0,
+                keel: crate::tectonics::keel::Keel::NONE,
                 rifted: 0.0,
                 reheated: NO_REHEATING,
                 cohort: Cohort::NONE,
@@ -4208,6 +4296,7 @@ mod tests {
             orogeny,
             orogenic: 0.0,
             craton: 0.0,
+            keel: crate::tectonics::keel::Keel::NONE,
             rifted: 0.0,
             reheated: NO_REHEATING,
             cohort: Cohort {
