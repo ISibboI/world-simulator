@@ -2,7 +2,7 @@
 //! ([`super::timeline`]) can show any past one.
 //!
 //! A frame keeps what the view needs to rebuild everything it shows: the attributes of the
-//! cells, quantised ([`codec`], 63 bytes per cell), and the angular velocity of every plate, for
+//! cells, quantised ([`codec`], 76 bytes per cell), and the angular velocity of every plate, for
 //! the layers derived from plates. The vertices follow from the cells. Frames are stored as the
 //! difference to the frame before (mostly zeros), compressed with lz4, with a keyframe every
 //! [`KEY_INTERVAL`] frames, so that showing a frame decodes at most that many. A [`FrameStore`]
@@ -538,6 +538,7 @@ mod tests {
                 bottom_restite: f32::NAN,
                 bottom_heat: f32::NAN,
                 moho_temperature: f32::NAN,
+                dry_base: f32::NAN,
             })
             .collect()
     }

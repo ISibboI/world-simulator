@@ -447,6 +447,43 @@ mod tests {
         }
     }
 
+    /// With `keel.melting` (#274) plumes melt less under a keel's lid and not at all where it
+    /// reaches the melting depth; without a keel, or off, the fixed continental lid.
+    #[test]
+    fn plumes_and_rifts_do_not_melt_under_a_keel() {
+        let params = VolcanismParams::default();
+        let with = |keel: f64| Crust {
+            keel: Keel {
+                thickness: keel,
+                melt: 0.0,
+                initial: 0.0,
+            },
+            ..continental()
+        };
+        let fertile = lid_factor(&params, &with(60e3), 0.0, true);
+        assert_eq!(fertile, lid_factor(&params, &continental(), 0.0, false));
+        assert!(lid_factor(&params, &with(120e3), 0.0, true) < fertile);
+        assert_eq!(lid_factor(&params, &with(200e3), 0.0, true), 0.0);
+        assert_eq!(lid_factor(&params, &with(200e3), 0.0, false), fertile);
+        // Rifts: a stretched keel melts less than fertile lithosphere stretched alike, and
+        // leaves residue.
+        let mut simulation = simulation(1);
+        simulation.params.keel.enabled = true;
+        let mut melting = simulation.melting().expect("underplating on");
+        let rift = |melting: &mut super::super::underplating::Melting, keel: f64| {
+            let mut crust = with(keel);
+            crust.thickness = 20e3;
+            melting.rift(&mut crust, 40e3, 20e3)
+        };
+        let fertile = rift(&mut melting, 60e3);
+        assert!(fertile > 0.0);
+        assert!(rift(&mut melting, 140e3) < fertile);
+        assert!(melting.keel_rift.thickness > 0.0);
+        simulation.params.keel.melting = false;
+        let mut off = simulation.melting().expect("underplating on");
+        assert_eq!(rift(&mut off, 140e3), fertile);
+    }
+
     #[test]
     fn lid_factor_falls_with_age_and_is_smallest_under_continents() {
         let params = VolcanismParams::default();

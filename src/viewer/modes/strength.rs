@@ -328,8 +328,10 @@ impl RenderMode for LithosphereStrength {
                                    whose thickness follows the time since the last orogeny, \
                                    suturing or accretion. Fresh mobile belts are hot and thin \
                                    (0.31), fertile lithosphere heals to ~0.63, lithosphere on a \
-                                   cratonic keel to 1; crust thicker than 35 km is weaker \
-                                   still (1 for other lithosphere)."
+                                   cratonic keel to 1 (the dry residue of mantle melting below \
+                                   the crust, deeper than a 110 km plate; the cell's \"Keel\" \
+                                   row); crust thicker than 35 km is weaker still (1 for other \
+                                   lithosphere)."
                 .to_owned(),
             Shown::Fabric => "The rift-fabric term: the faults and fabric of stretched \
                               continental lithosphere (rifted margins, failed rifts) weaken it \

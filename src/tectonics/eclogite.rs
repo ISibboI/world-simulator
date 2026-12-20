@@ -1280,6 +1280,47 @@ mod tests {
         assert!(warm.mantle_heat_flow > reference.mantle_heat_flow && warm.moho > reference.moho);
     }
 
+    /// With `keel.heat_flow` (#274) the geotherm's lithosphere follows the carried keel: no
+    /// keel (dry base above 110 km) gives fertile lithosphere's heat flow, a full one the
+    /// cratonic; the Moho of 40 km of crust is cooler on a keel, and the off state reads the
+    /// prescribed tracer.
+    #[test]
+    fn keels_lower_the_basal_heat_flow() {
+        let time = 1000.0;
+        let mantle = REFERENCE_MANTLE_TEMPERATURE;
+        let off = EclogiteParams::default();
+        let on = EclogiteParams {
+            keel: true,
+            ..off.clone()
+        };
+        let with = |keel: f64| Crust {
+            keel: crate::tectonics::keel::Keel {
+                thickness: keel,
+                melt: 0.0,
+                initial: 0.0,
+            },
+            ..continent(40e3, time)
+        };
+        let q = |params: &EclogiteParams, crust: &Crust| {
+            continental_geotherm(params, crust, time, mantle).unwrap()
+        };
+        let fertile = q(&off, &continent(40e3, time));
+        assert_eq!(q(&on, &with(60e3)), fertile);
+        let keeled = q(&on, &with(210e3));
+        let prescribed = q(
+            &off,
+            &Crust {
+                craton: 1.0,
+                ..continent(40e3, time)
+            },
+        );
+        assert!((keeled.mantle_heat_flow - prescribed.mantle_heat_flow).abs() < 1e-12);
+        assert!(keeled.mantle_heat_flow < 0.6 * fertile.mantle_heat_flow);
+        assert!(keeled.moho < fertile.moho - 100.0);
+        // Off, the residue is not read.
+        assert_eq!(q(&off, &with(210e3)), fertile);
+    }
+
     /// A plume or stretching (a young strength age) thins the mantle lithosphere: the Moho
     /// warms, about as much as the half-space solution of that age with fertile lithosphere,
     /// and more heat leaves the mantle (#298). Oceanic crust and the switch off keep main's

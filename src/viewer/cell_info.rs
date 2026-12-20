@@ -11,7 +11,7 @@ use crate::tectonics::{self, BoundaryClass, SeismicSource, VolcanicSource};
 /// Per-cell attributes of a surface state, sent with every update next to the vertices.
 ///
 /// Everything is stored as 32-bit values, so that an array of them can be sent as one byte
-/// buffer (to the page on the web) and read back without parsing: 200 bytes per cell, 8.2 MB
+/// buffer (to the page on the web) and read back without parsing: 204 bytes per cell, 8.4 MB
 /// per update at the default 6 subdivisions (41k cells).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -141,6 +141,9 @@ pub struct CellInfo {
     /// Temperature at the base of the crust in °C (#267, see
     /// [`crate::tectonics::Crust::moho_temperature`]), NaN where it is not known yet.
     pub moho_temperature: f32,
+    /// Depth in metres of the base of the dry lithosphere, crust and residue of mantle melting
+    /// (#274, see [`crate::tectonics::Crust::keel`]); NaN without keels (`keel.enabled=0`).
+    pub dry_base: f32,
 }
 
 /// What water a cell holds (see [`CellInfo::water_body`]).
@@ -624,6 +627,8 @@ pub fn cell_infos(planet: &Planet) -> Vec<CellInfo> {
     let mesh = simulation.mesh();
     // The crust's radiogenic heat of the step, for the bottom layer's heat production (#278).
     let heat = simulation.eclogite_heat_params();
+    // Whether the crust carries the residue of mantle melting (#274).
+    let keels = simulation.params().keel.enabled;
     let water_bits = |index: usize| {
         let flag = |values: &[bool]| values.get(index).copied().unwrap_or(false);
         let depth = water.lake_depth.get(index).copied().unwrap_or(0.0);
@@ -722,6 +727,11 @@ pub fn cell_infos(planet: &Planet) -> Vec<CellInfo> {
                 bottom_restite: crust.layers.bottom_restite() as f32,
                 bottom_heat: bottom_heat(&heat, &crust),
                 moho_temperature: crust.moho_temperature as f32,
+                dry_base: if keels {
+                    (crust.thickness.max(0.0) + crust.keel.thickness) as f32
+                } else {
+                    f32::NAN
+                },
             }
         })
         .collect()
@@ -775,7 +785,7 @@ pub struct Row {
 
 /// The labels of the rows, always all of them in this order, so that the widget does not
 /// change its layout from cell to cell.
-pub const ROW_LABELS: [&str; 26] = [
+pub const ROW_LABELS: [&str; 27] = [
     "Position",
     "Elevation",
     "Surface",
@@ -787,6 +797,7 @@ pub const ROW_LABELS: [&str; 26] = [
     "Sediment",
     "Orogeny",
     "Strength",
+    "Keel",
     "Earthquakes",
     "Century quake",
     "Volcanism",
@@ -848,7 +859,7 @@ pub fn format_rows(
     longitude: f64,
 ) -> Vec<Row> {
     let land = !info.is_sea();
-    let values: [Option<String>; 26] = [
+    let values: [Option<String>; 27] = [
         Some(format_position(latitude, longitude)),
         Some(format!("{:.0} m", info.elevation)),
         Some(format_surface(info)),
@@ -929,6 +940,10 @@ pub fn format_rows(
             )
         }),
         format_strength(info),
+        // The depth of the dry lithosphere (#274): a keel where it is deeper than a plate.
+        known(info.dry_base, |depth| {
+            format!("dry to {:.0} km", depth / 1000.0)
+        }),
         format_seismicity(info),
         century_quake(info),
         format_magma(info),
@@ -1430,6 +1445,7 @@ mod tests {
             bottom_restite: f32::NAN,
             bottom_heat: f32::NAN,
             moho_temperature: f32::NAN,
+            dry_base: f32::NAN,
         }
     }
 
@@ -1815,7 +1831,7 @@ mod tests {
     #[test]
     fn cell_info_is_whole_words() {
         // The web version sends it as u32 words.
-        assert_eq!(std::mem::size_of::<CellInfo>(), 200);
+        assert_eq!(std::mem::size_of::<CellInfo>(), 204);
         assert_eq!(std::mem::align_of::<CellInfo>(), 4);
     }
 

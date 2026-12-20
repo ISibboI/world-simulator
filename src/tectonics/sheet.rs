@@ -2340,6 +2340,103 @@ mod tests {
         assert!(mixture.crust(time).age(time) <= 450.0);
     }
 
+    /// The residue of mantle melting (#274) is extensive: mixtures sum it by share, so that
+    /// converging columns thicken it with their crust and the transport conserves it; a
+    /// column split by a moving front keeps it in its two parts.
+    #[test]
+    fn sheet_transport_conserves_the_keel() {
+        let time = 100.0;
+        let keel = |thickness: f64| Keel {
+            thickness,
+            melt: 0.2 * thickness * crate::isostasy::MANTLE_DENSITY,
+            initial: 0.5 * thickness,
+        };
+        let a = Crust {
+            keel: keel(100e3),
+            ..new_oceanic_crust(time - 20.0)
+        };
+        let b = Crust {
+            keel: keel(60e3),
+            ..new_oceanic_crust(time - 50.0)
+        };
+        let mut mixture = Mixture::new(Merging::composition(2));
+        mixture.add(&a, 1.0, time);
+        mixture.add(&b, 0.5, time);
+        let mixed = mixture.crust(time);
+        assert_eq!(mixed.keel, a.keel + b.keel * 0.5);
+        // Converging: the column takes half of its neighbour, crust and residue alike.
+        let mut mixture = Mixture::new(Merging::composition(2));
+        mixture.add(&a, 1.0, time);
+        mixture.add(&a, 0.5, time);
+        let thickened = mixture.crust(time);
+        let crust_factor = thickened.thickness / a.thickness;
+        let keel_factor = thickened.keel.thickness / a.keel.thickness;
+        assert!((crust_factor - 1.5).abs() < 1e-12 && (keel_factor - 1.5).abs() < 1e-12);
+        let (outer, inner) = (scaled(&a, 0.3), scaled(&a, 0.7));
+        let sum = outer.keel + inner.keel;
+        assert!((sum.thickness - a.keel.thickness).abs() < 1e-9);
+        assert!((sum.melt - a.keel.melt).abs() < 1e-6);
+        assert!((sum.initial - a.keel.initial).abs() < 1e-9);
+    }
+
+    /// The keel's gain of the sheet's strength (#274): 1 without a keel and on fresh belts,
+    /// growing with the keel, the values of the plan's table for a full keel, and the strength
+    /// at most 1.
+    #[test]
+    fn the_gain_is_one_without_a_keel_and_on_fresh_belts() {
+        let continent = |keel: f64, orogenic: f64| {
+            let mut crust = new_oceanic_crust(-1000.0);
+            crust.thickness = 35e3;
+            crust.density = crate::isostasy::CONTINENTAL_DENSITY;
+            crust.layers = super::super::layers::Layers::continental([0.5; 3]);
+            crust.orogenic = orogenic;
+            crust.keel = Keel {
+                thickness: keel,
+                melt: 0.0,
+                initial: 0.0,
+            };
+            crust
+        };
+        assert_eq!(keel_gain(&continent(60e3, 0.3)), 1.0);
+        assert_eq!(keel_gain(&continent(75e3, 0.0)), 1.0);
+        assert!((keel_gain(&continent(215e3, 1.0)) - 1.0).abs() < 1e-12);
+        let mut last = 1.0;
+        for keel in [90e3, 120e3, 150e3, 180e3, 215e3] {
+            let gain = keel_gain(&continent(keel, 0.5));
+            assert!(gain >= last, "{keel}: {gain}");
+            last = gain;
+        }
+        for (orogenic, expected) in [
+            (0.86, 1.32),
+            (0.7, 1.75),
+            (0.5, 2.0),
+            (0.3, 1.94),
+            (0.0, 1.59),
+        ] {
+            let gain = keel_gain(&continent(215e3, orogenic));
+            assert!((gain - expected).abs() < 0.02, "{orogenic}: {gain}");
+        }
+        let mut params = TectonicParams::default();
+        params.set("keel.enabled", 1.0).unwrap();
+        let simulation = Simulation::new(crate::sphere::SphereMesh::icosphere(3), 4, params, 1);
+        for orogenic in [0.0, 0.3, 0.5, 0.86, 1.0] {
+            let crust = continent(215e3, orogenic);
+            let strength = simulation.sheet_strength(&crust);
+            assert!(strength <= 1.0, "{strength}");
+            let mut off = simulation.params.clone();
+            off.keel.sheet = false;
+            assert!(
+                strength
+                    >= 0.999 * {
+                        let mut s =
+                            Simulation::new(crate::sphere::SphereMesh::icosphere(3), 4, off, 1);
+                        s.time = simulation.time;
+                        s.sheet_strength(&crust)
+                    }
+            );
+        }
+    }
+
     /// Crustal flow mixing continental crust into a sample of sea floor (#248): the thermal
     /// state of the lithosphere mixes (older), but the sea floor keeps the formation age of its
     /// oceanic crust instead of inheriting the continent's nominal one; two sea floors give

@@ -3067,6 +3067,43 @@ mod tests {
         }
     }
 
+    /// The residue carried by an addition (#274: diffuse shortening, underthrust collisions)
+    /// goes to the receivers in proportion to the crust each gets; what finds no receiver is
+    /// booked as lost.
+    #[test]
+    fn collisions_lose_or_underthrust_the_keel() {
+        let mut simulation = single_continent();
+        simulation.params.keel.enabled = true;
+        let cell = 100u32;
+        let total = |simulation: &Simulation| {
+            simulation
+                .plates
+                .iter()
+                .flat_map(|p| p.crust.iter().flatten())
+                .fold(Keel::NONE, |sum, c| sum + c.keel)
+        };
+        let before = total(&simulation);
+        let carried = Keel {
+            thickness: 90e3,
+            melt: 2e7,
+            initial: 10e3,
+        };
+        let addition = CrustAddition {
+            keel: carried,
+            ..continental_collision(cell, 20e3)
+        };
+        simulation.apply_additions(&[addition], 1.0);
+        let gained = total(&simulation) - before;
+        let flows = simulation.keel_flows();
+        assert!((gained.thickness - flows.received.thickness).abs() < 1e-6);
+        assert!(
+            (flows.received.thickness + flows.additions_lost.thickness - carried.thickness).abs()
+                < 1e-6
+        );
+        assert!(flows.received.thickness > 0.99 * carried.thickness);
+        assert!((gained.melt - flows.received.melt).abs() < 1e-3);
+    }
+
     #[test]
     fn collision_deficit_follows_the_thickening_strain() {
         // #230: each sample of the band gets a deficit equal to its thickening strain Δh/h,

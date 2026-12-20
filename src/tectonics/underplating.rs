@@ -151,15 +151,14 @@ impl Melting {
         self.rift_melt_below(0.0, before, after)
     }
 
-    /// [`Melting::rift_melt`] of lithosphere at least `keel` m thick per m of crust (a keel
-    /// stretched together with its crust, #274; 0 without).
-    fn rift_melt_below(&self, keel: f64, before: f64, after: f64) -> f64 {
+    /// [`Melting::rift_melt`] of lithosphere `lid` m thick under crust of the reference
+    /// thickness where that is thicker than [`Melting::lid`] (a keel, #274; 0 without).
+    fn rift_melt_below(&self, lid: f64, before: f64, after: f64) -> f64 {
         if !self.rift || after >= before || after < 0.0 {
             return 0.0;
         }
-        let base = |thickness: f64| {
-            (self.lid * thickness / REFERENCE_CONTINENTAL_THICKNESS).max(keel * thickness)
-        };
+        let lid = if lid > self.lid { lid } else { self.lid };
+        let base = |thickness: f64| lid * thickness / REFERENCE_CONTINENTAL_THICKNESS;
         (self.column_melt(base(after)) - self.column_melt(base(before))).max(0.0)
     }
 
@@ -263,12 +262,7 @@ impl Melting {
     /// Melts the lithosphere below `crust`, whose crust thinned from `before` to `after` m,
     /// and underplates the melt; returns the mass added.
     pub fn rift(&mut self, crust: &mut Crust, before: f64, after: f64) -> f64 {
-        let keel = if self.keel_lid && crust.is_continental_origin() && after > 0.0 {
-            keel::lithosphere(crust) / after
-        } else {
-            0.0
-        };
-        let melt = self.rift_melt_below(keel, before, after);
+        let melt = self.rift_melt_below(self.lid_of(crust), before, after);
         let added = self.underplate(crust, melt);
         self.added_rift += added;
         self.keel_rift += self.add_residue(crust, added, f64::INFINITY);

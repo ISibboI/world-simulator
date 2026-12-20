@@ -435,6 +435,7 @@ mod tests {
             bottom_restite: f32::NAN,
             bottom_heat: f32::NAN,
             moho_temperature: f32::NAN,
+            dry_base: f32::NAN,
         }
     }
 
