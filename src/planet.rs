@@ -131,6 +131,9 @@ pub struct Planet {
     regolith: RegolithFields,
     /// The carbonate precipitated (#200).
     carbonate: CarbonateFields,
+    /// Whether an impossible state of the hydrology, climate or carbon cycle stops the run
+    /// (#312, see [`crate::plausibility`]); on by default.
+    plausibility_checks: bool,
 }
 
 /// A step of the planet in progress (see [`Planet::begin_step`]): which part comes next, and what
@@ -771,6 +774,7 @@ impl Planet {
             ocean_mismatch: 0,
             regolith: RegolithFields::new(cell_count),
             carbonate: CarbonateFields::new(cell_count),
+            plausibility_checks: true,
         };
         planet.update_water_cycle(&view);
         planet
@@ -1320,6 +1324,11 @@ impl Planet {
                 elevation
             };
             let bedrock_density = self.tectonics.bedrock_densities();
+            // The hydrology's input (#312): a broken crust column or sea level would otherwise
+            // send the whole ocean into one cell.
+            self.check_plausible(|time| {
+                crate::plausibility::check_surface(time, surface, &bedrock_density)
+            });
             let result = erode(
                 self.tectonics.mesh(),
                 &Surface {
@@ -1459,6 +1468,14 @@ impl Planet {
             // are a sign that the hydrology took the ocean for a lake (#280), unless the planet
             // has lost most of its water.
             let water = self.tectonics.water_volume();
+            self.check_plausible(|time| {
+                crate::plausibility::check_hydrology(
+                    time,
+                    result.hydrology.lake_volume,
+                    water,
+                    self.tectonics.ocean_volume(),
+                )
+            });
             if result.hydrology.lake_volume > 0.5 * water {
                 error!(
                     "the lakes hold {:.3e} of the planet's {water:.3e} m³ of water: did the \
@@ -1535,6 +1552,9 @@ impl Planet {
         eroded: &[(f64, f64, f64, f64)],
         dt: f64,
     ) -> Vec<LandCell> {
+        self.check_plausible(|time| {
+            crate::plausibility::check_climate(time, &self.temperature.fields().annual_mean)
+        });
         let fields = self.temperature.fields();
         let runoff = &self.climate.water_cycle().runoff;
         let bedrock_density = self.tectonics.bedrock_densities();
@@ -1629,6 +1649,28 @@ impl Planet {
             self.carbon.state().pressure,
             self.tectonics.ocean_volume()
         );
+        self.check_plausible(|time| {
+            let state = self.carbon.state();
+            crate::plausibility::check_carbon(
+                time,
+                &[
+                    ("pCO₂ (bar)", state.pressure),
+                    ("the exogenic carbon (mol)", state.carbon),
+                    ("the carbon in the air (mol)", state.atmosphere),
+                    ("the ocean volume (m³)", self.tectonics.ocean_volume()),
+                ],
+                forcing,
+            )?;
+            // NaN without an ocean to solve; infinite is a failure.
+            if !self.deep_ocean.temperature.is_nan() {
+                crate::plausibility::check_temperature(
+                    time,
+                    "the bottom water",
+                    self.deep_ocean.temperature,
+                )?;
+            }
+            Ok(())
+        });
         if self.carbon.params().enabled {
             self.temperature.params_mut().greenhouse_forcing = forcing;
         }
@@ -1661,6 +1703,26 @@ impl Planet {
         );
         self.alter_sea_floor(dt);
         land
+    }
+
+    /// Turns the plausibility checks (#312, see [`crate::plausibility`]) on or off. They only
+    /// read the state, so a run that passes them is the same without them.
+    pub fn set_plausibility_checks(&mut self, on: bool) {
+        self.plausibility_checks = on;
+    }
+
+    /// Stops the run (#312) if `check` finds the state impossible, with its message, the time
+    /// and how to turn the checks off; does nothing if the checks are off.
+    fn check_plausible(&self, check: impl FnOnce(f64) -> Result<(), String>) {
+        if !self.plausibility_checks {
+            return;
+        }
+        if let Err(error) = check(self.tectonics.time()) {
+            panic!(
+                "impossible state: {error}. The run stops here, at the cause, instead of failing \
+                 later elsewhere (`--no-plausibility-checks` turns the checks off; see #312)",
+            );
+        }
     }
 
     /// Logs the climate of the step every step (#232), for the trajectory between the
@@ -2593,6 +2655,30 @@ mod tests {
         ] {
             assert!(line.contains(part), "{part}: {line}");
         }
+    }
+
+    /// #312: an impossible state stops the run with the check's message and the time, and
+    /// not when the checks are off; a healthy planet passes every check.
+    #[test]
+    fn impossible_states_stop_the_run_unless_the_checks_are_off() {
+        let mut planet = small_planet();
+        planet.step(1.0);
+        planet.check_plausible(|time| {
+            crate::plausibility::check_climate(time, &planet.temperature.fields().annual_mean)
+        });
+        let water = planet.tectonics.water_volume();
+        let lakes = |time| crate::plausibility::check_hydrology(time, 3.7e35, water, water);
+        let message = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            planet.check_plausible(lakes)
+        }))
+        .expect_err("the check stops the run");
+        let message = message
+            .downcast_ref::<String>()
+            .expect("a formatted message");
+        assert!(message.contains("at 1.0 Myr"), "{message}");
+        assert!(message.contains("3.700e35"), "{message}");
+        planet.set_plausibility_checks(false);
+        planet.check_plausible(lakes);
     }
 
     const RADIUS: f64 = 6.371e6;
