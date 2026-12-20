@@ -789,3 +789,54 @@ Not taken: tracing the underthrust rule with a second residue in the same runs (
 first option). It would save 8 runs but needs a duplicate of every transport rule that is
 deleted afterwards; the separate passive arm PU costs no extra code.
 
+
+## 13. Implementation notes (2026-12-20, after Sebastian's decisions)
+
+Decisions (2026-12-19): D1 the narrower scope; D2 no isostasy (later, on top of #208's piece A,
+PR #314); D3 the census decides as pre-registered; D4 build on #298 (merged as #308); D5
+`lithosphere.lid_continents` stays off; D6 keels for their own physics, the #230 criterion is
+"the deforming continental share must not rise, fresh belts stay weak". Implemented on main
+13bd15e (= 251f63e's source tree). Where the code differs from the sections above:
+
+- **§3.6 heat flow, adjusted to #308.** #308 replaced the fixed basal heat flow by a conductive
+  column: crust over a mantle lid down to the steady continental lithosphere
+  (`weak_zones::continental_lithosphere_thickness(0, craton)` times the thermal term of the
+  strength age) at a fixed base temperature (`eclogite::continental_geotherm`), used for the
+  Moho temperature and for the continental mantle heat flow (`Simulation::cell_heat_flow`). That
+  is the full conductive expression that §3.6's `110 km / L` factor only approximated. So
+  `keel.heat_flow` does not add a factor: it makes the geotherm's lithosphere the carried keel's
+  (`keel::effective_craton` instead of `Crust::craton`), i.e. `L_ss = clamp(crust + residue,
+  110, 250 km)`. The keel thereby sets the thickness of #308's lithosphere physically: 110 km
+  where the dry layer is no deeper than a plate, the dry base where it is deeper, 250 km at
+  most; plume heating and stretching still thin it through the strength age as on main. A full
+  keel takes ~14 mW/m² at the reference mantle (test `keels_lower_the_basal_heat_flow`). With
+  `eclogite.lithospheric_geotherm=0` (main before #308) `keel.heat_flow` has no effect. The
+  switch is passed as `EclogiteParams::keel`, set per step by `eclogite_heat_params`.
+- **R1 fallback, adjusted to #308.** #308 is merged, so continental Mohos are back in a
+  plausible range and the first branch of R1 applies: if criterion 3 fails, the sheet's gain is
+  scaled by `clamp((700 °C − T_moho) / (700 °C − T_ref), 0, 1)` with `T_moho` the sample's
+  relaxed `Crust::moho_temperature` and `T_ref` the steady `eclogite::moho_temperature` of the
+  same column with 35 km of crust (hot thick crust decouples from its root). The
+  `keel.sheet=0` branch stays the fallback of criterion 2.
+- **Initial residue (§3.2).** Only the continents' residue at the start counts as
+  `Keel::initial`, not the start's sea floor (arcs built on it form during the run and would
+  otherwise count as nuclei). A **nucleus** (§9.4) is a cell whose initial residue alone makes
+  a keel under crust of the reference thickness: `35 km + keel_initial ≥ 150 km`.
+- **Rift melting under a keel (§3.7).** As written: the lid of the rift formula is
+  `max(continental_lid, L)` (`Melting::lid_of`) on the 35 km reference, `lid · h / 35 km`.
+- **Books (§3.3).** One `KeelFlows` (thickness, melt and the initial part): initial, ridge,
+  plume, rift, delamination; subducted, collision lost, merge lost, removed (dead plates and
+  replaced samples), additions lost (no receiver or rounding), capped; consumed and received
+  for the transfers (shortening; collisions and merges with `keel.underthrust`). The residual is
+  logged relative to the inventory and tested at < 10⁻⁹ (`keel_books_close`, both collision
+  rules, with erosion-like crust-only changes). The continental inventory is logged; a separate
+  continental residual is not computed, because samples change class (arcs become continental)
+  without a flow.
+- **History codec.** Channel 50, the dry base, as `Unsigned(10 m)` (2 bytes; there is no
+  1-byte linear code), 76 bytes per cell, `VERSION` 25. `CellInfo::dry_base` (NaN with the keel
+  off), a cell-panel row "Keel" ("dry to 183 km"). #316 also bumps the codec to 25: whichever
+  merges second takes 26.
+- **Not implemented:** the isostasy arm (§3.8, D2) and its test 19.
+- **Switch defaults during the evaluation:** `keel.enabled=0` (main bit for bit), the
+  couplings on (they need `enabled`); the passive state is `keel.enabled=1 keel.strength=0
+  keel.heat_flow=0 keel.melting=0`.
