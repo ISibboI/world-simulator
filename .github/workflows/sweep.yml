@@ -143,24 +143,55 @@ jobs:
           for e in "${envs[@]}"; do
             [[ "$e" =~ ^[A-Za-z_][A-Za-z0-9_]*=.*$ ]] || { echo "::error::bad env entry: $e"; exit 1; }
           done
+          # run_seed SEED [EXTRA_ARGS...]: every seed directory gets `exit` and `seconds`, also when
+          # the seed fails. GitHub runs this step with `bash -e`, so the exit code is caught with
+          # `|| rc=$?` (a bare failing command would end the subshell before writing them).
+          # `timeout` stops a seed 10 min before the job's timeout-minutes (350), so a seed that runs
+          # too long still records exit 124 (137 if TERM doesn't stop it within 60 s) and its time,
+          # and the artifact still gets uploaded; a trap could not catch the runner's final kill.
           run_seed() {
-            local s=$1 d="out/seed-$1" t0 rc
+            local s=$1 d="out/seed-$1" t0 rc=0
+            shift
             mkdir -p "$d"
             t0=$(date +%s)
-            env "${envs[@]}" ./dist/world-simulator --headless --seed "$s" --output "$d" "${args[@]}" > "$d/log.txt" 2>&1
-            rc=$?
+            env "${envs[@]}" timeout --signal=TERM --kill-after=60 340m \
+              ./dist/world-simulator --headless --seed "$s" --output "$d" "${args[@]}" "$@" \
+              > "$d/log.txt" 2>&1 || rc=$?
             echo $rc > "$d/exit"; echo $(( $(date +%s) - t0 )) > "$d/seconds"
             echo "seed $s: exit $rc after $(cat "$d/seconds") s"
             return $rc
           }
           pids=()
           for s in $SEEDS; do run_seed "$s" & pids+=($!); done
+          if [ "$EVENT" != workflow_dispatch ]; then
+            # PR smoke test: one extra seed that fails on purpose (the speed limit stops it in the
+            # first step); its failure is expected and checked in "Check smoke test".
+            run_seed 99 --set speed_limit=1e-9 & expected_failure=$!
+          fi
           fail=0
           for p in "${pids[@]}"; do wait "$p" || fail=1; done
+          [ -z "${expected_failure:-}" ] || wait "$expected_failure" || true
           cp dist/commit out/
           printf '%s\n' "$SIM_ARGS" > out/args
           printf '%s\n' "${INPUT_ENV:-}" > out/env
           exit $fail
+
+      - name: Check smoke test
+        if: always() && github.event_name == 'pull_request'
+        run: |
+          set -uo pipefail
+          bad=0
+          for d in out/seed-0 out/seed-1 out/seed-99; do
+            for f in log.txt exit seconds; do
+              [ -s "$d/$f" ] || { echo "::error::$d/$f is missing"; bad=1; }
+            done
+            if [ -s "$d/exit" ]; then echo "$d: exit $(cat "$d/exit"), $(cat "$d/seconds" 2>/dev/null) s"; fi
+          done
+          if [ -s out/seed-99/exit ] && [ "$(cat out/seed-99/exit)" = 0 ]; then
+            echo "::error::seed 99 (speed_limit=1e-9) should have failed"; bad=1
+          fi
+          echo "--- tail of out/seed-99/log.txt"; tail -n 5 out/seed-99/log.txt || true
+          exit $bad
 
       - uses: actions/upload-artifact@v7
         if: always()
