@@ -522,17 +522,17 @@ mod tests {
     #[test]
     fn plateaus_resist_subduction_and_flood_basalts_rise_little() {
         let mut ocean = oceanic(80.0);
-        let depth = ocean.surface_elevation(0.0, 0.0);
+        let depth = ocean.surface_elevation(0.0, 0.0, Isostasy::REFERENCE);
         ocean.add_crust(20_000.0, PLUME_CRUST_DENSITY, (0.0, 0.0), 75_000.0);
         assert!(ocean.resists_subduction(SubductionCriterion::REFERENCE));
         assert!(!ocean.is_continental_origin());
-        let rise = ocean.surface_elevation(0.0, 0.0) - depth;
+        let rise = ocean.surface_elevation(0.0, 0.0, Isostasy::REFERENCE) - depth;
         assert!((2000.0..4500.0).contains(&rise), "{rise}");
 
         let mut land = continental();
-        let height = land.surface_elevation(0.0, 0.0);
+        let height = land.surface_elevation(0.0, 0.0, Isostasy::REFERENCE);
         land.add_crust(1500.0, PLUME_CRUST_DENSITY, (0.0, 0.0), 75_000.0);
-        let rise = land.surface_elevation(0.0, 0.0) - height;
+        let rise = land.surface_elevation(0.0, 0.0, Isostasy::REFERENCE) - height;
         assert!((100.0..300.0).contains(&rise), "{rise}");
         assert!(land.is_continental_origin());
     }

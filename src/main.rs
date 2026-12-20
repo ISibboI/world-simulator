@@ -593,6 +593,7 @@ impl Cli {
             parameters.set(name, value)?;
             overrides.push((name, value));
         }
+        parameters.tectonics.validate()?;
         Ok((parameters, overrides))
     }
 
@@ -1313,13 +1314,21 @@ fn snapshot(
         // The mantle's thermal state (#208 phase 3) and the sea floor it makes.
         let flow = simulation.heat_flow();
         let time = simulation.time();
-        let (mut oceanic, mut young, mut ridge, mut old) =
-            ((0.0, 0usize), (0.0, 0usize), (0.0, 0usize), (0.0, 0usize));
+        let isostasy = simulation.isostasy();
+        let (mut oceanic, mut young, mut ridge, mut old, mut residue) = (
+            (0.0, 0usize),
+            (0.0, 0usize),
+            (0.0, 0usize),
+            (0.0, 0usize),
+            (0.0, 0usize),
+        );
         for cell in 0..simulation.mesh().len() as u32 {
             let crust = simulation.surface_crust(cell);
             if !crust.is_oceanic() {
                 continue;
             }
+            residue.0 += crust.residue_elevation(isostasy);
+            residue.1 += 1;
             let age = crust.age(time);
             let depth = simulation.surface_elevation(cell);
             oceanic.0 += crust.thickness;
@@ -1341,7 +1350,8 @@ fn snapshot(
             "    mantle: T_p {:.1} °C | radiogenic heat mantle {:.1} TW, crust {:.1} TW (×{:.2} \
              today's), core {:.1} TW | loss oceanic {:.1} TW, continental {:.1} TW, Urey ratio \
              {:.2} | surface heat flow {:.1} TW, {:.1} mW/m² | oceanic crust {:.2} km (< 10 Myr \
-             {:.2} km), depth < 5 Myr {:.0} m, ≥ 100 Myr {:.0} m",
+             {:.2} km), depth < 5 Myr {:.0} m, ≥ 100 Myr {:.0} m | sea-floor isostasy: thermal \
+             ×{:.3}, residue {:+.0} m dry",
             simulation.mantle_temperature(),
             flow.mantle_production / 1e12,
             flow.crust / 1e12,
@@ -1356,6 +1366,8 @@ fn snapshot(
             mean(young) / 1e3,
             mean(ridge),
             mean(old),
+            isostasy.thermal,
+            mean(residue),
         );
         // The crust's heat production by composition and epoch (#268) and the surface heat
         // flow of continental and other crust (over a 1 Myr window, as in the cell dumps).

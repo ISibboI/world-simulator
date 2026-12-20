@@ -520,6 +520,19 @@ impl Default for TectonicParams {
 }
 
 impl TectonicParams {
+    /// Checks combinations of switches that are not supported: the residue term of the
+    /// elevation (`lithosphere.elevation_residue`) needs the melting column
+    /// (`thermal.melt_column`; with the linear law the term would jump at zero crust).
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if self.lithosphere.elevation_residue && !self.thermal.melt_column {
+            anyhow::bail!(
+                "lithosphere.elevation_residue=1 needs thermal.melt_column=1 \
+                 (set lithosphere.elevation_residue=0 with the linear melt law)"
+            );
+        }
+        Ok(())
+    }
+
     /// Sets the tunable parameter `name` (the field name, with `events.` for
     /// [`PlateEventParams`] fields, `matching.` for [`MatchingParams`] fields;
     /// `matching.distinct` and `mantle.steady_start` are off for 0 and on otherwise) to `value`.
@@ -1206,7 +1219,10 @@ impl Simulation {
                     cohort: Cohort::NONE,
                 }
             } else {
-                new_normal_ridge_crust(-ocean_age[cell], start_excess)
+                params
+                    .thermal
+                    .ridge_melt()
+                    .new_normal_crust(-ocean_age[cell], start_excess)
             };
             plates[plate_of_cell[cell] as usize].crust[cell] = Some(crust);
         }
@@ -1251,8 +1267,12 @@ impl Simulation {
         let ocean_age = triangular_ages(&ridge_distance, &is_continental);
         for (cell, &age) in ocean_age.iter().enumerate() {
             if !is_continental[cell] {
-                plates[plate_of_cell[cell] as usize].crust[cell] =
-                    Some(new_normal_ridge_crust(-age, start_excess));
+                plates[plate_of_cell[cell] as usize].crust[cell] = Some(
+                    params
+                        .thermal
+                        .ridge_melt()
+                        .new_normal_crust(-age, start_excess),
+                );
             }
         }
 
@@ -1830,7 +1850,7 @@ impl Simulation {
     /// Dry elevation (without the water load, see [`crate::isostasy`]) of a world cell showing
     /// `crust`: the crust's isostatic and thermal elevation plus the dynamic topography.
     fn cell_dry_elevation(&self, cell: u32, crust: &Crust) -> f64 {
-        crust.dry_elevation(self.time) + self.dynamic_topography[cell as usize]
+        crust.dry_elevation(self.time, self.isostasy()) + self.dynamic_topography[cell as usize]
     }
 
     /// Areal mass (kg/m², summed over cells) of all crust, including hidden samples.
@@ -2105,7 +2125,7 @@ impl Simulation {
         }
         let cell_area = self.cell_area();
         let cell_count = self.mesh.len();
-        let (time, sea_level) = (self.time, self.sea_level);
+        let (time, sea_level, isostasy) = (self.time, self.sea_level, self.isostasy());
         let mut seen = vec![false; self.plates.len() * cell_count];
         // (sample, weight, room in mol/m²), in the order of the cells.
         let mut samples: Vec<(Ownership, f64, f64)> = Vec::new();
@@ -2119,7 +2139,7 @@ impl Simulation {
                 .expect("owners always point to existing crust");
             if crust.thickness * crust.density <= 0.0
                 || !crust.is_oceanic()
-                || crust.surface_elevation(time, sea_level) >= 0.0
+                || crust.surface_elevation(time, sea_level, isostasy) >= 0.0
             {
                 continue;
             }
@@ -2483,7 +2503,7 @@ impl Simulation {
                     cell,
                     &crust,
                     crate::isostasy::to_surface(
-                        crust.dry_elevation(self.time) + dynamic - self.sea_level,
+                        crust.dry_elevation(self.time, self.isostasy()) + dynamic - self.sea_level,
                     ),
                 ) {
                     let rest = if metasediment {
@@ -2492,13 +2512,13 @@ impl Simulation {
                         crust
                     };
                     (
-                        rest.dry_elevation(self.time) + dynamic
+                        rest.dry_elevation(self.time, self.isostasy()) + dynamic
                             - crate::isostasy::sediment_dry_elevation(crust.sediment),
                         0.0,
                     )
                 } else {
                     (
-                        crust.dry_elevation(self.time) + dynamic,
+                        crust.dry_elevation(self.time, self.isostasy()) + dynamic,
                         crate::isostasy::sediment_pores(crust.sediment),
                     )
                 }
@@ -2671,7 +2691,8 @@ impl Simulation {
                 } else {
                     let crust = self.surface_crust(cell);
                     crate::isostasy::to_surface(
-                        crust.dry_elevation(self.time) + dynamic / f64::from(count)
+                        crust.dry_elevation(self.time, self.isostasy())
+                            + dynamic / f64::from(count)
                             - self.sea_level,
                     )
                 }
@@ -2689,7 +2710,10 @@ impl Simulation {
     /// Density giving the isostatic response of removing crust from the top, per world cell.
     pub fn bedrock_isostatic_densities(&self) -> Vec<f64> {
         (0..self.mesh.len() as u32)
-            .map(|cell| self.surface_crust(cell).removal_isostatic_density())
+            .map(|cell| {
+                self.surface_crust(cell)
+                    .removal_isostatic_density(self.isostasy())
+            })
             .collect()
     }
 
@@ -3442,7 +3466,9 @@ mod tests {
                 let crust = simulation.plates[owner.plate as usize].crust[owner.local as usize]
                     .as_ref()
                     .unwrap();
-                if crust.is_oceanic() && crust.surface_elevation(time, sea_level) < 0.0 {
+                if crust.is_oceanic()
+                    && crust.surface_elevation(time, sea_level, Isostasy::REFERENCE) < 0.0
+                {
                     total += capacity(crust) - crust.altered_carbon();
                 }
             }
@@ -3838,8 +3864,10 @@ mod tests {
     #[test]
     fn isostasy_gives_earth_like_elevations() {
         let ocean = |age: f64| new_oceanic_crust(-age);
-        assert!((ocean(0.0).surface_elevation(0.0, 0.0) + 2600.0).abs() < 1.0);
-        assert!((ocean(1000.0).surface_elevation(0.0, 0.0) + 5651.0).abs() < 1.0);
+        assert!((ocean(0.0).surface_elevation(0.0, 0.0, Isostasy::REFERENCE) + 2600.0).abs() < 1.0);
+        assert!(
+            (ocean(1000.0).surface_elevation(0.0, 0.0, Isostasy::REFERENCE) + 5651.0).abs() < 1.0
+        );
         assert!(!ocean(0.0).is_continental());
 
         let continent = |thickness| Crust {
@@ -3862,9 +3890,27 @@ mod tests {
         };
         // Normal continental crust stands a few hundred metres above sea level, doubly
         // thickened crust forms high plateaus like Tibet, thinned crust forms shelves.
-        assert!((200.0..900.0).contains(&continent(35_000.0).surface_elevation(0.0, 0.0)));
-        assert!((4500.0..5500.0).contains(&continent(70_000.0).surface_elevation(0.0, 0.0)));
-        assert!((-500.0..0.0).contains(&continent(30_000.0).surface_elevation(0.0, 0.0)));
+        assert!(
+            (200.0..900.0).contains(&continent(35_000.0).surface_elevation(
+                0.0,
+                0.0,
+                Isostasy::REFERENCE
+            ))
+        );
+        assert!(
+            (4500.0..5500.0).contains(&continent(70_000.0).surface_elevation(
+                0.0,
+                0.0,
+                Isostasy::REFERENCE
+            ))
+        );
+        assert!(
+            (-500.0..0.0).contains(&continent(30_000.0).surface_elevation(
+                0.0,
+                0.0,
+                Isostasy::REFERENCE
+            ))
+        );
         assert!(continent(30_000.0).is_continental());
     }
 
@@ -3893,7 +3939,7 @@ mod tests {
                         reheated: NO_REHEATING,
                         cohort: Cohort::NONE,
                     };
-                    let elevation = crust.dry_elevation(0.0);
+                    let elevation = crust.dry_elevation(0.0, Isostasy::REFERENCE);
                     // At least 0.5 m per 100 m of crust (the thermal uplift fading out over the
                     // continental transition leaves a margin of ~1 m per 100 m on young
                     // lithosphere).
@@ -3956,8 +4002,8 @@ mod tests {
             cohort: Cohort::NONE,
         };
         assert!(
-            (continent(0.0).surface_elevation(0.0, 0.0)
-                - continent(1000.0).surface_elevation(0.0, 0.0))
+            (continent(0.0).surface_elevation(0.0, 0.0, Isostasy::REFERENCE)
+                - continent(1000.0).surface_elevation(0.0, 0.0, Isostasy::REFERENCE))
             .abs()
                 < 1.0
         );
@@ -3989,11 +4035,11 @@ mod tests {
                 thickness: thickness - removed,
                 ..crust
             };
-            let expected = thinner.surface_elevation(0.0, 0.0);
+            let expected = thinner.surface_elevation(0.0, 0.0, Isostasy::REFERENCE);
             let predicted = crate::isostasy::add_layer(
-                crust.surface_elevation(0.0, 0.0),
+                crust.surface_elevation(0.0, 0.0, Isostasy::REFERENCE),
                 -removed,
-                crust.removal_isostatic_density(),
+                crust.removal_isostatic_density(Isostasy::REFERENCE),
             );
             assert!(
                 (predicted - expected).abs() < 0.01,
@@ -4040,7 +4086,7 @@ mod tests {
         let thickness = became_continental_at.expect("arc became continental");
         assert!((18_000.0..28_000.0).contains(&thickness), "{thickness}");
         // A mature arc emerges above sea level.
-        assert!(crust.surface_elevation(0.0, 0.0) > 0.0);
+        assert!(crust.surface_elevation(0.0, 0.0, Isostasy::REFERENCE) > 0.0);
 
         // Intra-oceanic arcs start basaltic-andesitic and become of continental origin once
         // the arc crust has thickened.
@@ -4511,7 +4557,10 @@ mod tests {
         // Different dynamic topography under the two cells, on land.
         simulation.dynamic_topography[0] = 40.0;
         simulation.dynamic_topography[neighbor as usize] = -20.0;
-        simulation.sea_level = simulation.surface_crust(0).dry_elevation(simulation.time) - 500.0;
+        simulation.sea_level = simulation
+            .surface_crust(0)
+            .dry_elevation(simulation.time, Isostasy::REFERENCE)
+            - 500.0;
         let per_cell = simulation.surface_elevations();
         let merged = simulation.sample_surface_elevations();
         assert!((per_cell[0] - per_cell[neighbor as usize] - 60.0).abs() < 1e-9);

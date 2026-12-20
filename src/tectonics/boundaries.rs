@@ -230,7 +230,7 @@ impl Simulation {
                     continue;
                 }
                 let mobility = (excess / params.crustal_flow_range).min(1.0).powi(3);
-                let source_elevation = source.dry_elevation(self.time);
+                let source_elevation = source.dry_elevation(self.time, self.isostasy());
                 let response = crate::isostasy::dry_response(source.density);
                 let r = self.mesh.vertex(cell);
                 for &neighbor in self.mesh.neighbors(cell) {
@@ -246,7 +246,8 @@ impl Simulation {
                     if !hole && !receiver.is_continental_origin_column() {
                         continue;
                     }
-                    let drop = source_elevation - receiver.dry_elevation(self.time);
+                    let drop =
+                        source_elevation - receiver.dry_elevation(self.time, self.isostasy());
                     if drop <= 0.0 {
                         continue;
                     }
@@ -418,6 +419,7 @@ impl Simulation {
         let elements_active = params.thermal.sediment_elements_active();
         // New sea floor melts from the mantle of the step (#208 phase 3).
         let mantle_excess = thermal.excess();
+        let ridge_melt = thermal.coupling.ridge_melt;
         // The subduct-or-resist decision at the step's mantle (#271).
         let criterion = polarities.criterion;
         // Arc crust per subducted sample follows the wedge's melt productivity (#208 step 2).
@@ -965,7 +967,7 @@ impl Simulation {
         if queue.is_empty() {
             // All crust was destroyed, which can only happen in degenerate configurations.
             // Restart with the first plate covering the first cell.
-            let crust = new_normal_ridge_crust(time, mantle_excess);
+            let crust = ridge_melt.new_normal_crust(time, mantle_excess);
             plates[0].crust[0] = Some(crust);
             ledger.record(Term::NewSeaFloor, crust.mass());
             new_owners[0] = Some(Ownership { plate: 0, local: 0 });
@@ -1046,8 +1048,9 @@ impl Simulation {
                         let rate = opening.unwrap_or(0.0) * params.planet_radius * 100.0 / 1e6;
                         let crust = new_ridge_crust(
                             time,
-                            ridge_crust_thickness(rate, mantle_excess),
+                            ridge_melt.crust_thickness(rate, mantle_excess),
                             mantle_excess,
+                            ridge_melt,
                         );
                         ledger.record(Term::NewSeaFloor, crust.mass());
                         gap_statistics.record_new_sea_floor(&crust);
@@ -1098,7 +1101,7 @@ impl Simulation {
                         // No opening measured here: crust of normal thickness. Its whole area
                         // is new sea floor (for the seafloor weathering), also where it
                         // replaces consumed crust (the ledger books the net mass).
-                        let crust = new_normal_ridge_crust(time, mantle_excess);
+                        let crust = ridge_melt.new_normal_crust(time, mantle_excess);
                         ledger.record(Term::NewSeaFloor, crust.mass() - replaced);
                         gap_statistics.record_new_sea_floor(&crust);
                         plate.crust[local as usize] = Some(crust);
@@ -1148,6 +1151,7 @@ impl Simulation {
                 plates,
                 owners,
                 time,
+                thermal.coupling.isostasy,
                 &params.matching,
                 matching_scratch,
                 matching_statistics,
@@ -1197,7 +1201,7 @@ impl Simulation {
             .collect();
         let elevations: Vec<f64> = crusts
             .iter()
-            .map(|crust| crust.dry_elevation(self.time))
+            .map(|crust| crust.dry_elevation(self.time, self.isostasy()))
             .collect();
         (0..cell_count as u32)
             .map(|cell| {
@@ -2791,8 +2795,8 @@ mod tests {
         let neighbor =
             simulation.plates[0].crust[simulation.mesh.neighbors(local)[0] as usize].unwrap();
         assert!(neighbor.age(time) < 1000.0);
-        let now = neighbor.surface_elevation(time, 0.0);
-        let later = neighbor.surface_elevation(time + 100.0, 0.0);
+        let now = neighbor.surface_elevation(time, 0.0, Isostasy::REFERENCE);
+        let later = neighbor.surface_elevation(time + 100.0, 0.0, Isostasy::REFERENCE);
         assert!(later < now - 50.0, "{now} → {later}");
     }
 
@@ -3269,7 +3273,11 @@ mod tests {
         assert!(simulation.one_cell_holes()[cell as usize]);
         let mass = simulation.total_mass();
         let depth = |simulation: &Simulation| {
-            let elevation = |c: u32| simulation.surface_crust(c).dry_elevation(0.0);
+            let elevation = |c: u32| {
+                simulation
+                    .surface_crust(c)
+                    .dry_elevation(0.0, Isostasy::REFERENCE)
+            };
             simulation
                 .mesh
                 .neighbors(cell)
