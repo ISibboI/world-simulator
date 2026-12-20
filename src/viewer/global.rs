@@ -734,14 +734,15 @@ fn planet_rows(ui: &mut egui::Ui, view: &PlanetView, narrow: bool) {
                     ui,
                     "Polar wander",
                     format!(
-                        "{:.2}°/Myr, {:.0}° since the start",
+                        "{:.2}°/Myr, {:.0}° in all",
                         global.polar_wander_rate, global.polar_wander_total
                     ),
-                    "True polar wander: the solid planet turns relative to its spin axis so \
-                     that the mantle's mass excesses (old sunken slabs, through the flow they \
-                     drive) lie towards the poles and slab-free regions on the equator; the \
-                     rate of the last step, and the angle turned since the start. Plate \
-                     velocities are shown relative to the mantle.",
+                    "True polar wander: the solid planet turns relative to its spin axis. \
+                     Sunken slabs, together with the sag of the surface and the core they drive, \
+                     act as mass deficits, so they turn towards the poles and slab-free regions \
+                     towards the equator. The rate of the last step, and the angle turned since \
+                     the initial alignment of the start. Plate velocities are shown relative to \
+                     the mantle.",
                 );
                 spark(ui, |g| g.polar_wander_rate);
                 ui.end_row();

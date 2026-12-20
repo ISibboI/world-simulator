@@ -120,7 +120,8 @@ planet is ~0.5 K cooler, mostly at the equator.
 | gap fills per Myr: new sea floor, shared | 455, 1481 | 360, 1000 | |
 | sea-floor production: created / kinematic | **1.29–1.55** (by seed) | 1.09–1.16 | |
 | regolith on cold land (median) | 0.15 m [0.12, 0.19] | 0.19 [0.16, 0.25] | overlap |
-| wall time to 1000 Myr (GitHub) | median ~2160 s | ~1710 s | **+26%** (≤ 30% accepted) |
+| wall time to 1000 Myr (GitHub) | median ~2160 s | ~1710 s | +26% of the medians; per seed ×1.04–1.88, median ×1.19 (uncontrolled runners) |
+| substeps per Myr (from the plate-matching passes; review) | ~3.3 | ~2.7 | +22% |
 
 **A grid artefact that scales with the polar wander.** The model fills gaps between plates
 with new sea floor and consumes overlaps; even plates moving rigidly over the world grid make
@@ -133,6 +134,17 @@ mean ocean age by ~10 Myr and raises ridge length, production and subduction ali
 closed; the consumed crust is booked as subducted oceanic). The ridges' CO₂ follows the
 production. Nothing in the force balance sees TPW; the kinematic production (4.2 against
 3.9 km²/yr) moves much less than the created one.
+
+**Not all of the shift is the artefact** (independent review, [review-results.md](review-results.md),
+finding 1): the *kinematic* spreading is also higher (+11%, 4.05–4.58 against 3.46–4.24 km²/yr,
+Mann–Whitney p ≈ 0.003), matching the +10% ridge length, and it does not follow the TPW path
+(r = 0.06, while created/kinematic follows it with r = 0.96). Ocean age goes roughly with the
+production: about one third of the age shift is the path-scaled artefact, two thirds come with
+longer ridges whose cause is open (a real effect of the changed land latitudes and erosion, a
+subtler artefact, or chance in 8 seeds). Open checks before turning it on: a control that
+applies the same rotation history about random axes (separates "the solid turns" from "where
+it turns to"), and a unit test with smaller substeps (artefact per degree or per resampling
+pass).
 
 This is the "risk 11" of the plan: a resampling artefact of the existing kind (#64), measured
 rather than fixed. Fixing it means limiting the gap fills at ridges to the kinematic opening
@@ -147,10 +159,17 @@ The evaluation fails one acceptance criterion of the plan: the ocean age and the
 production shift beyond the seed spread, through the grid artefact above.
 
 So the switch stays **off by default** in this PR (decision 2a was "on if the evaluation
-passes"). Decision for Sebastian: turn it on anyway (one line, `polar_wander: true`), accepting
-~10 Myr younger ocean floor and ~20% more sea-floor turnover; or keep it off until the gap
-filling is tied to the kinematic opening (a separate issue, which would also reduce the
-existing 9–16% artefact of plate motion).
+passes"). Decision for Sebastian: (a) turn it on anyway (one line, `polar_wander: true`),
+accepting ~10 Myr younger ocean floor and ~20% more sea-floor turnover, a third of it a known
+grid artefact and two thirds not yet explained; (b) keep it off and first run the control above
+(8 more runs, within the approved budget) to find the cause of the longer ridges; or (c) keep it
+off until the gap filling is tied to the kinematic opening (a separate issue, which would also
+reduce the existing 9–16% artefact of plate motion).
+
+Minor (review): `LipEvent.position` stays a world position of the event time (read by the cell
+info for 3 Myr after an event; a few tenths of a degree off); the rate statistics' first
+interval includes the alignment step (small); with `T` of ~2–3 kyr the pole follows the axis
+within about a degree, so sensitivity runs on `T` were not spent.
 
 Snapshots: seed 5 at 300 and 1000 Myr on and off look like plausible planets; with TPW the
 continents sit at lower latitudes; no seam, stripe or pole artefact.
