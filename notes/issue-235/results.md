@@ -164,7 +164,7 @@ law (A2) the hot slabs return most of their water at the arcs and the ocean shri
 | 2000 | 1527 | 1.05 | −1.5 | 0.57 / 0.47 | 0.28 → 0.66 | 25.4 → 29.6 | 81 | 0.12 | −0.6 | 0.88 | −245 ± 47 | 49 → 44 | 20 → 23 |
 | 3000 | 1429 | 0.99 | −0.1 | 0.81 / 0.74 | 0.11 → 0.16 | 27.3 → 28.0 | 109 | 0.15 | −1.4 | 0.80 | −439 ± 90 | 37 → 31 | 26 → 30 |
 | 3500 (L2: 5 seeds) | 1388 | 0.96 | −0.7 | 0.87 / 0.86 | 0.042 → 0.051 | 27.3 → 27.1 | 125 | 0.18 | −1.6 | 0.76 | | 40 → 32 | 27 → 33 |
-| 4000 (2 seeds each) | 1351 | 0.92 | −0.5 | 0.94 / 0.96 | 0.014 → 0.018 | | 149 | 0.24 | −2.3 | 0.70 | | 55 → 24 | 22 → 40 |
+| 4000 (2 seeds each, not the same seeds: L0 0, 7; L2 3, 6) | 1351 | 0.92 | −0.5 | 0.94 / 0.96 | 0.014 → 0.018 | | 149 | 0.24 | −2.3 | 0.70 | | 55 → 24 | 22 → 40 |
 
 - **Carbon.** As the mantle cools the slabs keep their carbon (survived share 0.5 → 0.9) and
   the mantle's inventory falls slowly to ~N_ref (0.92–0.99 after 3 Gyr): the reservoir ends
@@ -180,8 +180,9 @@ law (A2) the hot slabs return most of their water at the arcs and the ocean shri
   the land share rises by ~4 points; the flooded share falls by ~5–8 points (not significant
   per snapshot before 4000 Myr).
 - How strongly the late regassing grows depends on `k_deep` (D3): the logged k_deep 0 / 0.25
-  regassing at 3000 Myr are 4.3 / 3.9e11 vs the model's 3.4e11, i.e. a smaller warming of the
-  slab interior would roughly double the late net regassing.
+  regassing at 3000 Myr are 4.3 / 3.9e11 vs the model's 3.4e11, i.e. without any warming of the
+  slab interior the late net regassing would be ~1.7× the model's (−2.3 instead of −1.4e11
+  kg/yr).
 
 ## 6. Summary of the decisions
 
