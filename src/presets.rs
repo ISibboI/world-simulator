@@ -334,7 +334,8 @@ impl Parameters {
         parameters
     }
 
-    /// Overrides one parameter: `erosion.`, `climate.`, `temperature.`, `carbon.`, `escape.`,
+    /// Overrides one parameter: `erosion.`, `climate.`, `temperature.`, `carbon.`, `mantle.`
+    /// (#235, part of the carbon parameters), `escape.`,
     /// and `reduced.` (the reduced gases of the escape) select those parameters, anything else
     /// is a tectonic parameter.
     pub fn set(&mut self, name: &str, value: f64) -> anyhow::Result<()> {
@@ -344,6 +345,8 @@ impl Parameters {
             self.escape.set(name, value)
         } else if let Some(name) = name.strip_prefix("carbon.") {
             self.carbon.set(name, value)
+        } else if let Some(name) = name.strip_prefix("mantle.") {
+            self.carbon.mantle.set(name, value)
         } else if let Some(name) = name.strip_prefix("erosion.") {
             self.erosion.set(name, value)
         } else if let Some(name) = name.strip_prefix("climate.") {

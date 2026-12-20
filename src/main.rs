@@ -14,6 +14,7 @@ mod escape;
 mod hash;
 mod isostasy;
 mod koppen;
+mod mantle;
 mod math;
 mod ocean;
 mod pausing;
@@ -1482,8 +1483,15 @@ fn snapshot(
             ("lakes", sea_level_budget.lakes, previous_sea_level.lakes),
             ("escape", sea_level_budget.escape, previous_sea_level.escape),
         ];
+        // The water exchanged with the mantle (#235), when it is.
+        let mantle_water = (
+            "mantle water",
+            sea_level_budget.mantle_water,
+            previous_sea_level.mantle_water,
+        );
         let parts: Vec<String> = terms
             .iter()
+            .chain((mantle_water.1 != 0.0).then_some(&mantle_water))
             .map(|(name, now, before)| {
                 format!("{name} {now:+.1} | {:+.1}", (now - before) / years * 1e8)
             })
@@ -1514,6 +1522,7 @@ fn snapshot(
         log_carbonate(planet, previous_carbonate, years);
         log_altered_crust(planet, previous_carbonate, years);
         log_marble(planet, previous_carbonate, years);
+        log_mantle(planet);
         let trench = &statistics.trench_sediment;
         info!(
             "    sediment turned into crust (Gt/yr): burial metamorphism {:.2} on continental \
@@ -2621,6 +2630,39 @@ fn log_carbonate(planet: &Planet, previous: &CarbonateSnapshot, years: f64) {
     );
 }
 
+/// The mantle's carbon of the last step (#235), with `mantle.carbon`.
+fn log_mantle(planet: &Planet) {
+    let params = &planet.carbon_params().mantle;
+    if !params.carbon {
+        return;
+    }
+    let state = planet.carbon_state();
+    let reference = params.reference_carbon(planet.carbon_params().ridge_carbon);
+    let partition = planet.carbon_partition();
+    let mantle_temperature = planet.tectonics().mantle_temperature();
+    let sources = &state.sources;
+    let from_mantle = sources.ridges + state.arc_wedge + sources.plumes;
+    info!(
+        "    mantle carbon (#235): {:.4e} mol ({:.3} of N_ref {:.3e}; start {:.3e}) | from the \
+         mantle {:.2} Tmol/yr, into it {:.2} (net ingassing {:+.2}) | survived decarbonation: \
+         altered crust {:.3}, carbonate {:.3} (Höning et al.'s global φ at T_p {:.0} °C: {:.3}) \
+         | processed mantle {:.3e} kg/yr | partition: mantle {:.4e} mol",
+        state.mantle_carbon,
+        state.mantle_carbon / reference,
+        reference,
+        partition.mantle_initial,
+        from_mantle / 1e12,
+        state.deep_ingassing / 1e12,
+        (state.deep_ingassing - from_mantle) / 1e12,
+        state.survived_altered,
+        state.survived_carbonate,
+        mantle_temperature,
+        crate::mantle::honing_share(params, mantle_temperature),
+        state.processed_mantle,
+        partition.mantle,
+    );
+}
+
 /// Writes one CSV row per cell: latitude (°), surface elevation (m), rock-equivalent and bulk
 /// sediment thickness (m), crust thickness (m), density, felsic fraction and metasediment
 /// thickness (m), crust class (0 continental origin, 1 transitional, 2 oceanic), plate, age (Myr),
@@ -3161,9 +3203,10 @@ fn log_sediment_reservoirs(statistics: &PlanetStatistics) {
 /// of the start's inventory, as the removed `--present-day-start` gave (without its generated
 /// sediment cover), and today's mantle (1350 °C, #208 phase 3: the start's hot mantle makes thick
 /// sea floor that stands higher and floods the continents). For tests of the view that need land
-/// or lakes at once; not a start of the simulation.
+/// or lakes at once; not a start of the simulation. The mantle's carbon (#235) is not a
+/// reservoir: its sources are the coefficients' (today's mantle).
 #[cfg(test)]
-pub(crate) const TODAY_LIKE_START: [&str; 10] = [
+pub(crate) const TODAY_LIKE_START: [&str; 12] = [
     "--set",
     "ocean_volume=1.335e18",
     "--set",
@@ -3174,6 +3217,8 @@ pub(crate) const TODAY_LIKE_START: [&str; 10] = [
     "temperature.greenhouse_forcing=61.76337115072935",
     "--set",
     "carbon.unaltered_start=0",
+    "--set",
+    "mantle.carbon=0",
 ];
 
 /// The options `args` with [`TODAY_LIKE_START`] after them.

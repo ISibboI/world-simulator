@@ -18,7 +18,7 @@ use super::{CellInfo, PlateInfo};
 use crate::planet::Planet;
 
 /// The `f32` values of [`GlobalStatus::to_bytes`].
-const FLOATS: usize = 26;
+const FLOATS: usize = 28;
 
 /// The global state of a state of the planet (see the module documentation). Means over cells
 /// are area-weighted, since the cells of the mesh have nearly equal areas.
@@ -84,6 +84,11 @@ pub struct GlobalStatus {
     /// interior (#208 phase 3).
     pub mantle_temperature: f32,
     pub heat_flow: f32,
+    /// The mantle's carbon relative to the reference inventory that gives the model's
+    /// degassing coefficients (NaN with `mantle.carbon` off), and the planet's surface water
+    /// relative to today's ocean (#235).
+    pub mantle_carbon: f32,
+    pub ocean_volume: f32,
 }
 
 impl GlobalStatus {
@@ -145,6 +150,19 @@ impl GlobalStatus {
             overturning: planet.deep_ocean().total_overturning() as f32,
             mantle_temperature: planet.tectonics().mantle_temperature() as f32,
             heat_flow: (planet.tectonics().heat_flow().mean_surface() * 1e3) as f32,
+            mantle_carbon: if planet.carbon_params().mantle.carbon {
+                (carbon.mantle_carbon
+                    / planet
+                        .carbon_params()
+                        .mantle
+                        .reference_carbon(planet.carbon_params().ridge_carbon))
+                    as f32
+            } else {
+                f32::NAN
+            },
+            ocean_volume: (planet.tectonics().water_volume()
+                / crate::tectonics::TectonicParams::default().ocean_volume)
+                as f32,
             temperature: (sums.temperature / count) as f32,
             equator_temperature: sums.equator.mean(),
             polar_temperature: sums.poles.mean(),
@@ -233,6 +251,8 @@ impl GlobalStatus {
             overturning: float(23),
             mantle_temperature: float(24),
             heat_flow: float(25),
+            mantle_carbon: float(26),
+            ocean_volume: float(27),
             plates: count(0),
             large_plates: count(1),
         })
@@ -267,6 +287,8 @@ impl GlobalStatus {
             self.overturning,
             self.mantle_temperature,
             self.heat_flow,
+            self.mantle_carbon,
+            self.ocean_volume,
         ]
     }
 }
@@ -717,6 +739,29 @@ fn planet_rows(ui: &mut egui::Ui, view: &PlanetView, narrow: bool) {
             );
             spark(ui, |g| g.heat_flow);
             ui.end_row();
+            row(
+                ui,
+                "Mantle carbon",
+                value(global.mantle_carbon, |c| format!("{c:.2}×")),
+                "Carbon in the mantle relative to the amount that gives the model's degassing \
+                 coefficients (a mantle like today's, about 37 ppm C). The mantle's degassing at \
+                 ridges, arcs and plumes is in proportion to it; subducted carbon that survives \
+                 decarbonation refills it (#235). It starts at about 1.5: the carbon that today \
+                 is at the surface was still in the mantle.",
+            );
+            spark(ui, |g| g.mantle_carbon);
+            ui.end_row();
+            row(
+                ui,
+                "Ocean",
+                value(global.ocean_volume, |v| format!("{v:.3}×")),
+                "The planet's surface water (ocean and lakes) relative to today's ocean \
+                 (1.335 × 10⁹ km³). It starts at 1.25; escape to space takes some, and with \
+                 the mantle's water (#235) the slabs take water down and the melting mantle \
+                 gives it back.",
+            );
+            spark(ui, |g| g.ocean_volume);
+            ui.end_row();
         });
 }
 
@@ -889,6 +934,8 @@ pub(super) fn example() -> GlobalStatus {
         overturning: 21.0,
         mantle_temperature: 1550.0,
         heat_flow: 139.0,
+        mantle_carbon: 1.48,
+        ocean_volume: 1.25,
     }
 }
 

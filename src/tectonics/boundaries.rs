@@ -723,17 +723,36 @@ impl Simulation {
                 let mut marble_subducted = loser_crust.marble_carbon();
                 // Overlaps at diffuse zones that the last velocity solve did not see converging
                 // (new segments, resampling noise) subduct as elsewhere; counted.
-                if polarities
+                let (diffuse, segment_rate) = polarities
                     .segment_at(
                         winner.plate,
                         contact.loser.plate,
                         mesh.vertex(contact.cell),
                         &rotations,
                     )
-                    .is_some_and(|segment| !segment.localised)
-                {
+                    .map_or((false, 0.0), |segment| (!segment.localised, segment.rate));
+                if diffuse {
                     polarities.statistics.diffuse_subducted += crust_mass + sediment_mass;
                 }
+                // The slab's thermal parameter Φ = age × convergence speed (km, #235): the
+                // segment's convergence of the last velocity solve, or where it has none the
+                // plates' relative speed at the cell; at least 1 km/Myr.
+                let speed = if segment_rate > 0.0 {
+                    segment_rate * params.planet_radius / 1000.0
+                } else {
+                    let r = mesh.vertex(contact.cell);
+                    (plates[winner.plate as usize].angular_velocity
+                        - plates[contact.loser.plate as usize].angular_velocity)
+                        .cross(r)
+                        .length()
+                        * params.planet_radius
+                        / 1000.0
+                }
+                .max(1.0);
+                let sea_floor_age = loser_crust.sea_floor_age(time);
+                let slab_age = sea_floor_age
+                    .unwrap_or_else(|| loser_crust.age(time))
+                    .max(0.0);
                 // Rock-equivalent thickness of the sediment and metasediment column.
                 let column =
                     loser_crust.sediment + loser_crust.metasediment_mass() / SEDIMENT_ROCK_DENSITY;
@@ -859,6 +878,19 @@ impl Simulation {
                     CrustCarbon::NONE
                 };
                 trench_sediment.marble_subducted += marble_subducted;
+                // The slab's record by Φ (#235): its sea floor, the carbon of its crystalline
+                // crust and its sediment's carbonate (mol/m²).
+                trench_sediment.slab.add(
+                    slab_age * speed,
+                    sea_floor_age.is_some(),
+                    1.0,
+                    slab_age,
+                    speed,
+                    loser_crust.altered_carbon(),
+                    if params.marble { marble_subducted } else { 0.0 },
+                    fraction * (loser_crust.sediment - accreted_sediment) * SEDIMENT_ROCK_DENSITY
+                        / crate::carbonate::CARBONATE_MOLAR_MASS,
+                );
                 if accreted_mass > 0.0 {
                     // Booked as accretion when added; all sediment left with the slab above.
                     additions.push(CrustAddition {
@@ -1668,6 +1700,9 @@ pub struct TrenchSediment {
     pub elements_accreted: [f64; ELEMENTS],
     pub elements_subducted: [f64; ELEMENTS],
     pub elements_subduction_eroded: [f64; ELEMENTS],
+    /// The slabs by thermal parameter Φ (#235, per sample: area 1 per sample, carbon in mol/m²):
+    /// what the mantle reservoirs' slab laws act on.
+    pub slab: crate::mantle::SlabRecord,
     /// Of shortening additions that found no crust of their plate and were dropped (#285).
     pub elements_lost: [f64; ELEMENTS],
 }

@@ -75,6 +75,10 @@ pub struct Planet {
     old_deep_water_temperature: f64,
     /// The loss of water to space (#210).
     escape: Escape,
+    /// The slabs' record by Φ at the last carbon step (#235, cumulative, m² and mol), and the
+    /// mantle's water (with `mantle.water`) with the ocean volume (m³) it does not drain below.
+    slab_record: crate::mantle::SlabRecord,
+    mantle_water: Option<(crate::mantle::MantleWater, f64)>,
     /// Cells within [`EscapeParams::tropics_latitude`], whose ocean sets the cold trap.
     tropical_cells: Vec<bool>,
     /// The CO₂'s share of the start's greenhouse forcing (W/m²): all gases' less the reduced
@@ -420,6 +424,12 @@ pub struct CarbonPartition {
     pub residual: f64,
     /// Mass (kg) of CO₂ that decarbonation took out of the rock.
     pub decarbonated_co2: f64,
+    /// The mantle's carbon (#235, with `mantle.carbon`; else 0): the reservoir of the law plus
+    /// the carbon that left the crust by no counted process (`lost`, carbonate that left the
+    /// sediment before the start), and at the start. With it the residual is
+    /// `reservoirs + mantle − initial − mantle_initial − reduced_gases`.
+    pub mantle: f64,
+    pub mantle_initial: f64,
 }
 
 /// The carbon of the altered crust carried by the samples (#234, mol; see
@@ -719,6 +729,22 @@ impl Planet {
         }
         let unaltered = carbon.params().unaltered_start && carbon.params().altered_crust_samples;
         carbon.start(tectonics.carbon_drivers());
+        let slab_record = tectonics.slab_record();
+        // The mantle's water (#235): given, or the Earth-like total less the start's ocean.
+        let mantle_water = carbon.params().mantle.water.then(|| {
+            let mantle = carbon.params().mantle.clone();
+            let ocean = tectonics.water_volume() * crate::carbon::SEA_WATER_DENSITY;
+            let today = crate::tectonics::TectonicParams::default().ocean_volume
+                * crate::carbon::SEA_WATER_DENSITY;
+            let water = mantle.start_water_for(ocean, today);
+            info!(
+                carbon = %format_args!("{:.3e} mol", carbon.budget().mantle),
+                water = %format_args!("{water:.3e} kg"),
+                "The mantle's carbon and water at the start"
+            );
+            let floor = escape.params().min_ocean_fraction.max(0.0) * tectonics.water_volume();
+            (crate::mantle::MantleWater::new(mantle, water), floor)
+        });
         let mut temperature = TemperatureModel::new(tectonics.mesh(), temperature);
         let elevation = tectonics.surface_elevations();
         let seeds = crate::sea::ocean_seeds(
@@ -746,6 +772,8 @@ impl Planet {
             deep_ocean: DeepOcean::default(),
             old_deep_water_temperature: f64::NAN,
             escape,
+            slab_record,
+            mantle_water,
             tropical_cells,
             fixed_co2_forcing,
             erosion,
@@ -902,7 +930,33 @@ impl Planet {
             residual: 0.0,
             decarbonated_co2: (flows.decarbonated + collided) * CO2_MOLAR_MASS / M
                 + marble.decarbonated * CO2_MOLAR_MASS,
+            mantle: 0.0,
+            mantle_initial: 0.0,
         };
+        if self.carbon.params().mantle.carbon {
+            // The mantle's carbon is a reservoir (#235): its law's inventory, updated step by
+            // step, plus what reached it without the law.
+            let mantle = budget.mantle
+                + budget.before_start
+                + lost
+                + altered.lost
+                + altered.eroded_to_mantle
+                + marble.lost;
+            return CarbonPartition {
+                residual: partition.exogenic
+                    + partition.sediment
+                    + partition.altered_crust
+                    + partition.buffers
+                    + partition.crust
+                    + mantle
+                    - partition.initial
+                    - budget.mantle_initial
+                    - partition.reduced_gases,
+                mantle,
+                mantle_initial: budget.mantle_initial,
+                ..partition
+            };
+        }
         CarbonPartition {
             residual: partition.exogenic
                 + partition.sediment
@@ -1606,7 +1660,12 @@ impl Planet {
         let sunlight_change = (params.solar_constant(time + dt) - params.solar_constant(time))
             * (1.0 - crate::presets::BOND_ALBEDO)
             / 4.0;
+        let slab_record = self.tectonics.slab_record();
+        let slab = slab_record.since(&self.slab_record);
+        self.slab_record = slab_record;
         let forcing = self.carbon.step(&StepInput {
+            slab,
+            mantle_temperature: self.tectonics.mantle_temperature(),
             years: dt * 1e6,
             drivers: self.tectonics.carbon_drivers(),
             land: &land,
@@ -1633,6 +1692,7 @@ impl Planet {
             self.temperature.params_mut().greenhouse_forcing = forcing;
         }
         info!(time = %format_args!("{time:.1}"), "{}", self.carbon.state().summary());
+        self.update_mantle_water(dt, &slab);
         let deep = &self.deep_ocean;
         info!(
             time = %format_args!("{time:.1}"),
@@ -1966,6 +2026,29 @@ impl Planet {
             .aerosol_sources()
             .advance(params, degassing, dust, dt);
         self.temperature.set_aerosol_sources(sources);
+    }
+
+    /// One step of the mantle's water (#235, `mantle.water`): it degasses with the mantle that
+    /// the step's melting processed and regasses what the step's slabs (`slab`) carry past the
+    /// arcs; the ocean gains or loses the difference.
+    fn update_mantle_water(&mut self, dt: f64, slab: &crate::mantle::SlabRecord) {
+        let Some((mantle, floor)) = &mut self.mantle_water else {
+            return;
+        };
+        let change = mantle.step(&crate::mantle::WaterInput {
+            years: dt * 1e6,
+            processed: self.carbon.state().processed_mantle,
+            slab,
+            mantle_temperature: self.tectonics.mantle_temperature(),
+            ocean_volume: self.tectonics.ocean_volume(),
+            floor: *floor,
+        });
+        if change != 0.0 {
+            self.tectonics.exchange_mantle_water(change);
+        }
+        let ratio = self.tectonics.water_volume() / self.tectonics.initial_water_volume();
+        let time = self.tectonics.time();
+        info!(time = %format_args!("{time:.1}"), "{}", mantle.summary(ratio));
     }
 
     /// One step of the escape (#210) on the step's climate and CO₂: the water it loses is taken
@@ -2777,6 +2860,39 @@ mod tests {
             let budget = planet.carbon_budget();
             assert_eq!(budget.altered_crust, 0.0);
             assert!(budget.altered_arcs > 0.0, "{budget:?}");
+        }
+    }
+
+    /// The mantle's water (#235) exchanges water with the ocean and closes its books: the
+    /// surface water, the mantle's and what escaped stay the start's; off, the ocean exchanges
+    /// nothing with the mantle.
+    #[test]
+    fn mantle_water_closes_the_water_books() {
+        use crate::carbon::SEA_WATER_DENSITY;
+        for water in [false, true] {
+            let mut carbon = CarbonParams::default();
+            carbon.mantle.water = water;
+            let mut planet = carbonate_planet(carbon, true);
+            let total = |planet: &Planet| {
+                let (_, escaped) = planet.tectonics().water_exchanged();
+                (planet.tectonics().water_volume() + escaped) * SEA_WATER_DENSITY
+                    + planet.mantle_water.as_ref().map_or(0.0, |(m, _)| m.water())
+            };
+            let start = total(&planet);
+            for _ in 0..8 {
+                planet.step(1.0);
+            }
+            assert!((total(&planet) / start - 1.0).abs() < 1e-12);
+            let (exchanged, _) = planet.tectonics().water_exchanged();
+            if let Some((mantle, _)) = &planet.mantle_water {
+                assert!(mantle.state().degassing > 0.0, "{:?}", mantle.state());
+                assert!(mantle.state().subducted > 0.0, "{:?}", mantle.state());
+                assert!(mantle.residual().abs() <= 1e-12 * mantle.water());
+                assert!(exchanged != 0.0);
+                assert!(planet.tectonics().sea_level_budget().0.mantle_water != 0.0);
+            } else {
+                assert_eq!(exchanged, 0.0);
+            }
         }
     }
 

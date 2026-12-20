@@ -33,6 +33,7 @@
 
 use crate::carbonate::{CARBONATE_MOLAR_MASS, CO2_MOLAR_MASS, PrecipitationParams};
 use crate::isostasy::OCEANIC_DENSITY;
+use crate::mantle::{MantleParams, PHI_BINS, SlabLevel, SlabRecord};
 use crate::math;
 use crate::presets::{co2_forcing, co2_ratio_for_forcing};
 use crate::tectonics::OCEANIC_THICKNESS;
@@ -226,6 +227,8 @@ pub struct CarbonParams {
     /// seafloor weathering alters) are smoothed: they jump with the grid. The smoothing starts
     /// from the rates of the first step.
     pub degassing_smoothing: f64,
+    /// The mantle's reservoirs of carbon and water (#235, prefix `mantle.`).
+    pub mantle: MantleParams,
 }
 
 impl Default for CarbonParams {
@@ -279,6 +282,7 @@ impl Default for CarbonParams {
             runoff_sensitivity: 0.03,
             phi: 1.0,
             degassing_smoothing: 3.0,
+            mantle: MantleParams::default(),
         }
     }
 }
@@ -576,6 +580,19 @@ pub struct CarbonState {
     /// and stayed in the exogenic reservoir (#240, [`CarbonCycle::return_unplaced`]); already
     /// taken off [`Self::seafloor_burial`] and the seafloor sink.
     pub seafloor_unplaced: f64,
+    /// The mantle's carbon (mol, #235; the budget's [`CarbonBudget::mantle`]) and the factor
+    /// on the mantle sources, `N_m / N_ref` (1 with `mantle.carbon` off).
+    pub mantle_carbon: f64,
+    pub mantle_scale: f64,
+    /// Mantle processed by melting (kg/yr): the mantle sources at the reference concentration
+    /// over it (ridges, the arcs' wedge, plume tails, LIPs).
+    pub processed_mantle: f64,
+    /// Carbon into the mantle (mol/yr): the unreturned subducted carbonate and altered crust.
+    pub deep_ingassing: f64,
+    /// Share of the step's subducted altered crust's carbon and carbonate (with marble) that
+    /// survived decarbonation (#235, 1 with the fixed shares).
+    pub survived_altered: f64,
+    pub survived_carbonate: f64,
 }
 
 /// Carbon reservoirs and cumulative flows of the cycle (mol), for the partition and the
@@ -613,6 +630,15 @@ pub struct CarbonBudget {
     /// Exogenic carbon given back by the reduced gases so far (#202: CH₄ destroyed less CH₄
     /// made).
     pub reduced_gases: f64,
+    /// The mantle's carbon (#235): now (the start's plus what went into it less what it
+    /// degassed, step by step) and at the start; 0 at the start with `mantle.carbon` off.
+    pub mantle: f64,
+    pub mantle_initial: f64,
+    /// The parts of the buffers of subducted carbonate and of altered crust (`buffers[0]` and
+    /// `buffers[2]`) that survived decarbonation (#235, `mantle.slab_thermal`): of what they
+    /// release, the arcs return [`CarbonParams::slab_return`]'s share and the rest goes into
+    /// the mantle; the other part returns at arcs in full.
+    pub survived: [f64; 2],
 }
 
 impl CarbonState {
@@ -709,6 +735,10 @@ pub struct StepInput<'a> {
     /// Net radiation at the top of the atmosphere (W/m²) of this step's climate update: the
     /// warming it has not reached yet is about [`CarbonParams::climate_sensitivity`] times it.
     pub toa_imbalance: f64,
+    /// What subducted in the step by the slabs' thermal parameter (#235), and the mantle's
+    /// potential temperature (°C): the slabs' deep shares of carbon follow their temperature.
+    pub slab: SlabRecord,
+    pub mantle_temperature: f64,
 }
 
 /// The per-cell parts of the land weathering that do not depend on the CO₂ or the temperature
@@ -799,7 +829,7 @@ impl CarbonCycle {
             seafloor_max_carbon: params.seafloor_max_carbon(ratio * REFERENCE_PRESSURE),
             ..CarbonState::default()
         };
-        Self {
+        let mut cycle = Self {
             params,
             carbon,
             ratio,
@@ -813,7 +843,9 @@ impl CarbonCycle {
                 ..CarbonBudget::default()
             },
             state,
-        }
+        };
+        cycle.start_mantle();
+        cycle
     }
 
     pub fn params(&self) -> &CarbonParams {
@@ -844,6 +876,7 @@ impl CarbonCycle {
         self.state.alteration_depth = self.params.alteration_depth(pressure);
         self.state.seafloor_max_areal_carbon = self.params.seafloor_max_areal_carbon(pressure);
         self.state.seafloor_max_carbon = self.params.seafloor_max_carbon(pressure);
+        self.start_mantle();
         forcing
     }
 
@@ -867,6 +900,88 @@ impl CarbonCycle {
         self.previous = Some(drivers);
         self.budget.before_start =
             (drivers.subducted_carbonate + drivers.decarbonated_carbonate) / CARBONATE_MOLAR_MASS;
+    }
+
+    /// Sets the mantle's carbon of the start (#235): given, or the Earth-like total less the
+    /// start's exogenic carbon. Before the first step.
+    fn start_mantle(&mut self) {
+        let mantle = &self.params.mantle;
+        if mantle.carbon {
+            let start = mantle.start_carbon_for(self.params.ridge_carbon, self.budget.initial);
+            self.budget.mantle = start;
+            self.budget.mantle_initial = start;
+            self.state.mantle_carbon = start;
+            self.state.mantle_scale = self.mantle_scale();
+        }
+    }
+
+    /// The factor on the mantle sources (#235): `N_m / N_ref`, 1 with `mantle.carbon` off.
+    fn mantle_scale(&self) -> f64 {
+        let mantle = &self.params.mantle;
+        let reference = mantle.reference_carbon(self.params.ridge_carbon);
+        if mantle.carbon && reference > 0.0 {
+            self.budget.mantle.max(0.0) / reference
+        } else {
+            1.0
+        }
+    }
+
+    /// The share of the step's subducted carbon that survives decarbonation (#235), from the
+    /// slabs' record by Φ: `(carbonate, marble, altered)` in mol by bin. Carbon that left the
+    /// trench without a slab sample of its own (subduction erosion: `eroded`) takes the slabs'
+    /// share; carbon that foundered with eclogite does not survive. Returns the survived carbon
+    /// of `gained` mol (the step's subducted carbon of the kind).
+    fn survived_carbon(
+        &self,
+        slab: &SlabRecord,
+        mantle_temperature: f64,
+        altered: bool,
+        gained: f64,
+    ) -> f64 {
+        let mantle = &self.params.mantle;
+        let (mut binned, mut survived) = (0.0, 0.0);
+        for i in 0..PHI_BINS {
+            let crust = if mantle.carbon_survives(SlabLevel::Crust, i, mantle_temperature) {
+                1.0
+            } else {
+                0.0
+            };
+            if altered {
+                binned += slab.altered[i];
+                survived += crust * slab.altered[i];
+            } else {
+                let sediment = if mantle.carbon_survives(SlabLevel::Sediment, i, mantle_temperature)
+                {
+                    1.0
+                } else {
+                    0.0
+                };
+                binned += slab.carbonate[i] + slab.marble[i];
+                survived += sediment * slab.carbonate[i] + crust * slab.marble[i];
+            }
+        }
+        let foundered = if altered {
+            slab.foundered.max(0.0)
+        } else {
+            0.0
+        };
+        let share = if binned > 0.0 {
+            survived / binned
+        } else {
+            // No slab carbon of the kind: the crust level's share by subducted area.
+            let area: f64 = slab.all_area.iter().sum();
+            if area > 0.0 {
+                (0..PHI_BINS)
+                    .filter(|&i| mantle.carbon_survives(SlabLevel::Crust, i, mantle_temperature))
+                    .map(|i| slab.all_area[i])
+                    .sum::<f64>()
+                    / area
+            } else {
+                1.0
+            }
+        };
+        let eroded = (gained - binned - foundered).max(0.0);
+        (survived + share * eroded).clamp(0.0, gained.max(0.0))
     }
 
     /// Whether the CO₂ follows the carbon cycle: it is enabled.
@@ -921,7 +1036,15 @@ impl CarbonCycle {
         // tail magma of the step, as it erupts and intrudes; else #196's per plume flux) and
         // their heads' LIPs. Neither is smoothed: the tail crust follows the plume fluxes, which
         // change over Myr, not with the grid, and the LIPs are pulses.
-        let (tail_degassing, lip_degassing) = {
+        // The mantle's carbon scales its sources (#235; exactly 1 with `mantle.carbon` off).
+        let scale = self.mantle_scale();
+        let (budget_degassed, budget_to_mantle) = (
+            self.budget.mantle_degassing,
+            self.budget.carbonate_to_mantle
+                + self.budget.altered_to_mantle
+                + self.budget.altered_crust_to_mantle,
+        );
+        let (tail_reference, lip_reference) = {
             let params = &self.params;
             let tails = if params.tail_magma_carbon {
                 params.tail_carbon * rate(drivers.tail_crust, previous.tail_crust)
@@ -929,6 +1052,26 @@ impl CarbonCycle {
                 params.plume_carbon * drivers.plume_flux
             };
             (tails, params.lip_carbon * lip_crust)
+        };
+        let (tail_degassing, lip_degassing) = (scale * tail_reference, scale * lip_reference);
+        // The slabs' deep shares follow their temperature (#235).
+        let slab_thermal = self.params.mantle.carbon && self.params.mantle.slab_thermal;
+        let gained_carbonate = (drivers.subducted_carbonate - previous.subducted_carbonate)
+            .max(0.0)
+            / CARBONATE_MOLAR_MASS;
+        let gained_altered = (drivers.subducted_altered - previous.subducted_altered).max(0.0);
+        let survived_gain = if slab_thermal {
+            [
+                self.survived_carbon(
+                    &input.slab,
+                    input.mantle_temperature,
+                    false,
+                    gained_carbonate,
+                ),
+                self.survived_carbon(&input.slab, input.mantle_temperature, true, gained_altered),
+            ]
+        } else {
+            [gained_carbonate, gained_altered]
         };
         let raw = Rates {
             ridge: rate(drivers.new_sea_floor, previous.new_sea_floor),
@@ -973,13 +1116,28 @@ impl CarbonCycle {
                 *buffer -= *released;
             }
             let returned = params.slab_carbonate_return.clamp(0.0, 1.0);
-            budget.carbonate_arcs += returned * released[0];
-            budget.carbonate_to_mantle += (1.0 - returned) * released[0];
             budget.carbonate_metamorphic += released[1];
-            (
-                returned * released[0] / input.years,
-                released[1] / input.years,
-            )
+            if slab_thermal {
+                // Of the survived part the arcs return their share, the rest goes down; the
+                // decarbonated part returns at arcs in full (#235).
+                budget.survived[0] += survived_gain[0];
+                let survived = budget.survived[0] * release;
+                budget.survived[0] -= survived;
+                let deep = (1.0 - returned) * survived;
+                budget.carbonate_arcs += released[0] - deep;
+                budget.carbonate_to_mantle += deep;
+                (
+                    (released[0] - deep) / input.years,
+                    released[1] / input.years,
+                )
+            } else {
+                budget.carbonate_arcs += returned * released[0];
+                budget.carbonate_to_mantle += (1.0 - returned) * released[0];
+                (
+                    returned * released[0] / input.years,
+                    released[1] / input.years,
+                )
+            }
         } else {
             (0.0, 0.0)
         };
@@ -998,29 +1156,41 @@ impl CarbonCycle {
             let released = budget.buffers[2] * release;
             budget.buffers[2] -= released;
             let returned = params.slab_return.clamp(0.0, 1.0);
-            budget.altered_arcs += returned * released;
-            budget.altered_to_mantle += (1.0 - returned) * released;
-            returned * released / input.years
+            if slab_thermal {
+                budget.survived[1] += survived_gain[1];
+                let survived = budget.survived[1] * release;
+                budget.survived[1] -= survived;
+                let deep = (1.0 - returned) * survived;
+                budget.altered_arcs += released - deep;
+                budget.altered_to_mantle += deep;
+                (released - deep) / input.years
+            } else {
+                budget.altered_arcs += returned * released;
+                budget.altered_to_mantle += (1.0 - returned) * released;
+                returned * released / input.years
+            }
         } else {
             0.0
         };
         let params = &self.params;
+        // The mantle sources' coefficients at the mantle's carbon (#235).
+        let ridge_carbon = scale * params.ridge_carbon;
+        let wedge_carbon = scale * params.wedge_carbon;
         // Degassing without the slab's seafloor carbon (which depends on φ). With the carbonate
         // sediment, the sediment's carbon follows its carbonate (the buffers above).
         let degassing_of = |rates: &Rates| {
             let plumes = tail_degassing + lip_degassing;
             if carbonate {
                 Sources {
-                    ridges: params.ridge_carbon * rates.ridge_melt,
-                    arcs: params.wedge_carbon * rates.wedge + carbonate_arcs,
+                    ridges: ridge_carbon * rates.ridge_melt,
+                    arcs: wedge_carbon * rates.wedge + carbonate_arcs,
                     plumes,
                     metamorphic: carbonate_metamorphic,
                 }
             } else {
                 Sources {
-                    ridges: params.ridge_carbon * rates.ridge_melt,
-                    arcs: params.wedge_carbon * rates.wedge
-                        + params.slab_sediment_carbon * rates.sediment,
+                    ridges: ridge_carbon * rates.ridge_melt,
+                    arcs: wedge_carbon * rates.wedge + params.slab_sediment_carbon * rates.sediment,
                     plumes,
                     metamorphic: params.metamorphic_carbon * rates.metamorphic,
                 }
@@ -1116,7 +1286,7 @@ impl CarbonCycle {
             let budget = &mut self.budget;
             let years = input.years;
             budget.mantle_degassing +=
-                years * (sources.ridges + params.wedge_carbon * rates.wedge + sources.plumes);
+                years * (sources.ridges + wedge_carbon * rates.wedge + sources.plumes);
             if !carbonate {
                 // The fixed sediment terms count as degassed from the mantle (no carbonate is
                 // tracked).
@@ -1126,7 +1296,7 @@ impl CarbonCycle {
             }
             budget.land_burial += years * land_burial;
             budget.seafloor_burial += years * seafloor_burial;
-            budget.wedge_arcs += years * params.wedge_carbon * rates.wedge;
+            budget.wedge_arcs += years * wedge_carbon * rates.wedge;
             if !altered {
                 // #196's booked reservoir; with the samples (#234) the crust holds the carbon.
                 let subducted = years * rates.subducted * slab_carbon;
@@ -1134,6 +1304,27 @@ impl CarbonCycle {
                 budget.altered_crust_to_mantle += subducted - years * altered_crust_return;
             }
         }
+        // The mantle's carbon (#235): what went into it less what it degassed in the step.
+        let deep_ingassing = {
+            let budget = &mut self.budget;
+            let to_mantle = budget.carbonate_to_mantle
+                + budget.altered_to_mantle
+                + budget.altered_crust_to_mantle
+                - budget_to_mantle;
+            budget.mantle += to_mantle - (budget.mantle_degassing - budget_degassed);
+            to_mantle / input.years
+        };
+        let processed_mantle = (params.ridge_carbon * rates.ridge_melt
+            + params.wedge_carbon * rates.wedge
+            + tail_reference
+            + lip_reference)
+            / params
+                .mantle
+                .reference_concentration(params.ridge_carbon)
+                .max(1e-30);
+        let survived_share = |survived: f64, gained: f64| {
+            if gained > 0.0 { survived / gained } else { 1.0 }
+        };
         // The law's uptake per m² of new sea floor at the step's CO₂ and bottom water, for the
         // sea floor of the start (#234).
         let law_seafloor_uptake = seafloor_uptake(
@@ -1165,13 +1356,11 @@ impl CarbonCycle {
             deep_water_temperature: input.deep_water_temperature,
             weathering_intensity: intensity,
             new_sea_floor: rates.ridge_area,
-            arc_plume_mantle_degassing: params.wedge_carbon * rates.wedge
-                + tail_degassing
-                + lip_degassing,
+            arc_plume_mantle_degassing: wedge_carbon * rates.wedge + tail_degassing + lip_degassing,
             land_burial,
             seafloor_burial,
-            arc_wedge: params.wedge_carbon * rates.wedge,
-            arc_carbonate: sources.arcs - params.wedge_carbon * rates.wedge - altered_crust_return,
+            arc_wedge: wedge_carbon * rates.wedge,
+            arc_carbonate: sources.arcs - wedge_carbon * rates.wedge - altered_crust_return,
             arc_altered: altered_crust_return,
             seafloor_uptake: law_seafloor_uptake,
             alteration_depth: params.alteration_depth(self.ratio * REFERENCE_PRESSURE),
@@ -1179,6 +1368,12 @@ impl CarbonCycle {
                 .seafloor_max_areal_carbon(self.ratio * REFERENCE_PRESSURE),
             seafloor_max_carbon: params.seafloor_max_carbon(self.ratio * REFERENCE_PRESSURE),
             seafloor_unplaced: 0.0,
+            mantle_carbon: self.budget.mantle,
+            mantle_scale: scale,
+            processed_mantle,
+            deep_ingassing,
+            survived_altered: survived_share(survived_gain[1], gained_altered),
+            survived_carbonate: survived_share(survived_gain[0], gained_carbonate),
         };
         forcing
     }
@@ -1344,13 +1539,20 @@ mod tests {
     use crate::presets::{ZERO_CO2_FORCING, zero_co2_forcing_ratio};
 
     const AREA: f64 = 5.1e14;
+
+    /// The defaults with an infinite mantle (#235 off): the laws as before the reservoir.
+    fn infinite() -> CarbonParams {
+        let mut params = CarbonParams::default();
+        params.mantle.carbon = false;
+        params
+    }
     const OCEAN: f64 = 1.37e21;
 
     /// The start's carbon (#245) is all in the exogenic inventory: the new CO₂ holds it,
     /// the budget starts from it, and the forcing is the new CO₂'s.
     #[test]
     fn start_carbon_raises_the_co2_and_the_inventory() {
-        let mut cycle = CarbonCycle::new(CarbonParams::default(), 60.0, OCEAN, AREA);
+        let mut cycle = CarbonCycle::new(infinite(), 60.0, OCEAN, AREA);
         let before = cycle.state().carbon;
         let forcing = cycle.set_start_carbon(before + 3.3e20, OCEAN, AREA);
         let state = *cycle.state();
@@ -1365,7 +1567,7 @@ mod tests {
 
     #[test]
     fn todays_reservoirs() {
-        let params = CarbonParams::default();
+        let params = infinite();
         let atmosphere = atmospheric_carbon(1.0, AREA);
         // 600 GtC.
         assert!(
@@ -1385,7 +1587,7 @@ mod tests {
         let params = CarbonParams {
             enabled: false,
             degassing_smoothing: 0.0,
-            ..CarbonParams::default()
+            ..infinite()
         };
         let mut normal = CarbonCycle::new(params.clone(), 20.0, OCEAN, AREA);
         let mut thin = CarbonCycle::new(params, 20.0, OCEAN, AREA);
@@ -1437,6 +1639,8 @@ mod tests {
             planet_area: AREA,
             sunlight_change: 0.0,
             toa_imbalance,
+            slab: SlabRecord::default(),
+            mantle_temperature: 1350.0,
         }
     }
 
@@ -1467,7 +1671,7 @@ mod tests {
         let land = vec![cell(15.0); 10];
         let params = CarbonParams {
             degassing_smoothing: 0.0,
-            ..CarbonParams::default()
+            ..infinite()
         };
         let lip_carbon = params.lip_carbon;
         let mut plain = CarbonCycle::new(params.clone(), 20.0, OCEAN, AREA);
@@ -1511,7 +1715,7 @@ mod tests {
         let land = vec![cell(15.0); 10];
         let params = CarbonParams {
             degassing_smoothing: 0.0,
-            ..CarbonParams::default()
+            ..infinite()
         };
         assert!(params.tail_magma_carbon);
         // 0.5 wt% CO₂.
@@ -1558,7 +1762,7 @@ mod tests {
                 (state.arc_wedge + off.plume_carbon * 0.03 + off.lip_carbon * 0.0).to_bits()
             );
         }
-        let mut set = CarbonParams::default();
+        let mut set = infinite();
         set.set("tail_magma_carbon", 0.0).unwrap();
         set.set("tail_carbon", 0.2).unwrap();
         assert!(!set.tail_magma_carbon);
@@ -1579,7 +1783,7 @@ mod tests {
             // altered crust (no crust carries its carbon here).
             carbonate_sediment: false,
             altered_crust_samples: false,
-            ..CarbonParams::default()
+            ..infinite()
         };
         assert_eq!(params.phi, 1.0);
         let mut cycle = CarbonCycle::new(params, forcing, OCEAN, AREA);
@@ -1644,7 +1848,7 @@ mod tests {
                 degassing_smoothing: 0.0,
                 // #196's booked altered crust: no crust carries its carbon here.
                 altered_crust_samples: false,
-                ..CarbonParams::default()
+                ..infinite()
             };
             let mut cycle = CarbonCycle::new(params, 0.0, OCEAN, AREA);
             cycle.start(drivers(0.0, 1.0));
@@ -1695,7 +1899,7 @@ mod tests {
         let land = vec![cell(10.0); 50];
         let params = CarbonParams {
             degassing_smoothing: 0.0,
-            ..CarbonParams::default()
+            ..infinite()
         };
         let start = ZERO_CO2_FORCING + 5.0;
         let mut cycle = CarbonCycle::new(params, start, OCEAN, AREA);
@@ -1733,7 +1937,7 @@ mod tests {
         let land = vec![cell(10.0); 10];
         let params = CarbonParams {
             enabled: false,
-            ..CarbonParams::default()
+            ..infinite()
         };
         let mut cycle = CarbonCycle::new(params, 30.0, OCEAN, AREA);
         cycle.start(drivers(0.0, 1.0));
@@ -1753,7 +1957,7 @@ mod tests {
     #[test]
     fn carbonate_buffers_conserve_carbon() {
         let land = vec![cell(10.0); 20];
-        let mut cycle = CarbonCycle::new(CarbonParams::default(), 20.0, OCEAN, AREA);
+        let mut cycle = CarbonCycle::new(infinite(), 20.0, OCEAN, AREA);
         let with_carbonate = |step: f64| TectonicDrivers {
             subducted_carbonate: step * 1e11,
             decarbonated_carbonate: step * 5e10,
@@ -1784,7 +1988,7 @@ mod tests {
     #[test]
     fn altered_crust_buffer_conserves_carbon() {
         let land = vec![cell(10.0); 20];
-        let mut cycle = CarbonCycle::new(CarbonParams::default(), 20.0, OCEAN, AREA);
+        let mut cycle = CarbonCycle::new(infinite(), 20.0, OCEAN, AREA);
         let with_altered = |step: f64| TectonicDrivers {
             subducted_altered: step * 4e18,
             ..drivers(step, 1.0)
@@ -1814,11 +2018,134 @@ mod tests {
         assert!((cycle.state().arc_altered / rate - 1.0).abs() < 1e-3);
     }
 
+    /// Parameters with the mantle's carbon (#235) on and a given start.
+    fn with_mantle(start: f64, slab_thermal: bool) -> CarbonParams {
+        let mut params = CarbonParams::default();
+        params.mantle.carbon = true;
+        params.mantle.slab_thermal = slab_thermal;
+        params.mantle.start_carbon = start;
+        params
+    }
+
+    /// With the mantle at its reference inventory the first step's sources are the infinite
+    /// mantle's bit for bit, and twice the inventory doubles the mantle sources (#235).
+    #[test]
+    fn mantle_carbon_scales_the_mantle_sources() {
+        let land = vec![cell(10.0); 20];
+        let off = infinite();
+        let reference = off.mantle.reference_carbon(off.ridge_carbon);
+        let first = |params: CarbonParams| {
+            let mut cycle = CarbonCycle::new(params, 20.0, OCEAN, AREA);
+            cycle.start(drivers(0.0, 1.0));
+            cycle.step(&input(&land, drivers(1.0, 1.0), 0.0));
+            *cycle.state()
+        };
+        let (a, b) = (first(off), first(with_mantle(reference, false)));
+        assert_eq!(a.sources.ridges.to_bits(), b.sources.ridges.to_bits());
+        assert_eq!(a.sources.arcs.to_bits(), b.sources.arcs.to_bits());
+        assert_eq!(a.sources.plumes.to_bits(), b.sources.plumes.to_bits());
+        assert_eq!(a.ratio.to_bits(), b.ratio.to_bits());
+        let c = first(with_mantle(2.0 * reference, false));
+        assert!((c.sources.ridges / a.sources.ridges - 2.0).abs() < 1e-12);
+        assert!((c.arc_wedge / a.arc_wedge - 2.0).abs() < 1e-12);
+        assert!((c.sources.plumes / a.sources.plumes - 2.0).abs() < 1e-12);
+        assert!(c.processed_mantle > 0.0);
+        assert!((c.processed_mantle / a.processed_mantle - 1.0).abs() < 1e-12);
+    }
+
+    /// The mantle's carbon gains what goes into it and loses what it degasses, step by step,
+    /// and relaxes to the inventory at which its degassing balances the deep carbon (#235).
+    #[test]
+    fn mantle_carbon_closes_and_relaxes() {
+        let land = vec![cell(10.0); 20];
+        let params = with_mantle(1.5e22, false);
+        let reference = params.mantle.reference_carbon(params.ridge_carbon);
+        let mut cycle = CarbonCycle::new(params, 20.0, OCEAN, AREA);
+        let with_altered = |step: f64| TectonicDrivers {
+            subducted_altered: step * 4e18,
+            subducted_carbonate: step * 1e11,
+            ..drivers(step, 1.0)
+        };
+        cycle.start(with_altered(0.0));
+        for step in 1..=40_000 {
+            cycle.step(&input(&land, with_altered(step as f64), 0.0));
+            let budget = cycle.budget();
+            let to_mantle = budget.carbonate_to_mantle
+                + budget.altered_to_mantle
+                + budget.altered_crust_to_mantle;
+            let expected = budget.mantle_initial + to_mantle - budget.mantle_degassing;
+            assert!(
+                (budget.mantle - expected).abs() <= 1e-9 * budget.mantle_initial,
+                "{step}: {} {expected}",
+                budget.mantle
+            );
+        }
+        let state = cycle.state();
+        let out = state.sources.ridges + state.arc_wedge + state.sources.plumes;
+        assert!((state.deep_ingassing / out - 1.0).abs() < 1e-3, "{state:?}");
+        assert!((state.mantle_carbon / reference / state.mantle_scale - 1.0).abs() < 1e-3);
+        assert!(state.mantle_scale < 1.5e22 / reference);
+    }
+
+    /// The deep share follows the slabs' temperature (#235): carbon of cold slabs survives and
+    /// splits as with the fixed shares, bit for bit; that of hot slabs returns at arcs in full;
+    /// a hotter mantle lets less survive on the same slabs.
+    #[test]
+    fn deep_share_follows_the_slab_temperature() {
+        let land = vec![cell(10.0); 20];
+        let reference = infinite().mantle.reference_carbon(infinite().ridge_carbon);
+        let run = |thermal: bool, bin: usize, mantle_temperature: f64| {
+            let mut cycle = CarbonCycle::new(with_mantle(reference, thermal), 20.0, OCEAN, AREA);
+            let with_altered = |step: f64| TectonicDrivers {
+                subducted_altered: step * 4e18,
+                subducted_carbonate: step * 1e11,
+                ..drivers(step, 1.0)
+            };
+            let mut slab = SlabRecord::default();
+            slab.altered[bin] = 4e18;
+            slab.carbonate[bin] = 1e11 / CARBONATE_MOLAR_MASS;
+            slab.area[bin] = 1e12;
+            slab.all_area[bin] = 1e12;
+            cycle.start(with_altered(0.0));
+            for step in 1..=30 {
+                let mut input = input(&land, with_altered(step as f64), 0.0);
+                input.slab = slab;
+                input.mantle_temperature = mantle_temperature;
+                cycle.step(&input);
+            }
+            (*cycle.budget(), *cycle.state())
+        };
+        let (fixed, _) = run(false, PHI_BINS - 1, 1350.0);
+        let (cold, cold_state) = run(true, PHI_BINS - 1, 1350.0);
+        assert_eq!(
+            fixed.altered_to_mantle.to_bits(),
+            cold.altered_to_mantle.to_bits()
+        );
+        assert_eq!(
+            fixed.carbonate_to_mantle.to_bits(),
+            cold.carbonate_to_mantle.to_bits()
+        );
+        assert_eq!(cold_state.survived_altered, 1.0);
+        let (hot, hot_state) = run(true, 0, 1350.0);
+        assert_eq!(hot.altered_to_mantle, 0.0);
+        assert_eq!(hot.carbonate_to_mantle, 0.0);
+        assert_eq!(hot_state.survived_altered, 0.0);
+        let accounted = hot.buffers[2] + hot.altered_arcs + hot.altered_to_mantle;
+        assert!((accounted / (30.0 * 4e18) - 1.0).abs() < 1e-12);
+        assert!(hot.survived.iter().all(|&s| s == 0.0));
+        // A bin that survives today but not in a 1600 °C mantle.
+        let bin = crate::mantle::phi_bin(1000.0);
+        let (_, today) = run(true, bin, 1350.0);
+        let (_, hadean) = run(true, bin, 1600.0);
+        assert_eq!(today.survived_altered, 1.0);
+        assert_eq!(hadean.survived_altered, 0.0);
+    }
+
     /// The alteration depth (#240) passes through the decided anchors, is clamped outside them,
     /// rises with the CO₂ and never exceeds the thickness of new crust; the cap follows it.
     #[test]
     fn alteration_depth_anchors_clamping_and_cap() {
-        let params = CarbonParams::default();
+        let params = infinite();
         for (pressure, depth) in [(0.1, 500.0), (1.0, 1000.0), (10.0, 1500.0), (100.0, 2000.0)] {
             let got = params.alteration_depth(pressure);
             assert!((got - depth).abs() < 1e-9, "{pressure} bar: {got}");
@@ -1842,7 +2169,7 @@ mod tests {
         let barren = params.seafloor_max_carbon(0.5);
         assert!((0.42..0.46).contains(&barren), "{barren}");
         // A depth beyond the crust: the cap takes the whole new crust's cations at most.
-        let mut deep = CarbonParams::default();
+        let mut deep = infinite();
         deep.set("seafloor_alteration_depth_max", 20_000.0).unwrap();
         assert_eq!(deep.alteration_depth(1e3), 20_000.0);
         assert!((deep.seafloor_max_carbon(1e3) - 3.7).abs() < 1e-12);
@@ -1859,27 +2186,23 @@ mod tests {
         );
         assert!((params.alteration_capacity(800.0, 2900.0, 400.0) - 0.5 * capacity).abs() < 1e-6);
         // Degenerate anchors: the minimum depth.
-        let mut flat = CarbonParams::default();
+        let mut flat = infinite();
         flat.set("seafloor_alteration_pressure_max", 0.1).unwrap();
         assert_eq!(flat.alteration_depth(50.0), 500.0);
         // No positive minimum pressure: the minimum depth, never NaN.
         for p_min in [0.0, -1.0, f64::NAN] {
-            let mut zero = CarbonParams::default();
+            let mut zero = infinite();
             zero.set("seafloor_alteration_pressure_min", p_min).unwrap();
             assert_eq!(zero.alteration_depth(5.0), 500.0, "{p_min}");
             assert!(zero.seafloor_max_carbon(5.0).is_finite());
         }
         // A maximum below the minimum: the depth does not fall with the pressure.
-        let mut inverted = CarbonParams::default();
+        let mut inverted = infinite();
         inverted
             .set("seafloor_alteration_depth_max", 100.0)
             .unwrap();
         assert_eq!(inverted.alteration_depth(50.0), 500.0);
-        assert!(
-            CarbonParams::default()
-                .set("seafloor_max_carbon", 0.3)
-                .is_err()
-        );
+        assert!(infinite().set("seafloor_max_carbon", 0.3).is_err());
     }
 
     /// The seafloor uptake stays below the cap of its CO₂, and rises with the CO₂ also where
@@ -1889,7 +2212,7 @@ mod tests {
         let params = CarbonParams {
             // Strong kinetics, so that the cap binds.
             seafloor_areal_carbon: 2.0 * NEW_CRUST_AREAL_MASS,
-            ..CarbonParams::default()
+            ..infinite()
         };
         let mut previous = 0.0;
         for i in 0..=60 {
@@ -1917,7 +2240,7 @@ mod tests {
             altered_crust_samples: false,
             // Weak sinks, so that the CO₂ climbs.
             phi: 0.05,
-            ..CarbonParams::default()
+            ..infinite()
         };
         // ~0.5 bar, the barren default.
         let forcing = co2_forcing(0.5 / REFERENCE_PRESSURE);
@@ -1955,7 +2278,7 @@ mod tests {
     /// crust.
     #[test]
     fn areal_uptake_matches_the_per_kg_law() {
-        let params = CarbonParams::default();
+        let params = infinite();
         assert_eq!(NEW_CRUST_AREAL_MASS, 2900.0 * 7000.0);
         assert!((params.seafloor_areal_carbon / NEW_CRUST_AREAL_MASS - 0.015).abs() < 1e-15);
         let ridge_crust = 65e12;
@@ -2011,7 +2334,7 @@ mod tests {
         let land = vec![cell(10.0); 10];
         let params = CarbonParams {
             degassing_smoothing: 0.0,
-            ..CarbonParams::default()
+            ..infinite()
         };
         let mut cycle = CarbonCycle::new(params, 20.0, OCEAN, AREA);
         cycle.start(drivers(0.0, 1.0));
@@ -2049,7 +2372,7 @@ mod tests {
             tail_carbon: 0.0,
             slab_sediment_carbon: 0.0,
             metamorphic_carbon: 0.0,
-            ..CarbonParams::default()
+            ..infinite()
         };
         let mut cycle = CarbonCycle::new(params, 40.0, OCEAN, AREA);
         cycle.start(drivers(0.0, 20.0));
@@ -2092,7 +2415,7 @@ mod tests {
     /// φ is a plain parameter: 1 by default, positive and finite.
     #[test]
     fn phi_is_a_plain_parameter() {
-        let mut params = CarbonParams::default();
+        let mut params = infinite();
         assert_eq!(params.phi, 1.0);
         params.set("phi", 2.5).unwrap();
         assert_eq!(params.phi, 2.5);
@@ -2106,7 +2429,7 @@ mod tests {
     /// regolith; the supply stays.
     #[test]
     fn bare_rock_slows_the_kinetics() {
-        let params = CarbonParams::default();
+        let params = infinite();
         let cycle = CarbonCycle::new(params.clone(), 0.0, OCEAN, AREA);
         let covered = cycle.weathering_cells(&[cell(15.0)]);
         let bare = cycle.weathering_cells(&[LandCell {
