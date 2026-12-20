@@ -496,8 +496,9 @@ pub struct State {
 /// Version of the format, the first byte of every frame (21: channel 7 holds the continental
 /// strength term of #214 instead of the thinning term; 22: channel 43, the melt term of #216;
 /// 23: channels 44–48, the crust layers and the Moho temperature of #267; 24: channel 49, the
-/// bottom layer's heat production of #278).
-const VERSION: u8 = 24;
+/// bottom layer's heat production of #278; 25: the polar wander's two floats in the global
+/// state, #219).
+const VERSION: u8 = 25;
 /// Bytes per plate: its rotation (angular velocity), id and orientation.
 pub const PLATE_BYTES: usize = 32;
 /// Bytes before the compressed part: version, kind, time, cells, plates and the global state

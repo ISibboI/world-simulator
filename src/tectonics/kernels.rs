@@ -45,8 +45,9 @@ fn dot(a: &[f64; 4], b: &[f64; 4]) -> f64 {
     (0..4).map(|i| a[i] * b[i]).sum()
 }
 
-/// A pair of propagated solutions, with the surface normal stress of each (tracked through the
-/// orthonormalisation; only used for the solutions coming from the surface).
+/// A pair of propagated solutions, with the normal stress of each at the boundary the pair
+/// started from (tracked through the orthonormalisation): the surface for the solutions coming
+/// from the surface, the core–mantle boundary for those coming from it.
 #[derive(Clone, Copy)]
 struct Pair {
     columns: [[f64; 4]; 2],
@@ -124,6 +125,22 @@ impl LayeredMantle<'_> {
 
     /// [`Self::kernels`] with `resolution (l + 3)` Runge–Kutta steps per unit of `ln r`.
     fn kernels_with_resolution(&self, l: u32, depths: &[f64], resolution: f64) -> Vec<f64> {
+        self.shares_with_resolution(l, depths, resolution)
+            .into_iter()
+            .map(|(surface, _)| surface)
+            .collect()
+    }
+
+    /// The shares `(K_s, K_c)` of the weight of a load of degree `l` at the given depths that
+    /// the surface and the core–mantle boundary carry by their deflections (#219). `K_s` is
+    /// [`Self::kernels`]; without self-gravitation `K_s + K_c` is not 1 in a sphere (the
+    /// boundaries' areas differ), but `K_s → 1, K_c → 0` at the surface and the reverse at the
+    /// CMB.
+    pub fn shares(&self, l: u32, depths: &[f64]) -> Vec<(f64, f64)> {
+        self.shares_with_resolution(l, depths, 6.0)
+    }
+
+    fn shares_with_resolution(&self, l: u32, depths: &[f64], resolution: f64) -> Vec<(f64, f64)> {
         // Integration knots: the surface, the layer boundaries, the sample depths and the CMB,
         // from the top. Each interval has a constant viscosity.
         let mut knots: Vec<f64> = std::iter::once(0.0)
@@ -187,10 +204,77 @@ impl LayeredMantle<'_> {
                     ];
                 }
                 let c = solve4(matrix);
-                (above.surface_stress[0] * c[0] + above.surface_stress[1] * c[1]) / (r * r)
+                let surface =
+                    (above.surface_stress[0] * c[0] + above.surface_stress[1] * c[1]) / (r * r);
+                // The pair from the CMB carries its stress there (r_c σ_rr / η₀); the force on
+                // the CMB over that of the load is σ_rr r_c² / r², with a sign for the
+                // opposite normal.
+                let cmb_radius = (self.radius - self.cmb_depth) / self.radius;
+                let cmb = -(below.surface_stress[0] * c[2] + below.surface_stress[1] * c[3])
+                    * cmb_radius
+                    / (r * r);
+                (surface, cmb)
             })
             .collect()
     }
+
+    /// The self-gravitating geoid kernels of degree `l` at the given depths (#219): the geoid
+    /// height of a load of `σ` kg/m² (areal density at its own radius) at depth `d` is
+    /// `N = 4π G a σ / ((2l + 1) g) · G_l(d)`, i.e. `G_l` is the geoid of the load and the
+    /// boundary deflections it drives relative to that of the same mass at the surface
+    /// (Richards & Hager 1984; Hager & Clayton 1989). The surface and the CMB deflect relative to
+    /// the perturbed equipotentials (their own deflections' potential included), with the
+    /// density jumps [`MANTLE_DENSITY`](crate::isostasy::MANTLE_DENSITY) (dry surface, as
+    /// everywhere in the mantle code) and [`CMB_DENSITY_JUMP`], the mean density
+    /// [`MEAN_DENSITY`] and gravity constant with depth (as in the propagator). Without self-gravitation it would be
+    /// `r^l − K_s − K_c r_c^l`. Negative through most of the mantle at low degrees: a sunken slab
+    /// is a geoid low there, because the surface and CMB deflections it drives outweigh its own
+    /// mass. Reference implementation: `notes/issue-219/diag/kernels2.py` (`geoid_sg`).
+    pub fn geoid_kernels(&self, l: u32, depths: &[f64]) -> Vec<f64> {
+        let rc = (self.radius - self.cmb_depth) / self.radius;
+        let rho_s = crate::isostasy::MANTLE_DENSITY;
+        let drho_c = CMB_DENSITY_JUMP;
+        let k = 3.0 / (f64::from(2 * l + 1) * MEAN_DENSITY);
+        let rc_l = power(rc, l);
+        let rc_l2 = power(rc, l + 2);
+        // Unknowns: the geoid heights at the surface and the CMB (per unit load and radius).
+        let a = [
+            [1.0 - k * rho_s, -k * rc_l2 * drho_c],
+            [-k * rc_l * rho_s, CMB_GRAVITY_RATIO - k * rc * drho_c],
+        ];
+        let determinant = a[0][0] * a[1][1] - a[0][1] * a[1][0];
+        self.shares(l, depths)
+            .into_iter()
+            .zip(depths)
+            .map(|((ks, kc), &depth)| {
+                let r = (self.radius - depth) / self.radius;
+                // The boundary sheets (areal density per unit load at their own radii) without
+                // their equipotential terms.
+                let surface = -ks * r * r;
+                let cmb = -kc * (r / rc) * (r / rc);
+                let b = [
+                    k * (power(r, l + 2) + surface + rc_l2 * cmb),
+                    k * (r * power(rc / r, l) + rc_l * surface + rc * cmb),
+                ];
+                let geoid = (b[0] * a[1][1] - a[0][1] * b[1]) / determinant;
+                geoid / (k * r * r)
+            })
+            .collect()
+    }
+}
+
+/// Mean density of the planet (kg/m³; PREM, Dziewonski & Anderson 1981).
+pub const MEAN_DENSITY: f64 = 5515.0;
+/// Density jump at the core–mantle boundary (kg/m³; PREM: 9903 − 5566).
+pub const CMB_DENSITY_JUMP: f64 = 4340.0;
+/// Gravity at the core–mantle boundary over that at the surface in the geoid kernels: 1, i.e.
+/// constant with depth as in the propagator (PREM's 1.089 would have to enter the CMB's stress
+/// sheet as well).
+pub const CMB_GRAVITY_RATIO: f64 = 1.0;
+
+/// `x^n` by repeated multiplication (the same on every platform).
+fn power(x: f64, n: u32) -> f64 {
+    (0..n).fold(1.0, |product, _| product * x)
 }
 
 /// Number of sample depths per stage in [`stage_kernels`].
@@ -212,13 +296,7 @@ pub fn stage_kernels(
     expansivity: &[(f64, f64)],
     l_max: u32,
 ) -> Vec<Vec<f64>> {
-    let depths: Vec<f64> = stages
-        .iter()
-        .flat_map(|&(top, bottom)| {
-            (0..STAGE_SAMPLES)
-                .map(move |i| top + (bottom - top) * (i as f64 + 0.5) / STAGE_SAMPLES as f64)
-        })
-        .collect();
+    let depths = stage_depths(stages);
     let surface_expansivity = interpolate(expansivity, 0.0);
     let factors: Vec<f64> = depths
         .iter()
@@ -238,6 +316,43 @@ pub fn stage_kernels(
         }
     }
     result
+}
+
+/// Degree-`l` self-gravitating geoid kernels of depth stages (#219, see
+/// [`LayeredMantle::geoid_kernels`]): per stage, the mean of `G_l(d) α(d) / α(0)` over its depth
+/// range, sampled as in [`stage_kernels`].
+pub fn stage_geoid_kernels(
+    mantle: &LayeredMantle,
+    stages: &[(f64, f64)],
+    expansivity: &[(f64, f64)],
+    l: u32,
+) -> Vec<f64> {
+    let depths = stage_depths(stages);
+    let surface_expansivity = interpolate(expansivity, 0.0);
+    let kernels = mantle.geoid_kernels(l, &depths);
+    kernels
+        .chunks(STAGE_SAMPLES)
+        .zip(depths.chunks(STAGE_SAMPLES))
+        .map(|(kernels, depths)| {
+            kernels
+                .iter()
+                .zip(depths)
+                .map(|(k, &depth)| k * interpolate(expansivity, depth) / surface_expansivity)
+                .sum::<f64>()
+                / STAGE_SAMPLES as f64
+        })
+        .collect()
+}
+
+/// The sample depths of the stages, [`STAGE_SAMPLES`] per stage at the centres of equal parts.
+fn stage_depths(stages: &[(f64, f64)]) -> Vec<f64> {
+    stages
+        .iter()
+        .flat_map(|&(top, bottom)| {
+            (0..STAGE_SAMPLES)
+                .map(move |i| top + (bottom - top) * (i as f64 + 0.5) / STAGE_SAMPLES as f64)
+        })
+        .collect()
 }
 
 /// Solves a 4×4 linear system given as an augmented matrix, by Gaussian elimination with
@@ -494,6 +609,54 @@ mod tests {
         let expected = (1.0 + kd) * math::exp(-kd);
         let k = uniform().kernels(l, &[depth])[0];
         assert!((k - expected).abs() < 0.03, "{k} vs {expected}");
+    }
+
+    #[test]
+    fn surface_and_cmb_shares_have_the_right_limits_and_match_the_kernels() {
+        let mantle = layered();
+        let depths = [1e3, 700e3, 1800e3, CMB - 1e3];
+        let shares = mantle.shares(2, &depths);
+        let kernels = mantle.kernels(2, &depths);
+        for ((surface, _), kernel) in shares.iter().zip(&kernels) {
+            assert_eq!(surface.to_bits(), kernel.to_bits());
+        }
+        assert!((shares[0].0 - 1.0).abs() < 0.01 && shares[0].1.abs() < 0.01);
+        assert!(shares[3].0.abs() < 0.01 && (shares[3].1 - 1.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn degree_two_geoid_kernels_match_the_reference() {
+        // notes/issue-219/diag/kernels2.py: uniform viscosity, without and with
+        // self-gravitation.
+        let mantle = uniform();
+        let rc = (R - CMB) / R;
+        for (depth, plain, self_gravitating) in
+            [(660e3, -0.1432, -0.2377), (1500e3, -0.2186, -0.3692)]
+        {
+            let (ks, kc) = mantle.shares(2, &[depth])[0];
+            let r = (R - depth) / R;
+            let without = r * r - ks - kc * rc * rc;
+            assert!((without - plain).abs() < 0.003, "{depth}: {without}");
+            let with = mantle.geoid_kernels(2, &[depth])[0];
+            assert!((with - self_gravitating).abs() < 0.005, "{depth}: {with}");
+        }
+        // The model's layers and slab stages: all negative (slab graveyards are geoid lows).
+        let params = super::super::mantle::MantleParams::default();
+        let mantle = LayeredMantle {
+            radius: R,
+            cmb_depth: params.cmb_depth,
+            layers: &params.viscosity_layers,
+        };
+        let stages: Vec<(f64, f64)> = params
+            .slab_stages
+            .iter()
+            .map(|stage| (stage.top, stage.bottom))
+            .collect();
+        let means = stage_geoid_kernels(&mantle, &stages, &params.expansivity, 2);
+        for (mean, expected) in means.iter().zip([-0.0403, -0.0836, -0.1104, -0.0602]) {
+            assert!(*mean < 0.0);
+            assert!((mean - expected).abs() < 0.003, "{mean} vs {expected}");
+        }
     }
 
     #[test]

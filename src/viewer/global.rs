@@ -18,7 +18,7 @@ use super::{CellInfo, PlateInfo};
 use crate::planet::Planet;
 
 /// The `f32` values of [`GlobalStatus::to_bytes`].
-const FLOATS: usize = 26;
+const FLOATS: usize = 28;
 
 /// The global state of a state of the planet (see the module documentation). Means over cells
 /// are area-weighted, since the cells of the mesh have nearly equal areas.
@@ -84,6 +84,10 @@ pub struct GlobalStatus {
     /// interior (#208 phase 3).
     pub mantle_temperature: f32,
     pub heat_flow: f32,
+    /// True polar wander (#219): its rate in the last step (°/Myr) and the angle (°) the solid
+    /// planet has turned relative to the spin axis since the start; NaN without it.
+    pub polar_wander_rate: f32,
+    pub polar_wander_total: f32,
 }
 
 impl GlobalStatus {
@@ -129,6 +133,7 @@ impl GlobalStatus {
         let cm_per_year = planet.radius() * 100.0 / 1e6;
         let area = 4.0 * std::f64::consts::PI * planet.radius().powi(2);
         let escape = planet.escape_state();
+        let wander = planet.tectonics().polar_wander_statistics();
         // Tmol/yr; none (—) before the carbon cycle's first step.
         let fluxes = |rate: f64| {
             if planet.carbon_has_stepped() {
@@ -145,6 +150,8 @@ impl GlobalStatus {
             overturning: planet.deep_ocean().total_overturning() as f32,
             mantle_temperature: planet.tectonics().mantle_temperature() as f32,
             heat_flow: (planet.tectonics().heat_flow().mean_surface() * 1e3) as f32,
+            polar_wander_rate: wander.map_or(f32::NAN, |wander| wander.rate as f32),
+            polar_wander_total: wander.map_or(f32::NAN, |wander| wander.total as f32),
             temperature: (sums.temperature / count) as f32,
             equator_temperature: sums.equator.mean(),
             polar_temperature: sums.poles.mean(),
@@ -233,6 +240,8 @@ impl GlobalStatus {
             overturning: float(23),
             mantle_temperature: float(24),
             heat_flow: float(25),
+            polar_wander_rate: float(26),
+            polar_wander_total: float(27),
             plates: count(0),
             large_plates: count(1),
         })
@@ -267,6 +276,8 @@ impl GlobalStatus {
             self.overturning,
             self.mantle_temperature,
             self.heat_flow,
+            self.polar_wander_rate,
+            self.polar_wander_total,
         ]
     }
 }
@@ -717,6 +728,25 @@ fn planet_rows(ui: &mut egui::Ui, view: &PlanetView, narrow: bool) {
             );
             spark(ui, |g| g.heat_flow);
             ui.end_row();
+            // Only with the polar wander (#219).
+            if global.polar_wander_rate.is_finite() {
+                row(
+                    ui,
+                    "Polar wander",
+                    format!(
+                        "{:.2}°/Myr, {:.0}° in all",
+                        global.polar_wander_rate, global.polar_wander_total
+                    ),
+                    "True polar wander: the solid planet turns relative to its spin axis. \
+                     Sunken slabs, together with the sag of the surface and the core they drive, \
+                     act as mass deficits, so they turn towards the poles and slab-free regions \
+                     towards the equator. The rate of the last step, and the angle turned since \
+                     the initial alignment of the start. Plate velocities are shown relative to \
+                     the mantle.",
+                );
+                spark(ui, |g| g.polar_wander_rate);
+                ui.end_row();
+            }
         });
 }
 
@@ -889,6 +919,8 @@ pub(super) fn example() -> GlobalStatus {
         overturning: 21.0,
         mantle_temperature: 1550.0,
         heat_flow: 139.0,
+        polar_wander_rate: 0.3,
+        polar_wander_total: 41.0,
     }
 }
 

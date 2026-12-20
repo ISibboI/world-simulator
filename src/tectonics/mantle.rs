@@ -29,13 +29,13 @@
 //! platforms (see [`MantleFlow::dynamic_topography`]).
 
 use crate::math;
-use glam::DVec3;
+use glam::{DQuat, DVec3};
 use rand::{Rng, RngExt};
 
 use crate::sphere::SphereMesh;
 
 use super::generation::random_unit_vector;
-use super::kernels::{GreenTable, LANES, LayeredMantle, stage_kernels};
+use super::kernels::{GreenTable, LANES, LayeredMantle, stage_geoid_kernels, stage_kernels};
 use crate::isostasy::MANTLE_DENSITY;
 
 const SECONDS_PER_MYR: f64 = 1e6 * 365.25 * 24.0 * 3600.0;
@@ -224,8 +224,13 @@ pub struct MantleFlow {
     /// Per slab stage, per grid cell.
     slab_mass: Vec<Vec<f64>>,
     /// Interpolation from the evaluation grid to the cells of the simulation mesh: per cell,
-    /// evaluation cells and their weights.
-    interpolation: Option<(SphereMesh, Vec<Weights>)>,
+    /// evaluation cells and their weights, for the frame they were built for.
+    interpolation: Option<(SphereMesh, Vec<Weights>, DQuat)>,
+    /// The orientation of the mantle in the world (mantle → world): the identity unless the
+    /// solid planet turns relative to the spin axis (true polar wander, #219; see
+    /// [`Self::rotate`]). The grids, the downwellings and the slab masses stay in the mantle's
+    /// frame; the plumes are kept in the world frame, where their many readers want them.
+    frame: DQuat,
     /// Whether the mantle was primed (see [`MantleFlow::prime`]).
     primed: bool,
     /// Green's functions of the slab stages, for the planet radius they were computed for.
@@ -247,6 +252,7 @@ impl MantleFlow {
             slab_grid,
             slab_mass,
             interpolation: None,
+            frame: DQuat::IDENTITY,
             primed: false,
             slab_green: None,
         }
@@ -254,6 +260,106 @@ impl MantleFlow {
 
     pub fn plumes(&self) -> &[Plume] {
         &self.plumes
+    }
+
+    /// The orientation of the mantle in the world (see [`Self::rotate`]).
+    pub fn frame(&self) -> DQuat {
+        self.frame
+    }
+
+    /// Turns the mantle with the solid planet by `delta` (world frame; true polar wander, #219):
+    /// its frame and its plumes. Nothing is resampled: the downwellings and slab masses keep
+    /// their cells in the mantle's frame.
+    pub fn rotate(&mut self, delta: DQuat) {
+        self.frame = (delta * self.frame).normalize();
+        for plume in &mut self.plumes {
+            plume.position = (delta * plume.position).normalize();
+        }
+    }
+
+    /// A world position in the mantle's frame (exactly the same while the frame is the
+    /// identity).
+    fn to_mantle(&self, position: DVec3) -> DVec3 {
+        if self.frame == DQuat::IDENTITY {
+            position
+        } else {
+            self.frame.inverse() * position
+        }
+    }
+
+    /// A position in the mantle's frame in the world (exactly the same while the frame is the
+    /// identity).
+    fn to_world(&self, position: DVec3) -> DVec3 {
+        if self.frame == DQuat::IDENTITY {
+            position
+        } else {
+            self.frame * position
+        }
+    }
+
+    /// The non-hydrostatic inertia tensor (kg m², world frame, trace-free) of the sunken slabs
+    /// with the boundary deflections they drive (#219): `E = −a² Σ_s G_s Σ_c m_{s,c}
+    /// (r̂_c ⊗ r̂_c − 1/3)` with the stages' degree-2 geoid kernels `G_s`
+    /// (see [`Self::stage_geoid_kernels`]) and the planet radius `a` (m).
+    pub fn slab_inertia(&self, kernels: &[f64], radius: f64) -> super::polar_wander::Symmetric3 {
+        let mut moment = [[0.0; 3]; 3];
+        let mut total = 0.0;
+        for (masses, &kernel) in self.slab_mass.iter().zip(kernels) {
+            for (cell, &mass) in masses.iter().enumerate() {
+                if mass == 0.0 {
+                    continue;
+                }
+                let weight = -radius * radius * kernel * mass;
+                let r = self.to_world(self.slab_grid.vertex(cell as u32));
+                for (i, row) in moment.iter_mut().enumerate() {
+                    for (j, value) in row.iter_mut().enumerate() {
+                        *value += weight * r[i] * r[j];
+                    }
+                }
+                total += weight;
+            }
+        }
+        for (i, row) in moment.iter_mut().enumerate() {
+            row[i] -= total / 3.0;
+        }
+        moment
+    }
+
+    /// The mean `sin² φ` (latitude `φ`, world frame) of the sunken slabs weighted with the
+    /// magnitude of their stages' geoid kernels (`kernels`): 1/3 for slabs spread evenly over
+    /// the sphere, above it for slabs nearer the poles (#219). NaN without slabs.
+    pub fn slab_polarity(&self, kernels: &[f64]) -> f64 {
+        let (mut weighted, mut total) = (0.0, 0.0);
+        for (masses, &kernel) in self.slab_mass.iter().zip(kernels) {
+            for (cell, &mass) in masses.iter().enumerate() {
+                let z = self.to_world(self.slab_grid.vertex(cell as u32)).z;
+                weighted += kernel.abs() * mass * z * z;
+                total += kernel.abs() * mass;
+            }
+        }
+        if total > 0.0 {
+            weighted / total
+        } else {
+            f64::NAN
+        }
+    }
+
+    /// The self-gravitating degree-2 geoid kernels of the slab stages for a planet of `radius`
+    /// (m), from the viscosity layers and the expansivity of the parameters (see
+    /// [`super::kernels::stage_geoid_kernels`]).
+    pub fn stage_geoid_kernels(&self, radius: f64) -> Vec<f64> {
+        let params = &self.params;
+        let mantle = LayeredMantle {
+            radius,
+            cmb_depth: params.cmb_depth,
+            layers: &params.viscosity_layers,
+        };
+        let ranges: Vec<(f64, f64)> = params
+            .slab_stages
+            .iter()
+            .map(|stage| (stage.top, stage.bottom))
+            .collect();
+        stage_geoid_kernels(&mantle, &ranges, &params.expansivity, 2)
     }
 
     /// Whether the mantle still waits for [`Self::prime`].
@@ -290,7 +396,7 @@ impl MantleFlow {
         let mut hint = 0;
         self.downwelling.fill(0.0);
         for &(position, rate) in subduction {
-            let cell = self.grid.nearest_from(position, hint);
+            let cell = self.grid.nearest_from(self.to_mantle(position), hint);
             hint = cell;
             self.downwelling[cell as usize] += rate;
         }
@@ -298,6 +404,7 @@ impl MantleFlow {
         let mut deposit = vec![0.0; self.slab_grid.len()];
         let mut hint = 0;
         for &(position, flux) in slabs {
+            let position = self.to_mantle(position);
             hint = self.slab_grid.nearest_from(position, hint);
             for (cell, weight) in tent_weights(&self.slab_grid, hint, position) {
                 deposit[cell as usize] += flux * seconds * weight;
@@ -332,7 +439,12 @@ impl MantleFlow {
         let params = &self.params;
         let candidates: Vec<(DVec3, f64)> = (0..params.plume_candidates.max(1))
             .map(|_| random_unit_vector(rng))
-            .map(|candidate| (candidate, self.downwelling_inflow(candidate)))
+            .map(|candidate| {
+                (
+                    candidate,
+                    self.downwelling_inflow(self.to_mantle(candidate)),
+                )
+            })
             .collect();
         let (position, _) = candidates
             .into_iter()
@@ -380,10 +492,19 @@ impl MantleFlow {
             }
             handed_on = Some(outflow);
         }
+        let frame = self.frame;
+        let to_mantle = |position: DVec3| {
+            if frame == DQuat::IDENTITY {
+                position
+            } else {
+                frame.inverse() * position
+            }
+        };
         if let Some(top) = self.slab_mass.first_mut() {
             let seconds = dt * SECONDS_PER_MYR;
             let mut hint = 0;
             for &(position, flux) in slabs {
+                let position = to_mantle(position);
                 // Spread over the nearest grid vertex and its neighbours, so a migrating trench
                 // moves the load smoothly.
                 hint = self.slab_grid.nearest_from(position, hint);
@@ -398,7 +519,7 @@ impl MantleFlow {
         // Exponential moving average of the subduction rate.
         let mut hint = 0;
         for &(position, rate) in subduction {
-            let cell = self.grid.nearest_from(position, hint);
+            let cell = self.grid.nearest_from(to_mantle(position), hint);
             hint = cell;
             self.downwelling[cell as usize] += rate * (1.0 - keep);
         }
@@ -415,8 +536,8 @@ impl MantleFlow {
         }
     }
 
-    /// How strongly a position (unit vector) is influenced by downwellings (sum of their speeds
-    /// there).
+    /// How strongly a position (unit vector in the mantle's frame) is influenced by downwellings
+    /// (sum of their speeds there).
     fn downwelling_inflow(&self, position: DVec3) -> f64 {
         let core = core_term(self.params.core_radius);
         (0..self.grid.len() as u32)
@@ -480,15 +601,17 @@ impl MantleFlow {
         {
             return vec![0.0; mesh.len()];
         }
+        // The weights follow the mantle's frame (#219): rebuilt whenever it turned.
+        let frame = self.frame;
         let stale = self
             .interpolation
             .as_ref()
-            .is_none_or(|(_, weights)| weights.len() != mesh.len());
+            .is_none_or(|(_, weights, built)| weights.len() != mesh.len() || *built != frame);
         if stale {
             let grid =
                 SphereMesh::icosphere(params.evaluation_subdivisions.min(mesh.subdivisions()));
-            let weights = interpolation_weights(&grid, mesh);
-            self.interpolation = Some((grid, weights));
+            let weights = interpolation_weights(&grid, mesh, frame);
+            self.interpolation = Some((grid, weights, frame));
         }
         if params.topography_response != 0.0
             && !params.slab_stages.is_empty()
@@ -499,7 +622,7 @@ impl MantleFlow {
         {
             self.slab_green = Some((planet_radius, slab_green_table(params, planet_radius)));
         }
-        let (grid, weights) = self.interpolation.as_ref().expect("interpolation exists");
+        let (grid, weights, _) = self.interpolation.as_ref().expect("interpolation exists");
         // Sunken slabs: their masses through the Green's function of each stage.
         let slab_field = self
             .slab_green
@@ -509,7 +632,7 @@ impl MantleFlow {
         let mut sources: Vec<(DVec3, f64, f64)> = Vec::new();
         sources.extend(self.plumes.iter().map(|plume| {
             (
-                plume.position,
+                self.to_mantle(plume.position),
                 self.plume_swell_height(plume),
                 params.plume_swell_width / planet_radius,
             )
@@ -598,7 +721,7 @@ impl MantleFlow {
         for cell in 0..self.grid.len() as u32 {
             let flux = self.downwelling[cell as usize] * self.params.return_flow_fraction;
             if flux > 1e-3 * strongest && flux > 0.0 {
-                sources.push((self.grid.vertex(cell), -flux));
+                sources.push((self.to_world(self.grid.vertex(cell)), -flux));
             }
         }
 
@@ -717,14 +840,19 @@ fn slab_field(
         .collect()
 }
 
-/// Weights that interpolate a field on `grid` to the cells of `mesh`: tent weights over the
-/// nearest grid vertex and its neighbours, normalised, so the result has no steps at the edges
-/// between grid cells.
-fn interpolation_weights(grid: &SphereMesh, mesh: &SphereMesh) -> Vec<Weights> {
+/// Weights that interpolate a field on `grid` (in the mantle's frame, oriented by `frame`) to
+/// the cells of `mesh`: tent weights over the nearest grid vertex and its neighbours,
+/// normalised, so the result has no steps at the edges between grid cells.
+fn interpolation_weights(grid: &SphereMesh, mesh: &SphereMesh, frame: DQuat) -> Vec<Weights> {
     let mut hint = 0;
+    let inverse = frame.inverse();
     (0..mesh.len() as u32)
         .map(|cell| {
-            let r = mesh.vertex(cell);
+            let r = if frame == DQuat::IDENTITY {
+                mesh.vertex(cell)
+            } else {
+                inverse * mesh.vertex(cell)
+            };
             hint = grid.nearest_from(r, hint);
             tent_weights(grid, hint, r)
         })
@@ -1203,5 +1331,187 @@ mod tests {
         let mean = counts.iter().sum::<usize>() as f64 / counts.len() as f64;
         // Mean lifetime / interval = 140 / 15 ≈ 9.3.
         assert!((7.5..11.0).contains(&mean), "{mean}");
+    }
+
+    /// A mantle that keeps its slab mass where it is put: no plumes, no turnover (#219).
+    fn frozen_mantle() -> MantleFlow {
+        let mut params = MantleParams {
+            plume_interval: f64::INFINITY,
+            steady_start: false,
+            ..MantleParams::default()
+        };
+        for stage in &mut params.slab_stages {
+            stage.residence = f64::INFINITY;
+        }
+        MantleFlow::new(params)
+    }
+
+    /// The slab-grid cell nearest to colatitude `colatitude` on the meridian through +x.
+    fn cell_at_colatitude(mantle: &MantleFlow, colatitude: f64) -> u32 {
+        let target = DVec3::new(math::sin(colatitude), 0.0, math::cos(colatitude));
+        mantle.slab_grid.nearest_from(target, 0)
+    }
+
+    #[test]
+    fn one_slab_cell_gives_its_inertia_tensor_and_turns_with_the_frame() {
+        use super::super::polar_wander::{eigen, rotate_tensor};
+        let radius = 6.371e6;
+        let mut mantle = frozen_mantle();
+        let kernels = mantle.stage_geoid_kernels(radius);
+        let cell = cell_at_colatitude(&mantle, 0.7);
+        let mass = 3e18;
+        mantle.slab_mass[1][cell as usize] = mass;
+        let r = mantle.slab_grid.vertex(cell);
+        let tensor = mantle.slab_inertia(&kernels, radius);
+        for i in 0..3 {
+            for j in 0..3 {
+                let delta = if i == j { 1.0 / 3.0 } else { 0.0 };
+                let expected = -radius * radius * kernels[1] * mass * (r[i] * r[j] - delta);
+                assert!((tensor[i][j] - expected).abs() < 1e-9 * expected.abs().max(1e20));
+            }
+        }
+        // The kernel is negative: the largest axis is the slab's, which goes to the pole.
+        let (_, vectors) = eigen(&tensor);
+        assert!((vectors[2].dot(r).abs() - 1.0).abs() < 1e-12);
+        let q = math::quat_from_scaled_axis(DVec3::new(0.3, -0.5, 0.2));
+        mantle.rotate(q);
+        let rotated = mantle.slab_inertia(&kernels, radius);
+        let expected = rotate_tensor(&tensor, q);
+        for i in 0..3 {
+            for j in 0..3 {
+                assert!((rotated[i][j] - expected[i][j]).abs() < 1e-9 * tensor[2][2].abs());
+            }
+        }
+    }
+
+    /// The issue's check (#219): a mass anomaly moves to the pole at the rate of the
+    /// quasi-fluid equation, `tan θ_k = tan θ₀ exp(−Δ t_k / (T B))`.
+    #[test]
+    fn a_slab_anomaly_moves_to_the_pole_at_the_expected_rate() {
+        use super::super::polar_wander::{advance, eigen, rotation_to_pole};
+        let radius = 6.371e6;
+        let first_steps = |mass: f64, relaxation_bulge: f64, steps: usize| {
+            let mut mantle = frozen_mantle();
+            let kernels = mantle.stage_geoid_kernels(radius);
+            let cell = cell_at_colatitude(&mantle, std::f64::consts::FRAC_PI_4);
+            mantle.slab_mass[1][cell as usize] = mass;
+            let vertex = mantle.slab_grid.vertex(cell);
+            let theta0 = math::angle_between(vertex, DVec3::Z);
+            let delta = -radius * radius * kernels[1] * mass;
+            let mut angles = Vec::new();
+            let mut rng = ChaCha8Rng::seed_from_u64(1);
+            for k in 1..=steps {
+                let (values, vectors) = eigen(&mantle.slab_inertia(&kernels, radius));
+                let n = advance(DVec3::Z, &values, &vectors, 1.0 / relaxation_bulge);
+                mantle.rotate(math::quat_from_scaled_axis(rotation_to_pole(n)));
+                mantle.step(1.0, &[], &[], &mut rng);
+                let theta = math::angle_between(mantle.frame() * vertex, DVec3::Z);
+                let expected =
+                    math::atan(math::tan(theta0) * math::exp(-delta * k as f64 / relaxation_bulge));
+                assert!(
+                    (theta - expected).abs() < 1e-9,
+                    "{k}: {theta} vs {expected}"
+                );
+                // It stays on its meridian.
+                assert!((mantle.frame() * vertex).y.abs() < 1e-9);
+                angles.push(theta0 - theta);
+            }
+            angles
+        };
+        let (mass, tb) = (1e18, 1e33);
+        first_steps(mass, tb, 50);
+        // Twice the mass, twice the initial speed; twice the rotation rate, a quarter.
+        let base = first_steps(mass, tb * 1e3, 1)[0];
+        let double = first_steps(2.0 * mass, tb * 1e3, 1)[0];
+        let fast = first_steps(mass, tb * 1e3 * 4.0, 1)[0];
+        assert!((double / base - 2.0).abs() < 1e-3, "{double} {base}");
+        assert!((fast / base - 0.25).abs() < 1e-3, "{fast} {base}");
+    }
+
+    #[test]
+    fn the_mantle_frame_turns_the_fields_and_keeps_the_masses() {
+        // The evaluation grid's own mesh (production's symmetric slab path), so that the
+        // icosahedral symmetry below maps every cell onto a grid vertex without ties.
+        let mesh = SphereMesh::icosphere(4);
+        let radius = 6.371e6;
+        let q = math::quat_from_scaled_axis(DVec3::new(0.2, 0.9, -0.4));
+        let trenches = [
+            DVec3::new(1.0, 0.2, 0.1).normalize(),
+            DVec3::new(-0.3, 0.8, 0.5).normalize(),
+            DVec3::new(0.1, -0.6, -0.8).normalize(),
+        ];
+        let subduction: Vec<(DVec3, f64)> = trenches.iter().map(|&p| (p, 0.05)).collect();
+        let slabs: Vec<(DVec3, f64)> = trenches.iter().map(|&p| (p, 4e7)).collect();
+        // Deposits at world p land where those at q⁻¹ p land in an unturned mantle.
+        let mut turned = frozen_mantle();
+        let mut plain = frozen_mantle();
+        let mut rng = ChaCha8Rng::seed_from_u64(1);
+        turned.rotate(q);
+        turned.step(1.0, &subduction, &slabs, &mut rng);
+        let pulled_back = |list: &[(DVec3, f64)]| -> Vec<(DVec3, f64)> {
+            list.iter().map(|&(p, v)| (q.inverse() * p, v)).collect()
+        };
+        plain.step(
+            1.0,
+            &pulled_back(&subduction),
+            &pulled_back(&slabs),
+            &mut rng,
+        );
+        for (a, b) in turned
+            .slab_mass
+            .iter()
+            .flatten()
+            .zip(plain.slab_mass.iter().flatten())
+        {
+            assert!((a - b).abs() <= 1e-9 * b.abs());
+        }
+        for (a, b) in turned.downwelling.iter().zip(&plain.downwelling) {
+            assert!((a - b).abs() <= 1e-12);
+        }
+        // Turning keeps every mass.
+        let before: f64 = plain.slab_mass.iter().flatten().sum();
+        let flows: f64 = plain.downwelling.iter().sum();
+        plain.insert_plume(Plume {
+            position: DVec3::new(0.0, 0.3, 1.0).normalize(),
+            age: 50.0,
+            lifetime: 200.0,
+            peak_flux: 5e-3,
+        });
+        let topography = plain.dynamic_topography(&mesh, radius);
+        let velocities = plain.velocities(&mesh, radius, 1.0);
+        // A rotation that maps the icosphere onto itself (72° about one of the icosahedron's
+        // vertices): the fields turn with the mantle exactly (up to rounding).
+        let symmetry = math::quat_from_axis_angle(
+            DVec3::new(0.0, 1.0, (1.0 + 5f64.sqrt()) / 2.0).normalize(),
+            72f64.to_radians(),
+        );
+        plain.rotate(symmetry);
+        assert_eq!(plain.slab_mass.iter().flatten().sum::<f64>(), before);
+        assert_eq!(plain.downwelling.iter().sum::<f64>(), flows);
+        let turned_topography = plain.dynamic_topography(&mesh, radius);
+        let turned_velocities = plain.velocities(&mesh, radius, 1.0);
+        let scale = topography.iter().fold(0.0f64, |m, h| m.max(h.abs()));
+        let speed = velocities.iter().fold(0.0f64, |m, v| m.max(v.length()));
+        let mut hint = 0;
+        for cell in 0..mesh.len() as u32 {
+            hint = mesh.nearest_from(symmetry.inverse() * mesh.vertex(cell), hint);
+            let pre_image = hint as usize;
+            assert!(
+                (turned_topography[cell as usize] - topography[pre_image]).abs() < 1e-6 * scale
+            );
+            let expected = symmetry * velocities[pre_image];
+            assert!((turned_velocities[cell as usize] - expected).length() < 1e-6 * speed);
+        }
+        // Back to the identity, everything is exactly as before.
+        let mut fresh = frozen_mantle();
+        let mut rng = ChaCha8Rng::seed_from_u64(1);
+        fresh.step(1.0, &subduction, &slabs, &mut rng);
+        let mut again = frozen_mantle();
+        let mut rng = ChaCha8Rng::seed_from_u64(1);
+        again.step(1.0, &subduction, &slabs, &mut rng);
+        assert_eq!(
+            fresh.dynamic_topography(&mesh, radius),
+            again.dynamic_topography(&mesh, radius)
+        );
     }
 }
