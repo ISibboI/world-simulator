@@ -639,16 +639,26 @@ impl Simulation {
         self.thermal.element_enrichment = now;
     }
 
+    /// The eclogite parameters with the crust's heat of the step when continental lithosphere
+    /// has the lithospheric geotherm (#298), for its mantle heat flow; `None` without it.
+    fn geotherm_params(&self) -> Option<super::eclogite::EclogiteParams> {
+        self.params
+            .eclogite
+            .lithospheric_geotherm
+            .then(|| self.eclogite_heat_params())
+    }
+
     /// Heat flow through the surface of every world cell (W/m²) over the last `dt` Myr: the
     /// mantle's heat through oceanic and continental lithosphere and the crust's radiogenic
     /// heat (see [`Simulation::compute_heat_flow`]).
     pub fn surface_heat_flows(&self, dt: f64) -> Vec<f64> {
         let factors = self.crust_heat_factors();
         let layers = self.layer_heat();
+        let geotherm = self.geotherm_params();
         (0..self.mesh.len() as u32)
             .map(|cell| {
                 let [oceanic, continental, felsic, mafic, _, sediment, _] =
-                    self.cell_heat_flow(cell, dt, factors, layers.as_ref());
+                    self.cell_heat_flow(cell, dt, factors, layers.as_ref(), geotherm.as_ref());
                 oceanic + continental + felsic + mafic + sediment
             })
             .collect()
@@ -668,13 +678,27 @@ impl Simulation {
         dt: f64,
         factors: CrustHeatFactors,
         layers: Option<&LayerHeat>,
+        geotherm: Option<&super::eclogite::EclogiteParams>,
     ) -> [f64; 7] {
         let crust = self.surface_crust(cell);
         let scale = (self.thermal.temperature - SURFACE_TEMPERATURE).max(0.0)
             / (REFERENCE_MANTLE_TEMPERATURE - SURFACE_TEMPERATURE);
         let weight = crust.thermal_weight();
         let oceanic = weight * scale * oceanic_heat_flow(crust.age(self.time), dt);
-        let continental = (1.0 - weight) * scale * self.params.eclogite.continental_basal_heat_flow;
+        // With the lithospheric geotherm (#298), continental lithosphere takes the mantle heat
+        // flow of the same geotherm that sets its Moho temperature.
+        let geotherm = geotherm.and_then(|params| {
+            super::eclogite::continental_geotherm(
+                params,
+                &crust,
+                self.time,
+                self.thermal.temperature,
+            )
+        });
+        let continental = match geotherm {
+            Some(geotherm) => (1.0 - weight) * geotherm.mantle_heat_flow,
+            None => (1.0 - weight) * scale * self.params.eclogite.continental_basal_heat_flow,
+        };
         let eclogite = &self.params.eclogite;
         let thickness = crust.thickness.max(0.0);
         let felsic = thickness * crust.felsic();
@@ -744,6 +768,7 @@ impl Simulation {
         };
         let factors = self.crust_heat_factors();
         let layers = self.layer_heat();
+        let geotherm = self.geotherm_params();
         for cell in 0..self.mesh.len() as u32 {
             let [
                 oceanic,
@@ -753,7 +778,7 @@ impl Simulation {
                 withheld,
                 sediment,
                 withheld_sediment,
-            ] = self.cell_heat_flow(cell, dt, factors, layers.as_ref());
+            ] = self.cell_heat_flow(cell, dt, factors, layers.as_ref(), geotherm.as_ref());
             flow.withheld_sediment += withheld_sediment * cell_area;
             flow.oceanic += oceanic * cell_area;
             flow.continental += continental * cell_area;
@@ -1181,6 +1206,53 @@ mod tests {
         let per_area = per_melt * normal_ridge_thickness(200.0) * ridge_crust_density(200.0)
             / (normal_ridge_thickness(0.0) * ridge_crust_density(0.0));
         assert!((per_area - 430.0 / 230.0).abs() < 1e-9, "{per_area}");
+    }
+
+    /// With the lithospheric geotherm (#298) continental lithosphere loses the mantle heat flow
+    /// of the geotherm that sets its Moho, with the step's crustal heat; off, main's basal flux.
+    #[test]
+    fn continental_heat_flow_follows_the_geotherm() {
+        let params = TectonicParams::default();
+        assert!(params.eclogite.lithospheric_geotherm);
+        let simulation = Simulation::new(crate::sphere::SphereMesh::icosphere(4), 8, params, 3);
+        let heat = simulation.eclogite_heat_params();
+        let factors = simulation.crust_heat_factors();
+        let layers = simulation.layer_heat();
+        let geotherm = simulation.geotherm_params();
+        let mut continents = 0;
+        for cell in 0..simulation.mesh.len() as u32 {
+            let crust = simulation.surface_crust(cell);
+            let [_, continental, ..] =
+                simulation.cell_heat_flow(cell, 1.0, factors, layers.as_ref(), geotherm.as_ref());
+            if let Some(g) = super::super::eclogite::continental_geotherm(
+                &heat,
+                &crust,
+                simulation.time,
+                simulation.mantle_temperature(),
+            ) {
+                continents += 1;
+                let expected = (1.0 - crust.thermal_weight()) * g.mantle_heat_flow;
+                assert_eq!(continental, expected);
+            }
+        }
+        assert!(continents > 0);
+        let mut params = TectonicParams::default();
+        params.eclogite.lithospheric_geotherm = false;
+        let off = Simulation::new(crate::sphere::SphereMesh::icosphere(4), 8, params, 3);
+        assert!(off.geotherm_params().is_none());
+        let scale = (off.mantle_temperature() - SURFACE_TEMPERATURE)
+            / (REFERENCE_MANTLE_TEMPERATURE - SURFACE_TEMPERATURE);
+        for cell in 0..off.mesh.len() as u32 {
+            let crust = off.surface_crust(cell);
+            let [_, continental, ..] =
+                off.cell_heat_flow(cell, 1.0, off.crust_heat_factors(), None, None);
+            assert_eq!(
+                continental,
+                (1.0 - crust.thermal_weight())
+                    * scale
+                    * off.params.eclogite.continental_basal_heat_flow
+            );
+        }
     }
 
     #[test]
