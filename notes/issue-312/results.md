@@ -83,3 +83,10 @@ probe, fixed), ~28 seed runs.
 - Zero-thickness crust samples with density 0 may hide more 0/0 cases elsewhere; the new
   surface check stops the run at the first broken column instead of three steps later.
 - The checks panic (like the speed abort), which also ends the viewer/web worker.
+
+## Main's 4000 Myr speed aborts are a different failure
+
+6 of 8 main seeds × 4000 Myr (`~/baselines/runs/3b5baa6-main-8x4000`) stop at 3557–3978 Myr
+with the speed abort of #302. Seed 4 rerun on this branch (fix and all checks on) stops at the
+same step (3557 Myr, plate 11 at 90.8 cm/yr), and no plausibility check fires before it: the
+0/0 fixed here is not behind those aborts.
