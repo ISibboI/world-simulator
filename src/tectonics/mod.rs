@@ -1343,8 +1343,9 @@ impl Simulation {
         for (pair, overriding) in initial_subduction {
             simulation.seed_subduction(pair, overriding, max_slab_length);
         }
-        simulation.start_thermal();
+        // The keels first: the initial heat flow reads them (#274).
         simulation.set_initial_keels();
+        simulation.start_thermal();
         simulation
     }
 

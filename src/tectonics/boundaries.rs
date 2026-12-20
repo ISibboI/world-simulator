@@ -1570,7 +1570,7 @@ impl Simulation {
             lost += addition.keel - given;
         }
         self.keel_flows.received += received;
-        self.keel_flows.additions_lost += lost;
+        self.keel_flows.transfer_lost += lost;
         // The thermotectonic deficit of crust thickened by collisions: the thickening strain of
         // the whole call (all additions, all passes), where the lithosphere thickens fast enough
         // to be reworked (see `SheetParams::orogenic_min_rate`), like the sheet's shortening.
@@ -3097,11 +3097,46 @@ mod tests {
         let flows = simulation.keel_flows();
         assert!((gained.thickness - flows.received.thickness).abs() < 1e-6);
         assert!(
-            (flows.received.thickness + flows.additions_lost.thickness - carried.thickness).abs()
+            (flows.received.thickness + flows.transfer_lost.thickness - carried.thickness).abs()
                 < 1e-6
         );
         assert!(flows.received.thickness > 0.99 * carried.thickness);
         assert!((gained.melt - flows.received.melt).abs() < 1e-3);
+    }
+
+    /// The books close for transfers that find no receiver: the residue consumed at the
+    /// contact and not received is gone once, and the lost part is only for information.
+    #[test]
+    fn unplaced_transfers_keep_the_books() {
+        let mut simulation = single_continent();
+        simulation.params.keel.enabled = true;
+        let carried = Keel {
+            thickness: 90e3,
+            melt: 2e7,
+            initial: 10e3,
+        };
+        for plate in [0, 1] {
+            let (before, _) = simulation.keel_inventory();
+            let expected_before = simulation.keel_flows().expected();
+            // As at the contact: the lower sample's residue leaves it and is booked consumed.
+            simulation.keel_flows.consumed += carried;
+            let addition = CrustAddition {
+                keel: carried,
+                // Plate 1 owns no cell: the addition finds no receiver.
+                plate,
+                ..continental_collision(100, 20e3)
+            };
+            simulation.apply_additions(&[addition], 1.0);
+            let (after, _) = simulation.keel_inventory();
+            let change = simulation.keel_flows().expected() - expected_before;
+            let gained = after - before;
+            assert!((change.thickness - (gained.thickness - carried.thickness)).abs() < 1e-6);
+            assert!((change.melt - (gained.melt - carried.melt)).abs() < 1e-3);
+            if plate == 1 {
+                assert_eq!(gained, Keel::NONE);
+                assert!(simulation.keel_flows().transfer_lost.thickness >= carried.thickness);
+            }
+        }
     }
 
     #[test]

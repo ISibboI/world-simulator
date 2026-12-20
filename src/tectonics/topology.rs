@@ -454,7 +454,7 @@ impl Simulation {
                     if underthrust {
                         self.keel_flows.consumed += crust.keel;
                         self.keel_flows.received += given;
-                        self.keel_flows.merge_lost += crust.keel - given;
+                        self.keel_flows.transfer_lost += crust.keel - given;
                     } else {
                         self.keel_flows.merge_lost += crust.keel;
                     }

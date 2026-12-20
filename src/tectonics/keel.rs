@@ -327,18 +327,21 @@ pub struct KeelFlows {
     pub rift: Keel,
     pub delamination: Keel,
     /// Sinks: subducted samples, collisions (the lower plate's lithosphere subducts), merges
-    /// without a free vertex, removed and replaced samples, additions without a receiver, and
-    /// the erosion of residue below the cratonic limit.
+    /// (without `underthrust`, or without a free vertex), removed and replaced samples, and the
+    /// erosion of residue below the cratonic limit.
     pub subducted: Keel,
     pub collision_lost: Keel,
     pub merge_lost: Keel,
     pub removed: Keel,
-    pub additions_lost: Keel,
     pub capped: Keel,
     /// Transfers: consumed with the lower sample of diffuse shortening (and of collisions and
     /// merges with `underthrust`), and received by the samples the crust went to.
     pub consumed: Keel,
     pub received: Keel,
+    /// For information only (already in `consumed − received`, so not in
+    /// [`KeelFlows::expected`]): the consumed residue that found no receiver (additions
+    /// without a receiver, rounding, underthrust merges without a free vertex).
+    pub transfer_lost: Keel,
 }
 
 impl KeelFlows {
@@ -349,7 +352,6 @@ impl KeelFlows {
             - self.collision_lost
             - self.merge_lost
             - self.removed
-            - self.additions_lost
             - self.capped
             - self.consumed
             + self.received
@@ -502,7 +504,7 @@ impl Simulation {
              fraction of keels {:.3}; oceanic residue {:.1} km; inventory {:.4e} km \
              (continental {:.4e}); sources ridge {:.4e} plume {:.3e} rift {:.3e} delamination \
              {:.3e}; sinks subducted {:.4e} collision {:.3e} merge {:.3e} removed {:.3e} \
-             unplaced {:.3e} capped {:.3e}; moved {:.3e} -> {:.3e}; residual {:.2e} \
+             capped {:.3e}; moved {:.3e} -> {:.3e} (unplaced {:.3e}); residual {:.2e} \
              (thickness), {:.2e} (melt)",
             share(steady150),
             share(nucleus),
@@ -527,10 +529,10 @@ impl Simulation {
             km(flows.collision_lost),
             km(flows.merge_lost),
             km(flows.removed),
-            km(flows.additions_lost),
             km(flows.capped),
             km(flows.consumed),
             km(flows.received),
+            km(flows.transfer_lost),
             residual.thickness / inventory.thickness.max(1.0),
             residual.melt / inventory.melt.max(1.0),
         ))
