@@ -159,6 +159,12 @@ pub struct EclogiteParams {
     /// the melt crystallises, in the top layer (3e5 J/kg for granitic melt; Leitch & Weinberg
     /// 2002, *EPSL* 200). 0 switches it off (#270's "no net latent heat").
     pub latent_heat: f64,
+    /// Whether continental crust has a lithospheric geotherm (#298, see
+    /// [`continental_geotherm`]): its Moho temperature and the mantle's heat flow into it come
+    /// from a conductive lithosphere whose base is at a fixed temperature, instead of a fixed
+    /// basal heat flow and the half-space cooling of the strength age.
+    /// `eclogite.lithospheric_geotherm=0` gives main's geotherm bit for bit.
+    pub lithospheric_geotherm: bool,
     /// Radiogenic heat production (W/m³) per unit of each element's inventory in the layers
     /// (#278, see [`super::Layers::elements_of`]) for the step, set by the simulation when the
     /// layers' element inventories carry the felsic heat (`thermal.crust_heat_layers`); `None`
@@ -231,6 +237,7 @@ impl Default for EclogiteParams {
             hpe_uht_onset: 900.0,
             hpe_uht_full: 950.0,
             latent_heat: 3e5,
+            lithospheric_geotherm: true,
             layer_heat: None,
         }
     }
@@ -271,6 +278,7 @@ impl EclogiteParams {
             "hpe_uht_onset" => self.hpe_uht_onset = value,
             "hpe_uht_full" => self.hpe_uht_full = value,
             "latent_heat" => self.latent_heat = value.max(0.0),
+            "lithospheric_geotherm" => self.lithospheric_geotherm = value != 0.0,
             _ => anyhow::bail!("unknown eclogite parameter {name}"),
         }
         Ok(())
@@ -361,21 +369,110 @@ pub fn moho_temperature(
     time: f64,
     mantle_temperature: f64,
 ) -> f64 {
+    if let Some(geotherm) = continental_geotherm(params, crust, time, mantle_temperature) {
+        return geotherm.moho;
+    }
     let excess = (mantle_temperature - SURFACE_TEMPERATURE).max(0.0);
     let scale = excess / (REFERENCE_MANTLE_TEMPERATURE - SURFACE_TEMPERATURE);
     let h = crust.thickness.max(0.0);
     let steady = scale * params.continental_basal_heat_flow * h / CRUST_CONDUCTIVITY;
     let age = crust.strength_age(time).max(1.0) * SECONDS_PER_MYR;
     let cooling = excess * (1.0 - math::erfc(h / (2.0 * (THERMAL_DIFFUSIVITY * age).sqrt())));
+    let radiogenic = radiogenic_moment(params, crust) / CRUST_CONDUCTIVITY;
+    (SURFACE_TEMPERATURE + steady.max(cooling) + radiogenic).min(mantle_temperature)
+}
+
+/// `∫₀^h A(z) z dz` (W/m) of the radiogenic heat of `crust`: the felsic heat concentrated
+/// towards the top ([`felsic_radiogenic_heating`], or by layers with
+/// [`EclogiteParams::layer_heat`]) and the mafic heat uniform, `A_m (h² − h_f²) / 2`. Divided
+/// by the conductivity, the radiogenic warming of the Moho.
+fn radiogenic_moment(params: &EclogiteParams, crust: &Crust) -> f64 {
+    let h = crust.thickness.max(0.0);
     let felsic = h * crust.felsic();
     let felsic_heating = match &params.layer_heat {
         Some(production) => layered_radiogenic_heating(crust, production),
         None => felsic_radiogenic_heating(params.felsic_heat_production, felsic),
     };
-    let radiogenic = (felsic_heating
-        + params.mafic_heat_production * (h * h - felsic * felsic) / 2.0)
-        / CRUST_CONDUCTIVITY;
-    (SURFACE_TEMPERATURE + steady.max(cooling) + radiogenic).min(mantle_temperature)
+    felsic_heating + params.mafic_heat_production * (h * h - felsic * felsic) / 2.0
+}
+
+/// Thermal conductivity (W/(m K)) of the lithospheric mantle below continental crust (#298):
+/// ~3 for peridotite at 500–1300 °C with its radiative part (Jaupart & Mareschal 2003;
+/// Hofmeister 1999, *mem.*).
+const MANTLE_LID_CONDUCTIVITY: f64 = 3.0;
+
+/// The steady geotherm of continental lithosphere (#298): the mantle's heat flow into the crust
+/// (W/m²) and the Moho temperature (°C).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContinentalGeotherm {
+    pub mantle_heat_flow: f64,
+    pub moho: f64,
+}
+
+/// The steady geotherm of continental-origin `crust` at the simulated time `time` (Myr) below a
+/// mantle of potential temperature `mantle_temperature` (°C), with
+/// [`EclogiteParams::lithospheric_geotherm`] (#298; `None` without it and for crust that is not
+/// continental lithosphere, which keeps the half-space geotherm of its ridge age).
+///
+/// The column is conductive crust `h` thick (conductivity [`CRUST_CONDUCTIVITY`], its
+/// radiogenic heat [`radiogenic_moment`] `R`) over a mantle lid ([`MANTLE_LID_CONDUCTIVITY`])
+/// down to the base of the lithosphere at the depth `L` and the temperature `T_L`, the base of
+/// the plate model scaled with the mantle's excess over the surface like the oceanic heat flow
+/// (`weak_zones::LITHOSPHERE_BASE_TEMPERATURE` at the reference mantle):
+/// `q_m = (T_L − T_s − R/k) / (h/k + (L − h)/k_m)` (at least 0) and
+/// `T_Moho = T_s + q_m h/k + R/k` (at most the mantle temperature). With the base temperature
+/// fixed, a hotter crust takes less heat from the mantle: radiogenic and thick crust has a low
+/// Moho heat flow (cratons 12–18 mW/m²; Jaupart & Mareschal 2003, *mem.*), where a fixed basal
+/// heat flow drives its Moho up to the mantle temperature.
+///
+/// `L` is the steady continental lithosphere (`weak_zones`: the plate thickness on fertile
+/// mantle, cratonic on a depleted keel, [`Crust::craton`]) times the thermal term of the age
+/// that sets the strength ([`Crust::strength_age`]: plume heating, stretching, young
+/// lithosphere; `weak_zones::thermal_strength`, `√(t / 100 Myr)`), the same thinning the plume
+/// and breakup code assume, and at least the crust. Reheating thins the mantle lithosphere; it
+/// does not put the crust at the mantle temperature, as the half-space solution of the age
+/// would. The orogenic deficit ([`Crust::orogenic`]) is left out by choice: it is a proxy of
+/// reworking (hydration, fabric) as much as a thermal state, and belts get their heat from
+/// their thickened, radiogenic crust.
+///
+/// A continental-origin column keeps this geotherm for its Moho even where
+/// [`Crust::thermal_weight`] blends some oceanic heat flow into its surface heat flow (rare
+/// transitional columns). When the crust's own heat exceeds the base temperature (`R/k >
+/// T_L − T_s`), `q_m` is 0 rather than negative: the Moho is then at most the mantle
+/// temperature, a rare case of very thick crust.
+///
+/// At the reference mantle, 35 km of crust with today's ~0.9 µW/m³ over 110 km of fertile
+/// lithosphere take ~31 mW/m², the [`EclogiteParams::continental_basal_heat_flow`] of the
+/// geotherm it replaces; a full keel ~14 mW/m².
+pub fn continental_geotherm(
+    params: &EclogiteParams,
+    crust: &Crust,
+    time: f64,
+    mantle_temperature: f64,
+) -> Option<ContinentalGeotherm> {
+    if !params.lithospheric_geotherm || !crust.is_continental_origin() {
+        return None;
+    }
+    let excess = (mantle_temperature - SURFACE_TEMPERATURE).max(0.0);
+    let scale = excess / (REFERENCE_MANTLE_TEMPERATURE - SURFACE_TEMPERATURE);
+    let base = (super::weak_zones::LITHOSPHERE_BASE_TEMPERATURE - SURFACE_TEMPERATURE) * scale;
+    let h = crust.thickness.max(0.0);
+    let lithosphere = (super::weak_zones::continental_lithosphere_thickness(0.0, crust.craton)
+        * super::weak_zones::thermal_strength(crust.strength_age(time)))
+    .max(h);
+    let radiogenic = radiogenic_moment(params, crust) / CRUST_CONDUCTIVITY;
+    let resistance = h / CRUST_CONDUCTIVITY + (lithosphere - h) / MANTLE_LID_CONDUCTIVITY;
+    let mantle_heat_flow = if resistance > 0.0 {
+        ((base - radiogenic) / resistance).max(0.0)
+    } else {
+        0.0
+    };
+    let moho = (SURFACE_TEMPERATURE + mantle_heat_flow * h / CRUST_CONDUCTIVITY + radiogenic)
+        .min(mantle_temperature);
+    Some(ContinentalGeotherm {
+        mantle_heat_flow,
+        moho,
+    })
 }
 
 /// Share of the felsic layer's thickness over which its heat production decays by `e`:
@@ -1094,6 +1191,125 @@ mod tests {
             birth: -1000.0,
             ..mafic_column(thickness, time)
         }
+    }
+
+    /// The lithospheric geotherm of continental crust (#298): at the reference mantle 35 km of
+    /// crust with today's heat over fertile lithosphere take ~31 mW/m² from the mantle (the
+    /// basal heat flow of the geotherm it replaces), on a full keel ~14 mW/m²; thicker, more
+    /// radiogenic crust takes less and is hotter; the Moho never exceeds the mantle.
+    #[test]
+    fn the_lithospheric_geotherm_fixes_the_base_temperature() {
+        let params = EclogiteParams::default();
+        assert!(params.lithospheric_geotherm);
+        let time = 1000.0;
+        let mantle = REFERENCE_MANTLE_TEMPERATURE;
+        let fertile = continent(35e3, time);
+        assert!(fertile.is_continental_origin());
+        let reference = continental_geotherm(&params, &fertile, time, mantle).unwrap();
+        assert!(
+            (reference.mantle_heat_flow - 0.0309).abs() < 1e-3,
+            "{reference:?}"
+        );
+        assert!(
+            reference.moho > 500.0 && reference.moho < 620.0,
+            "{reference:?}"
+        );
+        assert_eq!(
+            moho_temperature(&params, &fertile, time, mantle),
+            reference.moho
+        );
+        let keel = Crust {
+            craton: 1.0,
+            ..fertile
+        };
+        let cratonic = continental_geotherm(&params, &keel, time, mantle).unwrap();
+        assert!(
+            (cratonic.mantle_heat_flow - 0.0141).abs() < 1e-3,
+            "{cratonic:?}"
+        );
+        assert!(cratonic.moho < reference.moho - 100.0);
+        // Thicker crust: less heat from the mantle, a hotter Moho.
+        let thick = continental_geotherm(&params, &continent(60e3, time), time, mantle).unwrap();
+        assert!(thick.mantle_heat_flow < reference.mantle_heat_flow);
+        assert!(thick.moho > reference.moho + 200.0);
+        // More radiogenic heat: less heat from the mantle.
+        let hot_params = EclogiteParams {
+            felsic_heat_production: 2.0 * params.felsic_heat_production,
+            ..params.clone()
+        };
+        let hot = continental_geotherm(&hot_params, &fertile, time, mantle).unwrap();
+        assert!(hot.mantle_heat_flow < reference.mantle_heat_flow);
+        assert!(hot.moho > reference.moho);
+        for thickness in [20e3, 35e3, 80e3, 150e3] {
+            for heat in [1.0, 5.0, 20.0] {
+                let p = EclogiteParams {
+                    felsic_heat_production: heat * params.felsic_heat_production,
+                    ..params.clone()
+                };
+                let crust = continent(thickness, time);
+                if let Some(g) = continental_geotherm(&p, &crust, time, mantle + 200.0) {
+                    assert!(
+                        g.moho <= mantle + 200.0 && g.mantle_heat_flow >= 0.0,
+                        "{g:?}"
+                    );
+                }
+            }
+        }
+        // Crust whose own heat exceeds the base temperature takes nothing from the mantle.
+        let extreme = EclogiteParams {
+            felsic_heat_production: 50.0 * params.felsic_heat_production,
+            ..params.clone()
+        };
+        let clamped = continental_geotherm(&extreme, &continent(60e3, time), time, mantle).unwrap();
+        assert_eq!(clamped.mantle_heat_flow, 0.0);
+        assert_eq!(clamped.moho, mantle);
+        // A hotter mantle: hotter base, more heat.
+        let warm = continental_geotherm(&params, &fertile, time, mantle + 200.0).unwrap();
+        assert!(warm.mantle_heat_flow > reference.mantle_heat_flow && warm.moho > reference.moho);
+    }
+
+    /// A plume or stretching (a young strength age) thins the mantle lithosphere: the Moho
+    /// warms, about as much as the half-space solution of that age with fertile lithosphere,
+    /// and more heat leaves the mantle (#298). Oceanic crust and the switch off keep main's
+    /// geotherm.
+    #[test]
+    fn reheating_thins_the_lid_and_the_switch_restores_main() {
+        let params = EclogiteParams::default();
+        let off = EclogiteParams {
+            lithospheric_geotherm: false,
+            ..params.clone()
+        };
+        let time = 1000.0;
+        let mantle = 1570.0;
+        let old = continent(37e3, time);
+        let mut reheated = old;
+        reheated.reheat(time, 25.0);
+        let cold = moho_temperature(&params, &old, time, mantle);
+        let warm = moho_temperature(&params, &reheated, time, mantle);
+        assert!(warm > cold + 100.0, "{cold} {warm}");
+        assert!(warm <= moho_temperature(&off, &reheated, time, mantle) + 1.0);
+        // The thinned lid carries more heat out of the mantle.
+        let q = |crust: &Crust| {
+            continental_geotherm(&params, crust, time, mantle)
+                .unwrap()
+                .mantle_heat_flow
+        };
+        assert!(q(&reheated) > q(&old));
+        // Off: no geotherm, main's half-space and basal flux.
+        assert!(continental_geotherm(&off, &old, time, mantle).is_none());
+        let scale =
+            (mantle - SURFACE_TEMPERATURE) / (REFERENCE_MANTLE_TEMPERATURE - SURFACE_TEMPERATURE);
+        let main = SURFACE_TEMPERATURE
+            + scale * off.continental_basal_heat_flow * old.thickness / CRUST_CONDUCTIVITY
+            + radiogenic_moment(&off, &old) / CRUST_CONDUCTIVITY;
+        assert_eq!(moho_temperature(&off, &old, time, mantle), main.min(mantle));
+        // Oceanic crust has no lithospheric geotherm.
+        let ocean = mafic_column(7e3, time);
+        assert!(continental_geotherm(&params, &ocean, time, mantle).is_none());
+        assert_eq!(
+            moho_temperature(&params, &ocean, time, mantle),
+            moho_temperature(&off, &ocean, time, mantle)
+        );
     }
 
     /// Thermal lag (#267): a column thickened from 35 to 65 km keeps its cold Moho at first,

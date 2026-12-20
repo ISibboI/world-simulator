@@ -349,6 +349,43 @@ fn arrhenius(activation: f64, temperature: f64, reference: f64) -> f64 {
     math::exp((activation / GAS_CONSTANT * (1.0 / t - 1.0 / r)).min(200.0))
 }
 
+/// Thickness (m) of the slab in [`free_sinking_speed`]: fully cooled lithosphere of the plate
+/// model (as the plume swell's lithosphere in [`super::sheet`]).
+const SINKING_SLAB_THICKNESS: f64 = 100e3;
+
+/// Viscosity (Pa·s) of today's asthenosphere in [`free_sinking_speed`]: today's basal drag
+/// coefficient (10¹⁵ Pa·s/m, `TectonicParams::basal_drag`) times the asthenosphere's thickness,
+/// 200 km (100–300 km in `MantleParams::viscosity_layers`); within the 10¹⁹–10²¹ Pa·s of
+/// post-glacial rebound and geoid models (*mem.*).
+const ASTHENOSPHERE_VISCOSITY: f64 = 1e15 * 200e3;
+
+/// Thermal expansivity (1/K) of the slab in [`free_sinking_speed`]: the mantle's at the
+/// surface (`MantleParams::expansivity`).
+const SLAB_EXPANSIVITY: f64 = 3.1e-5;
+
+/// The speed (cm/yr) at which a slab could sink through the asthenosphere at the mantle
+/// potential temperature `mantle_temperature` (°C) if nothing but the asthenosphere resisted
+/// it, an upper bound on the speed of plates and of their material (#302): `v = Δρ g h² /
+/// (2 η)`, a slab of thickness `h` sinking along its length with the shear of both faces over
+/// `h` resisting its full thermal excess density `Δρ = ρ α (T_p − T_s)` (no bending, no basal
+/// drag, no anchoring in the stiffer mantle below 300 km; slab pull is what drives plates
+/// fastest, and a plate cannot outrun its sinking slab). The asthenosphere's viscosity `η`
+/// follows Arrhenius with [`ASTHENOSPHERE_ACTIVATION`], as the model's slab resistance does.
+/// ~106 cm/yr at today's mantle (1350 °C; Earth's fastest plates: 15–25 cm/yr), ~1400 at
+/// 1550 °C, ~4200 at 1650 °C.
+pub fn free_sinking_speed(mantle_temperature: f64) -> f64 {
+    let excess = MANTLE_DENSITY * SLAB_EXPANSIVITY * (mantle_temperature - SURFACE_TEMPERATURE);
+    let viscosity = ASTHENOSPHERE_VISCOSITY
+        * arrhenius(
+            ASTHENOSPHERE_ACTIVATION,
+            mantle_temperature,
+            REFERENCE_MANTLE_TEMPERATURE,
+        );
+    let metres_per_second =
+        excess * GRAVITY * SINKING_SLAB_THICKNESS * SINKING_SLAB_THICKNESS / (2.0 * viscosity);
+    metres_per_second * 100.0 * SECONDS_PER_MYR / 1e6
+}
+
 /// The parameters of the derived basal drag's column (see [`column_drag`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct DragColumn {

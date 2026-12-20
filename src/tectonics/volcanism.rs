@@ -511,6 +511,10 @@ mod tests {
         let ledger = simulation.ledger.checked(simulation.total_mass());
         assert!(ledger.lips > 0.0 && ledger.plume_tails > 0.0);
         assert!(ledger.residual.abs() < 1e-9 * mass, "{}", ledger.residual);
+        // The carbon cycle sees the tails' crust in kg (#229).
+        let drivers = simulation.carbon_drivers();
+        let tails = ledger.plume_tails * simulation.cell_area_m2();
+        assert!(tails > 0.0 && (drivers.tail_crust - tails).abs() <= 1e-12 * tails);
     }
 
     /// A large LIP turns normal sea floor into a plateau that resists subduction and stands
