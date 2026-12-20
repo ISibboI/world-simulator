@@ -1160,6 +1160,12 @@ impl Planet {
                 add(crust.carbon.marble.to_bits());
             }
         }
+        // The polar wander's frame and pending rotation (#219) only when it is on.
+        if let Some((frame, pending)) = simulation.polar_wander_state() {
+            for value in frame.to_array().into_iter().chain(pending.to_array()) {
+                add(value.to_bits());
+            }
+        }
         hash
     }
 
@@ -1195,7 +1201,16 @@ impl Planet {
         let start = Instant::now();
         let name = step.part.name();
         let (next, phase) = match std::mem::replace(&mut step.part, StepPart::Done) {
-            StepPart::TectonicsStart => (StepPart::Substeps(self.tectonics.begin_step(step.dt)), 0),
+            StepPart::TectonicsStart => {
+                // The rotation rate at the end of the step sets the polar wander's bulge (#219).
+                let ratio = crate::rotation::Rotation::of_run(
+                    self.temperature.params().day_length,
+                    self.tectonics.time() + step.dt,
+                )
+                .ratio();
+                self.tectonics.set_rotation_ratio(ratio);
+                (StepPart::Substeps(self.tectonics.begin_step(step.dt)), 0)
+            }
             StepPart::Substeps(mut tectonic) => {
                 self.tectonics.next_substep(&mut tectonic);
                 if tectonic.substeps_left() > 0 {
@@ -2598,7 +2613,11 @@ mod tests {
     const RADIUS: f64 = 6.371e6;
 
     fn small_planet() -> Planet {
-        let simulation = Simulation::new(SphereMesh::icosphere(3), 6, TectonicParams::default(), 2);
+        small_planet_with(TectonicParams::default())
+    }
+
+    fn small_planet_with(params: TectonicParams) -> Planet {
+        let simulation = Simulation::new(SphereMesh::icosphere(3), 6, params, 2);
         Planet::new(
             simulation,
             ClimateParams::default(),
@@ -2854,8 +2873,21 @@ mod tests {
     /// step, #116) ends as one taken at once.
     #[test]
     fn steps_taken_in_parts_end_alike() {
-        let mut whole = small_planet();
-        let mut parts = small_planet();
+        steps_in_parts_end_alike(TectonicParams::default());
+    }
+
+    /// Also with the polar wander's rotations between the parts (#219).
+    #[test]
+    fn steps_taken_in_parts_end_alike_with_polar_wander() {
+        steps_in_parts_end_alike(TectonicParams {
+            polar_wander: true,
+            ..TectonicParams::default()
+        });
+    }
+
+    fn steps_in_parts_end_alike(params: TectonicParams) {
+        let mut whole = small_planet_with(params.clone());
+        let mut parts = small_planet_with(params);
         let mut counts = Vec::new();
         for _ in 0..3 {
             whole.step(1.0);
@@ -2871,7 +2903,8 @@ mod tests {
             counts.push(count);
         }
         assert_eq!(parts.state_hash(), whole.state_hash());
-        assert_eq!(parts.tectonics().time(), 3.0);
+        // The time sums the substeps' parts (more of them with the polar wander).
+        assert!((parts.tectonics().time() - 3.0).abs() < 1e-12);
         // Tectonics start, at least one substep, tectonics end, temperature, water, erosion.
         assert!(counts.iter().all(|&count| count >= 6), "{counts:?}");
     }

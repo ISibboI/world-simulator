@@ -52,6 +52,7 @@ mod ledger;
 mod lithosphere;
 mod mantle;
 mod matching;
+mod polar_wander;
 mod polarity;
 mod sheet;
 mod statistics;
@@ -424,6 +425,16 @@ pub struct TectonicParams {
     /// (#297); the limit also caps the substeps of a step. 0 disables the limit (not the
     /// checks for non-finite speeds, nor the caps within a step, see [`Simulation::begin_step`]).
     pub speed_limit: f64,
+    /// True polar wander (#219, see [`polar_wander`]): the solid planet (all plates and the
+    /// mantle below them) turns relative to the spin axis so that the axis of largest
+    /// non-hydrostatic inertia of the sunken slabs follows the spin axis, at the rate the
+    /// rotational bulge's viscous readjustment allows. Off (`--set polar_wander=0`) the solid
+    /// keeps its orientation, as before.
+    pub polar_wander: bool,
+    /// Relaxation time of the rotational bulge in kyr at the reference viscosity (10²¹ Pa s,
+    /// [`polar_wander::REFERENCE_RELAXATION`]); scaled with the asthenosphere's viscosity factor
+    /// against the mantle temperature. For sensitivity runs (literature range 13–100 kyr).
+    pub polar_wander_relaxation: f64,
     /// Deformation of the plates (non-rigid plates, see [`sheet`]).
     pub sheet: SheetParams,
     /// Breakup of plates by their internal stress (see [`breakup`]).
@@ -513,6 +524,8 @@ impl Default for TectonicParams {
             polarity_flip_time: 3.0,
             max_substep_movement: 0.5,
             speed_limit: lithosphere::free_sinking_speed(eclogite::REFERENCE_MANTLE_TEMPERATURE),
+            polar_wander: false,
+            polar_wander_relaxation: polar_wander::REFERENCE_RELAXATION,
             sheet: SheetParams::default(),
             breakup: BreakupParams::default(),
         }
@@ -566,6 +579,11 @@ impl TectonicParams {
                 self.mantle.steady_start = value != 0.0;
                 return Ok(());
             }
+            "polar_wander" => {
+                self.polar_wander = value != 0.0;
+                return Ok(());
+            }
+            "polar_wander_relaxation" => &mut self.polar_wander_relaxation,
             "matching.distinct_depth" => {
                 self.matching.distinct_depth = value.max(0.0) as usize;
                 return Ok(());
@@ -1082,6 +1100,11 @@ pub struct Simulation {
     last_section_analysis: f64,
     /// The mantle's temperature and heat flows (see [`thermal`], #208 phase 3).
     thermal: thermal::MantleThermal,
+    /// The degree-2 geoid kernels of the slab stages (see
+    /// [`mantle::MantleFlow::stage_geoid_kernels`]), for the polar wander and its statistics.
+    stage_geoid_kernels: Vec<f64>,
+    /// The polar wander's state (with [`TectonicParams::polar_wander`] only).
+    polar_wander: Option<polar_wander::PolarWander>,
 }
 
 /// A tectonic step in progress (see [`Simulation::begin_step`]).
@@ -1092,6 +1115,11 @@ pub struct TectonicStep {
     done: usize,
     /// Felsic crust and sediment at the start, for the material budget.
     start: (f64, f64, f64),
+    /// The polar wander's rotation over the step (rotation vector, rad; #219), computed at the
+    /// end of the last step and applied in equal parts over the substeps, and whether it is the
+    /// initial alignment.
+    polar_wander: DVec3,
+    alignment: bool,
 }
 
 /// The fastest motions at the start of a step (see [`Simulation::check_speeds`]).
@@ -1319,7 +1347,15 @@ impl Simulation {
             section_records: Vec::new(),
             last_section_analysis: f64::NAN,
             thermal,
+            stage_geoid_kernels: Vec::new(),
+            polar_wander: None,
         };
+        simulation.stage_geoid_kernels = simulation
+            .mantle
+            .stage_geoid_kernels(simulation.params.planet_radius);
+        if simulation.params.polar_wander {
+            simulation.polar_wander = Some(polar_wander::PolarWander::new());
+        }
         simulation.sheet_geometry = sheet::SheetGeometry::new(&simulation.mesh);
         simulation.ledger = MassLedger::new(simulation.total_mass());
         simulation.carbonate.initial = ledger::plates_carbonate(&simulation.plates);
@@ -1475,18 +1511,39 @@ impl Simulation {
         let to_cm_per_yr = self.params.planet_radius * 100.0 / 1e6;
         let max_angle = speeds.rotation_angle * dt;
         let max_substep_angle = self.params.max_substep_movement * self.mesh.mean_edge_angle();
-        let substeps = (max_angle / max_substep_angle).ceil().max(1.0) as usize;
+        let plate_substeps = (max_angle / max_substep_angle).ceil().max(1.0) as usize;
         // The speed limit caps the substeps (CFL): ~20 per Myr at 1350 °C, ~250 at 1550 °C.
         let cap = (speeds.limit / to_cm_per_yr * dt / max_substep_angle * (1.0 + 1e-9))
             .ceil()
             .max(1.0);
         assert!(
-            substeps as f64 <= cap,
-            "plate motion ran away in step {} at t = {:.2} Myr: {substeps} substeps, more than \
-             the {cap:.0} of the speed limit (#302)",
+            plate_substeps as f64 <= cap,
+            "plate motion ran away in step {} at t = {:.2} Myr: {plate_substeps} substeps, more \
+             than the {cap:.0} of the speed limit (#302)",
             self.steps,
             self.time
         );
+        // The polar wander's rotation of the step (#219) adds to every cell's motion over the
+        // grid; it is not subject to the speed limit (its rate is bounded by the bulge).
+        let (polar_wander, alignment) = match self.polar_wander.as_mut() {
+            Some(state) => (
+                std::mem::take(&mut state.pending),
+                std::mem::take(&mut state.pending_alignment),
+            ),
+            None => (DVec3::ZERO, false),
+        };
+        let substeps = if polar_wander == DVec3::ZERO {
+            plate_substeps
+        } else {
+            let farthest = (0..self.mesh.len() as u32)
+                .map(|cell| {
+                    let r = self.mesh.vertex(cell);
+                    let plate = &self.plates[self.owners[cell as usize].plate as usize];
+                    plate.angular_velocity.cross(r).length() * dt + polar_wander.cross(r).length()
+                })
+                .fold(0.0, f64::max);
+            plate_substeps.max((farthest / max_substep_angle).ceil() as usize)
+        };
         self.step_deformation = Some(speeds.max_deformation);
         let (rotation, deformation) = (speeds.rotation, speeds.deformation);
         tracing::debug!(
@@ -1515,6 +1572,8 @@ impl Simulation {
             substeps,
             done: 0,
             start: self.felsic_and_sediment(),
+            polar_wander,
+            alignment,
         }
     }
 
@@ -1705,7 +1764,9 @@ impl Simulation {
             step.substeps_left() > 0,
             "a step took more substeps than it planned"
         );
-        self.substep(step.dt / step.substeps as f64);
+        let polar_wander = (step.polar_wander != DVec3::ZERO)
+            .then(|| math::quat_from_scaled_axis(step.polar_wander / step.substeps as f64));
+        self.substep_turning(step.dt / step.substeps as f64, polar_wander);
         step.done += 1;
     }
 
@@ -1713,7 +1774,13 @@ impl Simulation {
     pub fn end_step(&mut self, step: TectonicStep) {
         debug_assert_eq!(step.substeps_left(), 0);
         self.step_deformation = None;
-        let TectonicStep { dt, start, .. } = step;
+        let TectonicStep {
+            dt,
+            start,
+            polar_wander,
+            alignment,
+            ..
+        } = step;
         let after_substeps = self.felsic_and_sediment();
         let rotations = self.rotations();
         self.polarities
@@ -1791,10 +1858,14 @@ impl Simulation {
         let subduction = self.subduction_rates(&boundaries);
         let slabs = self.sinking_slabs(&boundaries);
         self.mantle.step(dt, &subduction, &slabs, &mut self.rng);
-        if self.mantle.needs_priming() {
+        let priming = self.mantle.needs_priming();
+        if priming {
             // The first solve's trenches fill the mantle's memory (#213).
             self.mantle.prime(dt, &subduction, &slabs, &mut self.rng);
         }
+        // The polar wander of the next step, from the slabs now in the mantle (#219), before
+        // the mantle temperature of the step changes.
+        self.plan_polar_wander(dt, priming, polar_wander, alignment);
         let before_deep = self.felsic_and_sediment();
         // The plumes' crust: LIPs of the heads that arrived, tails of the older plumes.
         self.volcanism_step(dt);
@@ -2430,9 +2501,15 @@ impl Simulation {
         removed
     }
 
+    #[cfg(test)]
     fn substep(&mut self, dt: f64) {
+        self.substep_turning(dt, None);
+    }
+
+    /// A substep of `dt` Myr, with a part of the polar wander's rotation (#219).
+    fn substep_turning(&mut self, dt: f64, polar_wander: Option<DQuat>) {
         self.time += dt;
-        self.move_plates(dt);
+        self.move_plates(dt, polar_wander);
         self.transport_crust(dt);
         let ResolvedBoundaries {
             additions,
@@ -2445,10 +2522,30 @@ impl Simulation {
         tracing::trace!(colliding_pairs = collisions.len(), "Substep");
     }
 
-    fn move_plates(&mut self, dt: f64) {
+    /// Turns the plates by their angular velocities over `dt` Myr and, with the polar wander
+    /// (#219), turns the whole solid planet by `polar_wander` (world frame): every plate with
+    /// its angular velocity (still relative to the mantle, which turns with it), the mantle's
+    /// frame and plumes, the plume positions remembered by rifts and the contacts the
+    /// subduction segments collected in the step. Per-cell fields of the step (the dynamic
+    /// topography, the last torque balance) stay where they are until they are next computed,
+    /// as they do while plates move.
+    fn move_plates(&mut self, dt: f64, polar_wander: Option<DQuat>) {
         for plate in &mut self.plates {
             let delta = math::quat_from_scaled_axis(plate.angular_velocity * dt);
-            plate.rotation = (delta * plate.rotation).normalize();
+            match polar_wander {
+                None => plate.rotation = (delta * plate.rotation).normalize(),
+                Some(turn) => {
+                    plate.rotation = (turn * delta * plate.rotation).normalize();
+                    plate.angular_velocity = turn * plate.angular_velocity;
+                    if let Some((plume, _)) = plate.sheet.rift_plume.as_mut() {
+                        *plume = (turn * *plume).normalize();
+                    }
+                }
+            }
+        }
+        if let Some(turn) = polar_wander {
+            self.mantle.rotate(turn);
+            self.polarities.rotate_contacts(turn);
         }
     }
 
@@ -3168,6 +3265,156 @@ mod tests {
 
     fn simulation(seed: u64) -> Simulation {
         Simulation::new(SphereMesh::icosphere(4), 8, TectonicParams::default(), seed)
+    }
+
+    fn wandering_simulation(seed: u64) -> Simulation {
+        let params = TectonicParams {
+            polar_wander: true,
+            ..TectonicParams::default()
+        };
+        Simulation::new(SphereMesh::icosphere(4), 8, params, seed)
+    }
+
+    /// Off, nothing turns (#219).
+    #[test]
+    fn without_polar_wander_the_solid_keeps_its_orientation() {
+        let mut simulation = simulation(4);
+        for _ in 0..5 {
+            simulation.step(1.0);
+        }
+        assert!(simulation.polar_wander.is_none());
+        assert_eq!(simulation.mantle.frame(), DQuat::IDENTITY);
+        assert!(simulation.polar_wander_state().is_none());
+    }
+
+    /// A prescribed polar wander turns every plate (with its angular velocity), the mantle and
+    /// the plume positions by the same rotation, during the step after the one that planned
+    /// it, and the initial alignment brings the primed mantle's largest axis to the pole.
+    #[test]
+    fn the_polar_wander_turns_the_whole_solid_planet() {
+        let mut plain = wandering_simulation(6);
+        let mut turned = wandering_simulation(6);
+        let w = DVec3::new(0.3f64.to_radians(), 0.0, 0.0);
+        let q = math::quat_from_scaled_axis(w);
+        let plume = DVec3::new(0.2, 0.5, 0.8).normalize();
+        plain.set_pending_polar_wander(DVec3::ZERO);
+        turned.set_pending_polar_wander(w);
+        let plumes: Vec<DVec3> = plain.mantle.plumes().iter().map(|p| p.position).collect();
+        let mut step = plain.begin_step(1.0);
+        let mut turned_step = turned.begin_step(1.0);
+        turned.plates[0].sheet.rift_plume = Some((plume, 0.1));
+        assert!(turned_step.substeps >= step.substeps);
+        while step.substeps_left() > 0 {
+            plain.next_substep(&mut step);
+        }
+        while turned_step.substeps_left() > 0 {
+            turned.next_substep(&mut turned_step);
+        }
+        for (a, b) in plain.plates.iter().zip(&turned.plates) {
+            let expected = q * a.rotation;
+            assert!(expected.dot(b.rotation).abs() > 1.0 - 1e-12);
+            assert!((q * a.angular_velocity - b.angular_velocity).length() < 1e-12);
+        }
+        assert!(q.dot(turned.mantle.frame()).abs() > 1.0 - 1e-12);
+        for (a, b) in plumes.iter().zip(turned.mantle.plumes()) {
+            assert!((q * *a - b.position).length() < 1e-12);
+        }
+        let (moved, _) = turned.plates[0].sheet.rift_plume.unwrap();
+        assert!((q * plume - moved).length() < 1e-12);
+        // The step's end plans the next step's rotation; nothing more turns in this one.
+        let frame = turned.mantle.frame();
+        turned.end_step(turned_step);
+        assert_eq!(turned.mantle.frame(), frame);
+
+        // From the start: the first step primes the mantle, the second aligns its largest
+        // axis with the spin axis (outside the statistics).
+        let mut simulation = wandering_simulation(2);
+        simulation.step(1.0);
+        let statistics = simulation.polar_wander_statistics().unwrap();
+        assert!(statistics.initial_alignment > 0.0);
+        simulation.step(1.0);
+        let statistics = simulation.polar_wander_statistics().unwrap();
+        // The next step's rotation is the rate law's, from an aligned axis: small.
+        assert!(statistics.lag < 1.0, "{statistics:?}");
+        assert_eq!(statistics.path, 0.0);
+        assert!(statistics.total < 1e-6, "{statistics:?}");
+        simulation.step(1.0);
+        let statistics = simulation.polar_wander_statistics().unwrap();
+        assert!(
+            statistics.rate.is_finite() && statistics.total < 1.0,
+            "{statistics:?}"
+        );
+    }
+
+    /// Resampling under a pure common rotation (#219), with frozen plates: a rotation that maps
+    /// the icosphere onto itself (72° about one of the icosahedron's vertices) and rotations
+    /// about an arbitrary axis, in half-cell substeps. The mass books close. The crust that
+    /// the resampling consumes and creates is the grid's artefact (#64): most of it comes once,
+    /// when the plates' grids first leave the world grid's alignment (which the plates' own
+    /// motion does at the start anyway), and little per further degree.
+    #[test]
+    fn a_common_rotation_keeps_the_books() {
+        let frozen = || {
+            let mut simulation = wandering_simulation(3);
+            simulation.step(1.0);
+            for plate in &mut simulation.plates {
+                plate.angular_velocity = DVec3::ZERO;
+                for velocity in &mut plate.sheet.velocity {
+                    *velocity = DVec3::ZERO;
+                }
+                plate.sheet.active.clear();
+                plate.sheet.moving = false;
+            }
+            simulation
+        };
+        // Turns by `angle` (°) about `axis` in half-cell substeps; the relative change of the
+        // crust mass and the gap cells filled.
+        let turn = |simulation: &mut Simulation, axis: DVec3, angle: f64| {
+            let total = simulation.total_mass();
+            let gaps = simulation.gap_statistics.clone();
+            let half_cell = 0.5 * simulation.mesh.mean_edge_angle();
+            let substeps = (angle.to_radians() / half_cell).ceil() as usize;
+            let part =
+                math::quat_from_axis_angle(axis.normalize(), angle.to_radians() / substeps as f64);
+            for _ in 0..substeps {
+                simulation.substep_turning(1e-9, Some(part));
+            }
+            let residual = simulation.ledger.checked(simulation.total_mass()).residual;
+            assert!(
+                residual.abs() < 1e-9 * total,
+                "{angle}°: residual {residual}"
+            );
+            let after = &simulation.gap_statistics;
+            let filled = (after.new_crust_cells - gaps.new_crust_cells)
+                + (after.shared_cells - gaps.shared_cells)
+                + (after.revealed_cells - gaps.revealed_cells)
+                + (after.enclosed_fills - gaps.enclosed_fills);
+            (simulation.total_mass() / total - 1.0, filled)
+        };
+        let icosahedral = DVec3::new(0.0, 1.0, (1.0 + 5f64.sqrt()) / 2.0);
+        let mut simulation = frozen();
+        let (change, filled) = turn(&mut simulation, icosahedral, 72.0);
+        eprintln!("72° about a vertex: mass {change:.2e}, {filled} gap cells");
+        let axis = DVec3::new(0.3, -0.7, 0.5);
+        let mut simulation = frozen();
+        let first = turn(&mut simulation, axis, 10.0);
+        let second = turn(&mut simulation, axis, 10.0);
+        let third = turn(&mut simulation, axis, 20.0);
+        let cells = simulation.mesh.len() as f64;
+        eprintln!(
+            "10° from the grid's alignment: mass {:.2e}, {} gap cells; the next 10°: {:.2e}, {}; \
+             the next 20°: {:.2e}, {} ({:.2e} of the mass and {:.2e} of the cells per degree)",
+            first.0,
+            first.1,
+            second.0,
+            second.1,
+            third.0,
+            third.1,
+            third.0 / 20.0,
+            third.1 as f64 / cells / 20.0
+        );
+        // Once misaligned, a degree of common rotation costs well under 0.1% of the crust.
+        assert!(third.0.abs() / 20.0 < 1e-3, "{third:?}");
     }
 
     /// The message of the panic of `f` (which must panic).

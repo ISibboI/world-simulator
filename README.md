@@ -38,7 +38,12 @@ GDH1 plate model's heat flow of the sea floor's ages). A hotter mantle melts mor
 the oceanic crust is thicker (23 km at 1550 °C) and denser, the sea floor stands higher and
 floods the continents, the ridges degas more CO₂ per area, and thick mafic crust founders faster.
 Each snapshot logs a `mantle:` line (temperature, heat flows); `--set thermal.NAME=VALUE`
-changes its parameters (`src/tectonics/thermal.rs`, `notes/issue-208/phase3/`).
+changes its parameters (`src/tectonics/thermal.rs`, `notes/issue-208/phase3/`). With **true polar wander**
+(#219; `--set polar_wander=1`) the whole solid planet turns relative to its spin axis, at the rate
+its rotational bulge's viscous readjustment allows, so that the mantle's sunken slabs (degree-2
+geoid lows through the flow they drive) move towards the poles and slab-free regions towards the
+equator; each snapshot logs a `polar wander:` line, and a `latitudes:` line with where the land
+and the slabs lie (`src/tectonics/polar_wander.rs`, `notes/issue-219/`).
 
 The planet builds its continental cover, carbonate and carbon reservoirs itself: starting at a
 later epoch, with an invented state of a planet with a history (`--epoch`,

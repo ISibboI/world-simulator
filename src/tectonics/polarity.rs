@@ -392,6 +392,19 @@ impl Polarities {
         }
     }
 
+    /// Turns the world positions of the contacts collected so far in the step by `turn`, with
+    /// the solid planet (true polar wander, #219), so that the step's re-centring sees them all
+    /// in the current orientation.
+    pub(super) fn rotate_contacts(&mut self, turn: DQuat) {
+        for pair in self.pairs.values_mut() {
+            for segment in &mut pair.segments {
+                if segment.contact_sum != DVec3::ZERO {
+                    segment.contact_sum = turn * segment.contact_sum;
+                }
+            }
+        }
+    }
+
     /// Ends a pass over all cells of `dt` Myr: segments along which continental crust has been
     /// arriving for `flip_time` flip their polarity, and their slab breaks off.
     pub(super) fn end_pass(&mut self, dt: f64, flip_time: f64, rotations: &[DQuat]) {

@@ -2026,6 +2026,33 @@ fn snapshot(
             show("land 2-3 cells from them", contrast.around),
         );
     }
+    // True polar wander (#219) and where land and slabs lie relative to the spin axis.
+    if let Some(wander) = simulation.polar_wander_statistics() {
+        info!(
+            "    polar wander: rate {:.3}°/Myr (max {:.2}), total {:.1}°, path {:.1}°, initial \
+             alignment {:.1}°, lag {:.2}° | (C-A)/Ma² {:.3e}, (C-B)/Ma² {:.3e}, bulge {:.3e}, \
+             T {:.2} kyr",
+            wander.rate,
+            wander.max_rate,
+            wander.total,
+            wander.path,
+            wander.initial_alignment,
+            wander.lag,
+            wander.spread,
+            wander.gap,
+            wander.bulge,
+            wander.relaxation * 1e3,
+        );
+    }
+    let latitudes = simulation.land_latitudes();
+    info!(
+        "    latitudes (mean sin² lat; 1/3 = even): land {:.3}, continental crust {:.3}, slabs \
+         (geoid-weighted) {:.3} | land within 30° of the equator {:.1}%",
+        latitudes.land,
+        latitudes.continental,
+        simulation.slab_polarity(),
+        100.0 * latitudes.tropical_land,
+    );
     info!("    state hash {:016x}", planet.state_hash());
 
     #[cfg(not(target_arch = "wasm32"))]
