@@ -84,28 +84,40 @@ pub const MAX_CRUST_DENSITY: f64 = 5000.0;
 /// level) finite and within ±[`MAX_RELIEF`], every crust `density` (kg/m³) finite, not
 /// negative and below [`MAX_CRUST_DENSITY`]. Names the first cell that fails.
 pub fn check_surface(time: f64, elevation: &[f64], density: &[f64]) -> Result<(), String> {
-    if let Some((cell, &e)) = elevation
-        .iter()
-        .enumerate()
-        .find(|&(_, &e)| !(e.is_finite() && e.abs() <= MAX_RELIEF))
-    {
+    // The crust first: one broken column moves the sea level and with it every cell's height.
+    let bad_density = |d: f64| !(d.is_finite() && (0.0..=MAX_CRUST_DENSITY).contains(&d));
+    if let Some((cell, d)) = worst(density, bad_density, |d| d.abs()) {
+        let count = density.iter().filter(|&&d| bad_density(d)).count();
         return Err(format!(
-            "the surface of cell {cell} is at {e:.6e} m relative to sea level at {time:.1} Myr, \
-             beyond the possible ±{MAX_RELIEF:.0} m: the crust under it (or the sea level) is \
-             broken (#312)"
+            "the crust density of {count} cell(s) is outside 0 to {MAX_CRUST_DENSITY:.0} \
+             kg/m³ at {time:.1} Myr, at cell {cell} {d:.6e} kg/m³: the crust is broken (#312)"
         ));
     }
-    if let Some((cell, &d)) = density
-        .iter()
-        .enumerate()
-        .find(|&(_, &d)| !(d.is_finite() && (0.0..=MAX_CRUST_DENSITY).contains(&d)))
-    {
+    let bad_height = |e: f64| !(e.is_finite() && e.abs() <= MAX_RELIEF);
+    if let Some((cell, e)) = worst(elevation, bad_height, |e| e.abs()) {
+        let count = elevation.iter().filter(|&&e| bad_height(e)).count();
         return Err(format!(
-            "the crust of cell {cell} has a density of {d:.6e} kg/m³ at {time:.1} Myr, outside \
-             0 to {MAX_CRUST_DENSITY:.0} kg/m³: the crust is broken (#312)"
+            "the surface of {count} cell(s) lies beyond ±{MAX_RELIEF:.0} m relative to sea \
+             level at {time:.1} Myr, at cell {cell} {e:.6e} m: the crust under it or the sea \
+             level is broken (#312)"
         ));
     }
     Ok(())
+}
+
+/// The most extreme of the `values` that are `bad` (by `size`; NaN first), with its index.
+fn worst(
+    values: &[f64],
+    bad: impl Fn(f64) -> bool,
+    size: impl Fn(f64) -> f64,
+) -> Option<(usize, f64)> {
+    let key = |v: f64| if v.is_nan() { f64::INFINITY } else { size(v) };
+    values
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|&(_, v)| bad(v))
+        .max_by(|a, b| key(a.1).total_cmp(&key(b.1)))
 }
 
 /// A temperature (°C) named `what` at `time` Myr: finite and within [`TEMPERATURE_RANGE`].
@@ -224,7 +236,7 @@ mod tests {
         // #312 at 4934 Myr: the sea level fell to −9.3e16 m into one broken cell.
         let error = check_surface(4934.0, &[9.35e16, -1.27e8], &densities[..2]).unwrap_err();
         assert!(
-            error.contains("cell 0") && error.contains("4934.0 Myr"),
+            error.contains("2 cell(s)") && error.contains("cell 0") && error.contains("4934.0 Myr"),
             "{error}"
         );
         let error = check_surface(4934.0, &healthy, &[2800.0, 4.1e15, 2900.0, 2900.0]).unwrap_err();

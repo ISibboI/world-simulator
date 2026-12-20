@@ -1661,7 +1661,8 @@ impl Planet {
                 ],
                 forcing,
             )?;
-            if self.deep_ocean.temperature.is_finite() {
+            // NaN without an ocean to solve; infinite is a failure.
+            if !self.deep_ocean.temperature.is_nan() {
                 crate::plausibility::check_temperature(
                     time,
                     "the bottom water",
@@ -1718,10 +1719,8 @@ impl Planet {
         }
         if let Err(error) = check(self.tectonics.time()) {
             panic!(
-                "impossible state at t = {:.2} Myr: {error}. The run stops here, at the cause, \
-                 instead of failing later elsewhere (`--no-plausibility-checks` turns the checks \
-                 off; see #312)",
-                self.tectonics.time(),
+                "impossible state: {error}. The run stops here, at the cause, instead of failing \
+                 later elsewhere (`--no-plausibility-checks` turns the checks off; see #312)",
             );
         }
     }
@@ -2676,7 +2675,7 @@ mod tests {
         let message = message
             .downcast_ref::<String>()
             .expect("a formatted message");
-        assert!(message.contains("t = 1.00 Myr"), "{message}");
+        assert!(message.contains("at 1.0 Myr"), "{message}");
         assert!(message.contains("3.700e35"), "{message}");
         planet.set_plausibility_checks(false);
         planet.check_plausible(lakes);

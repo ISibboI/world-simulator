@@ -1540,12 +1540,13 @@ impl Simulation {
 
 /// The thickness (m) of the crust of `loser` stacked by a collision: its crystalline crust less
 /// the marble's CO₂ (`co2_marble`, kg/m²) that leaves it, plus its sediment (`sediment_mass`,
-/// kg/m², without the carbonate's CO₂) as metasediment. A sample without crystalline crust
-/// (zero ridge crust from a cold mantle, #208) has no density and holds no marble: its CO₂
-/// term is zero, not 0/0 = NaN, which made the stacked crust's thickness NaN, its density
-/// `mass / 1e-9` and filled 271 samples to the thickness cap at ~4e15 kg/m³ (#312).
+/// kg/m², without the carbonate's CO₂) as metasediment. Without marble CO₂ that term is zero,
+/// also for a sample of zero thickness whose density is 0 (rare: zero ridge crust from a cold
+/// mantle, #208, mixed into such a sample), where it was 0/0 = NaN: the stacked crust's
+/// thickness became NaN, its density `mass / 1e-9`, and it filled 271 samples to the
+/// thickness cap at ~4e15 kg/m³ (#312).
 fn stacked_thickness(loser: &Crust, co2_marble: f64, sediment_mass: f64) -> f64 {
-    let co2_thickness = if co2_marble > 0.0 {
+    let co2_thickness = if co2_marble != 0.0 {
         co2_marble / loser.density
     } else {
         0.0

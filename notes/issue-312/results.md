@@ -21,16 +21,20 @@ ERROR and panic as the original run):
 3. **Mechanism** (`boundaries.rs`, collision stacking): for a lower-plate sample that resists
    subduction, the stacked thickness was
    `loser.thickness − co2_marble / loser.density + sediment_mass / ρ_metasediment`.
-   A sample with **zero crystalline crust** has density 0 and no marble, so the middle term is
-   0/0 = NaN. The addition then had thickness NaN and density `mass / NaN.max(1e-9)` =
+   A sample with **zero crystalline crust and density 0** holds no marble, so the middle term
+   is 0/0 = NaN. Such samples are rare: at 4900 Myr 5634 cells show zero-thickness crust, of
+   which 5627 have density 2900 kg/m³ and only 7 have density 0 (likely from mixing
+   zero-thickness neighbours, e.g. gap healing's `mass / thickness.max(1e-9)` with mass 0;
+   not traced). The addition then had thickness NaN and density `mass / NaN.max(1e-9)` =
    mass / 1e-9 (f64::max ignores NaN); `apply_additions` filled each reached sample up to the
    cap (`NaN.min(room) = room`) with that density.
-   Zero-thickness oceanic crust exists only late in the run (7672 cells at 4900 Myr, none at
-   4500): the old linear ridge melt law gives no crust from the cooled mantle (#208). Ridge
-   crust of zero thickness is #208's matter; the 0/0 is a bug in any case.
+   Zero-thickness oceanic crust exists only late in the run (5634 cells at 4900 Myr, none
+   at 4500): the old linear ridge melt law gives no crust from the cooled mantle (#208). Ridge
+   crust of zero thickness is #208's matter and the precondition; the 0/0 is a bug in any
+   case.
 
-**Fix:** `stacked_thickness`: the marble CO₂ term is 0 when there is no marble CO₂ (a sample
-without crystalline crust holds none). Bit-identical wherever the old expression was finite.
+**Fix:** `stacked_thickness`: the marble CO₂ term is 0 when the marble CO₂ is 0. Bit-identical
+by construction wherever the old expression was finite.
 Regression test `stacking_a_sample_without_crystalline_crust_is_finite`.
 
 ## Aborts (#312 items 1–2)
@@ -42,23 +46,25 @@ abort (#302/#306) with the quantity, value, time and `--no-plausibility-checks`:
 | --- | --- | --- | --- |
 | surface relief | before `erode` | finite, ±100 km | −10.4…+5.3 km |
 | crust density | before `erode` | finite, 0…5000 kg/m³ | ≤ 2993 kg/m³ |
-| lakes | after `erode`, before the clamp in `set_lake_water` | finite, ≥ 0, ≤ planet's water; lakes take < 50% of the ocean per step (ocean ≥ 1% of the water) | ≤ 1e13 m³ of 1.58e18 |
-| temperatures | start of the carbon step | every cell's annual mean (so global and zonal) finite, −150…+300 °C | cells −34…+49 °C, global 18…36 °C |
-| bottom water | after the carbon step | −150…+300 °C (when defined) | 1.5…14 °C |
+| lakes | after `erode`, before the clamp in `set_lake_water` | finite, ≥ 0, ≤ planet's water; lakes take < 50% of the ocean per step (ocean ≥ 1% of the water) | ~1e13 m³ of 1.58e18 (seed 0, 4930 Myr) |
+| temperatures | start of the carbon step | every cell's annual mean (so global and zonal) finite, −150…+300 °C | cells −46…+49 °C (snapshots), global 18…37 °C |
+| bottom water | after the carbon step | −150…+300 °C (unless NaN: no ocean to solve) | 1.5…14 °C |
 | carbon | after the carbon step | pCO₂, exogenic carbon, carbon in the air, ocean volume finite and ≥ 0; forcing finite | pCO₂ 0.0013…7.2 bar |
 
 Healthy maxima: the 16 × 1000 Myr runs below, the 251f63e baseline dumps and seed 0 to 4933 Myr
 (f457382, 5000 Myr run). With these checks the #312 run would have stopped at 4934 Myr with
-"the surface of cell … is at 9.35e16 m relative to sea level" instead of three steps later in
-the sheet.
+"the crust density of 271 cell(s) is outside 0 to 5000 kg/m³ at 4934.0 Myr, at cell … 4.1e15
+kg/m³" instead of three steps later in the sheet.
 
 ## Evaluation
 
-- Checks on, seeds 0–7 × 1000 Myr (6cd6d7c): no abort, no ERROR.
+- Hydrology, climate and carbon checks on (6cd6d7c, before the surface check and the fix),
+  seeds 0–7 × 1000 Myr: no abort, no ERROR.
 - Checks on, seeds 8–15 × 1000 Myr (6cd6d7c) vs main 251f63e baseline
   (`~/baselines/runs/251f63e-main-s8-15x1000`): 88/88 state hashes identical.
-- Final branch (checks + fix), seeds 8–15 × 1000 Myr vs main 251f63e: 88/88 state hashes
-  identical, no abort.
+- Final branch (all checks incl. the surface check, and the fix; e2e7ecc), seeds 8–15 ×
+  1000 Myr vs main 251f63e: 88/88 state hashes identical, no abort. No long run had the
+  surface check on; its bounds are checked offline against the dumps (table).
 - **Fix confirmed on the failing case:** f457382 + the fix only, seed 0 × 5000 Myr (GitHub):
   state hashes identical to the original run at all 50 snapshots to 4900 Myr; it passes 4934 Myr
   and ends at 5000 Myr without an ERROR or panic (global mean 20.5…36.9 °C over the run, pCO₂

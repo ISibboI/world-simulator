@@ -14,5 +14,9 @@
 2. **Root cause**: no restart from snapshots, so seed 0 rerun to 4935 Myr at f457382 plus a
    diagnostic (branch `agent/issue-312-diag`, not for main) that logs and dumps the erosion's
    inputs from 4930 Myr; a replay test runs `erode` on a dump bit for bit (checked on a short run).
-3. **Evaluation**: 8 seeds × 1000 Myr with the checks on (no abort, state hashes = main's
-   3b5baa6 baseline), the repro run, the bounds' margin against the healthy 5000 Myr run.
+3. **Evaluation**: 16 seeds × 1000 Myr with the checks on (no abort; seeds 8–15 against
+   main's 251f63e baseline for the state hashes), the repro and probe runs, the fixed seed 0 to
+   5000 Myr, the bounds' margin against healthy runs.
+4. **Added after the repro** (the hydrology was handed a broken surface): a surface check
+   before the erosion (relief ±100 km, crust density 0–5000 kg/m³), and the fix of the 0/0 in
+   collision stacking (`boundaries.rs`, see results.md).
