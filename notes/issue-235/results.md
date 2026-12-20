@@ -15,7 +15,7 @@ effects of the ~110 km cells accepted (#64).
 New module `src/mantle.rs`: `MantleParams` (prefix `mantle.`), the slab record by thermal
 parameter Φ (`SlabRecord`, 32 bins of ln Φ, 30–30 000 km), van Keken et al.'s slab temperature
 fits with the T_p shift, the retention table, the decarbonation test, the `MantleWater`
-reservoir, Höning et al.'s global φ for the log. Changes elsewhere:
+reservoir, a proxy of Höning et al.'s global φ for the log. Changes elsewhere:
 
 | where | what |
 |---|---|
@@ -42,19 +42,27 @@ processed mantle. LIPs: 23 kg per kg (their coefficient implies an enriched sour
   `remove_water()`.
 - The water closure is on water mass: surface water + mantle water + water removed by the escape
   (incl. the gases' water use) stays the start's (test `mantle_water_closes_the_water_books`, and
-  `MantleWater::residual` logged every step, ≤ 5e-15 in all runs). The hydrogen-atom closure
+  `MantleWater::residual` logged every step, ≤ 2.2e-14 in all runs, but that residual holds by construction). The hydrogen-atom closure
   including the gases (plan §5) is covered by the existing escape tests; the volcanic H₂ keeps
   its source outside the water budget, as planned (§3.3).
 - The Φ fallback speed (segments without convergence) is the plates' relative speed at the cell,
   not its boundary-normal part (an upper bound; such contacts are a minority).
 - `slab_thermal` acts only on the reservoirs that are on (`mantle.carbon=0` restores main's
   carbon cycle whatever `slab_thermal` says).
+- In legacy modes the books close but differ from plan §5: with `carbon.carbonate_sediment=0`
+  `N_m` is also debited with the fixed sediment and metamorphic terms (booked as mantle
+  degassing there); with `carbon.enabled=0` the reservoir is not frozen; with
+  `carbon.altered_crust_samples=0` (#196's booked reservoir) the slab law does not act on the
+  altered crust. The planned tests (f) for these modes are not written; the default model
+  uses none of them.
 - `mantle.water_rheology` (plan step 8, optional) is **not** implemented: a follow-up together
   with #279's derived drag.
 
 **Off = main.** With `--set mantle.carbon=0` (water is off by default) the state hashes at 0 and
 100 Myr of seed 8 equal main 251f63e's (`~/baselines/runs/251f63e-main-s8-15x1000`):
-66815b824773bc30, aec568e77cfad4d5. Run time per seed is unchanged within noise (A1 1575 s,
+66815b824773bc30, aec568e77cfad4d5 (local run); and seed 0's (run `agent-scratch/runs/off100`)
+equal main's seed 0 in `3b5baa6-main-8x4000` (same source tree): d9b790536cfca0af,
+9d5f20e996a4206a. Run time per seed is unchanged within noise (A1 1575 s,
 A2 1545 s, A3 2025 s per 1000 Myr on GitHub runners against main's 2275 s for seeds 8–15).
 
 **Tests** (all pass; fmt, clippy native and wasm32 with `-D warnings`, doc clean): fits at
@@ -90,7 +98,8 @@ batches without result (infrastructure). A1–A3's first 1000 Myr are paired wit
 3861, 3901 Myr), all by #306's speed-limit abort ("plate motion ran away … by its deforming
 sheet"), the known sheet runaway (#297) of the cold late mantle. Evaluated up to the last
 snapshot as planned, not re-run. L2's aborts come somewhat earlier (three before main's
-earliest); with 8 seeds that is suggestive, not established. The abort is in the tectonics'
+earliest), but only 5 of 8 paired seeds abort earlier (sign test p ≈ 0.7): no evidence of a
+difference. The abort is in the tectonics'
 sheet solver, which the reservoirs do not touch directly; they change it through the climate
 (erosion, sediment) and the sea level (more land). It belongs to the sheet-runaway issue.
 
@@ -109,22 +118,29 @@ Paired A1 − A0:
 | 500 | +1.93 ± 0.17 (0.82 → 2.75) | +6.8 ± 0.6 (22.4 → 29.2) | +500 / +387 / +881 / +51 | no significant change |
 | 1000 | +1.36 ± 0.14 (0.67 → 2.03) | +6.7 ± 0.6 (23.9 → 30.6) | +356 / +942 / +1047 / +172 | no significant change (−6 ± 34 m, +4 ± 6 points) |
 
-- **Why.** The start's mantle (D1) degasses 1.48× main's and the hot slabs decarbonate: of the
-  subducted altered crust ~45% survives at T_p ≈ 1580 °C (Φ threshold ~1800 km), so the deep
-  share is ~0.23 instead of main's 0.5. Both keep more carbon at the surface; the sinks
-  (mainly seafloor weathering) balance it at a higher pCO₂. The step from main is dominated by
-  the start inventory (out 8.9 vs main's ~6 Tmol/yr) more than by the slab law (in 4.2–5.1 vs
-  main's ~4.3 Tmol/yr: the larger altered crust reservoir subducts more carbon).
-- **Acceptance.** Closure residual ≤ 3.2e-14 of the reservoirs at every snapshot; N_m > 0;
+- **Why.** Two causes, separable with A3 (same water, fixed slab shares): the hot slabs
+  decarbonate (of the subducted altered crust ~45% survives at T_p ≈ 1580 °C, Φ threshold
+  ~1800 km, so the deep share is ~0.23 instead of main's 0.5), and the start's mantle (D1)
+  degasses 1.48× main's. **The slab law dominates:** paired A3 − A2 pCO₂ is −1.37 ± 0.13 bar at
+  500 Myr and −1.10 ± 0.17 at 1000 Myr, ~70–80% of the whole A2 − A0 step (+1.88 / +1.40 bar);
+  A3 ingasses 7–8 Tmol/yr against A1's 4–5 (main ~5–6 over 0–500 Myr), ~1.1e21 mol more over
+  500 Myr, which matches A3's lower surface carbon. The rest is D1's larger start inventory.
+- **Acceptance.** Closure residual ≤ 6.1e-14 of the reservoirs at every snapshot of every run (L2's maximum; ≤ 3.2e-14 in A1–A3); N_m > 0;
   no aborts. Net ingassing −4.7…−2.7 Tmol/yr: outside the planned window (−3…+5) in the first
   ~500 Myr, by the start inventory, which is D1's Earth-like total (it has to degas the carbon
   that later sits at the surface). Climate: a warmer early ocean (29–31 °C global mean, no ice),
   stratospheric H₂O lower than main's (1.2–1.6e-6 vs 2.6e-6: the escape loses less water), no
   moist greenhouse; within the climate model's range.
-- The carbon's survived share is near Höning et al.'s global φ for the carbonate and above it
-  for the altered crust (the model's slabs are older/faster than Höning's uniform spread).
-  The all-or-nothing threshold per Φ bin makes the step-to-step share noisy (SD 0.07–0.1 over
-  seeds of the per-snapshot value); the reservoirs integrate it.
+- The table's survived shares and "Höning φ" are the snapshot step's values (seed means), not
+  time means. "Höning φ" is this code's proxy of Höning et al.'s global share (a uniform spread
+  of Φ over 300–6000 km under the same threshold, `mantle::honing_share`), not their number.
+  The altered crust's share (seed SD 0.07–0.1) is above the proxy (the model's slabs are
+  older/faster than the uniform spread); the carbonate's share is noisier (SD 0.18–0.39) and
+  rises to 0.76 by 1000 Myr: carbonate and marble on subducting crust without a sea-floor age
+  get Φ from the crust's formation age (`Crust::age`), so continental margins land in the cold
+  bins. ~26% of the subducted sea floor has Φ < 300 km (diffuse contacts, slow convergence,
+  the 1 km/Myr floor; a grid effect, #64), which pulls both shares down. The all-or-nothing
+  threshold per Φ bin makes the step-to-step shares noisy; the reservoirs integrate it.
 
 ## 4. Stage 2: water (A2 vs A1, A3)
 
@@ -139,7 +155,7 @@ and inside the planned window (±6e11). Open-loop alternatives on the same slabs
 (10¹¹ kg/yr): k_deep 0: 4.3, k_deep 0.25: 3.2, fixed share 0.34: 6.3, Magni et al. (2014,
 abstract only): 18 (their law retains far more on the model's fast, old-ish slabs). Subducted
 bound water 1.8–2.0e12 kg/yr; sea floor by Φ < 300 / 300–1000 / 1000–3000 / 3000–10000 /
-> 10 000 km: 1.2 / 0.6 / 0.9 / 1.3 / 0.5 km²/yr. Water closure ≤ 2.6e-15.
+> 10 000 km: 1.2 / 0.6 / 0.9 / 1.3 / 0.5 km²/yr. Water residual ≤ 2.6e-15 in A1–A3, ≤ 2.2e-14 in L2 (this logged residual, `W_m − initial − regassed + degassed`, holds by construction; the independent check ocean + mantle + escaped = start is the planet-level unit test).
 
 **Sea level and flooding (decision D5):**
 
@@ -163,22 +179,28 @@ law (A2) the hot slabs return most of their water at the arcs and the ocean shri
 | 1000 | 1580 | 1.17 | −1.6 | 0.50 / 0.33 | 0.67 → 2.06 | 23.9 → 29.2 | 63 | 0.12 | −1.0 | 0.93 | −132 ± 15 | 52 → 43 | 18 → 21 |
 | 2000 | 1527 | 1.05 | −1.5 | 0.57 / 0.47 | 0.28 → 0.66 | 25.4 → 29.6 | 81 | 0.12 | −0.6 | 0.88 | −245 ± 47 | 49 → 44 | 20 → 23 |
 | 3000 | 1429 | 0.99 | −0.1 | 0.81 / 0.74 | 0.11 → 0.16 | 27.3 → 28.0 | 109 | 0.15 | −1.4 | 0.80 | −439 ± 90 | 37 → 31 | 26 → 30 |
-| 3500 (L2: 5 seeds) | 1388 | 0.96 | −0.7 | 0.87 / 0.86 | 0.042 → 0.051 | 27.3 → 27.1 | 125 | 0.18 | −1.6 | 0.76 | | 40 → 32 | 27 → 33 |
+| 3500 (L2: 5 seeds, L0: 8) | 1388 | 0.96 | −0.7 | 0.87 / 0.86 | 0.042 → 0.051 | 27.3 → 27.1 | 125 | 0.18 | −1.6 | 0.76 | | 40 → 32 | 27 → 33 |
 | 4000 (2 seeds each, not the same seeds: L0 0, 7; L2 3, 6) | 1351 | 0.92 | −0.5 | 0.94 / 0.96 | 0.014 → 0.018 | | 149 | 0.24 | −2.3 | 0.70 | | 55 → 24 | 22 → 40 |
 
+- **Late rows.** At 3500 Myr L2 has 5 surviving seeds; paired on those 5 seeds L2 − L0:
+  sea level −497 ± 65 m, flooded −9.0 ± 4.1 points, land +6.6 ± 2.2 points. The 4000 Myr row
+  is 2 seeds per arm and **not the same seeds**: not a comparison, only an illustration.
 - **Carbon.** As the mantle cools the slabs keep their carbon (survived share 0.5 → 0.9) and
   the mantle's inventory falls slowly to ~N_ref (0.92–0.99 after 3 Gyr): the reservoir ends
-  near today's MORB-source inventory without being aimed at it. pCO₂ converges to main's after
-  ~3 Gyr (the sinks set it). Surface carbon at 3500 Myr (exogenic + sediment carbonate +
-  altered crust + marble): **8.2e21 mol** (main: 6.5e21; Earth today 7.75e21).
+  near today's MORB-source inventory. (Under D1's Earth-like total, N_m ≈ N_ref and a surface
+  carbon ≈ today's 7.75e21 are one statement, not two independent agreements.) pCO₂
+  approaches main's (2.3× at 2000, 1.4× at 3000, 1.2× at 3500 Myr): the sinks set it. Surface carbon at 3500 Myr (exogenic + sediment carbonate +
+  altered crust + marble): **8.25e21 mol** (main on the same 5 seeds: 6.18e21; Earth today
+  7.75e21).
 - **Water.** The mantle hydrates from 39 to ~125 ppm by 3500 Myr and ~150 ppm by 4000 Myr
   (MORB source 50–200 ppm) as the retained share rises with the cooling slabs (0.12 → 0.24):
   the regassing reversal of Sandu et al. (2011) and Korenaga's hydrating mantle, here as a
-  steady growth of net regassing (−1 → −2.3e11 kg/yr) rather than a sign change (the degassing
-  is limited by the dry mantle). The ocean ends at 0.70 of the start = **0.88 of today's ocean**
-  (2 seeds) and 0.95 at 3500 Myr (5 seeds). Sea level falls ~440 m more than main's by 3 Gyr;
-  the land share rises by ~4 points; the flooded share falls by ~5–8 points (not significant
-  per snapshot before 4000 Myr).
+  net regassing that grows late (−1.0, −0.6, −1.4, −1.6, −2.3e11 kg/yr at 1000–4000 Myr, the
+  last from 2 seeds) rather than a sign change (the degassing
+  is limited by the dry mantle). The ocean is at 0.76 of the start (0.95 of today's ocean) at
+  3500 Myr (5 seeds) and 0.70 (0.88 of today's) at 4000 Myr in the 2 surviving seeds. Sea level falls ~440 m more than main's by 3 Gyr;
+  the land share rises by ~4 points; the flooded share falls by ~5 points at 2000–3000 Myr (not
+  significant per snapshot) and 9 ± 4 points at 3500 Myr (5 paired seeds).
 - How strongly the late regassing grows depends on `k_deep` (D3): the logged k_deep 0 / 0.25
   regassing at 3000 Myr are 4.3 / 3.9e11 vs the model's 3.4e11, i.e. without any warming of the
   slab interior the late net regassing would be ~1.7× the model's (−2.3 instead of −1.4e11
@@ -192,9 +214,11 @@ law (A2) the hot slabs return most of their water at the arcs and the ocean shri
   at §4–§5.
 - **For Sebastian:** (1) switch `mantle.water` on? It lowers the sea level by ~130 m per Gyr
   early and ~440 m by 3 Gyr, raises the land share by 4–5 points, and ends with 0.88× today's
-  ocean; (2) the carbon reservoir makes the first Gyr ~7 K warmer (pCO₂ 2–3 bar instead of
-  0.7–0.8); with D1's alternative (start at N_ref) the step would be smaller; (3) the
-  long-run aborts are main's (6/8 seeds), not new, but L2's come somewhat earlier.
+  ocean; (2) the reservoirs make the first Gyr ~7 K warmer (pCO₂ 2–3 bar instead of 0.7–0.8),
+  mainly through D3's decarbonation of the hot slabs (~70–80% of the step; the fixed shares
+  of A3 remove it), the rest through D1's start inventory; (3) the
+  long-run aborts (sheet runaway after ~3200 Myr) are main's (6/8 seeds), not new; L2 aborts
+  as often, with no evidence of earlier aborts.
 
 ## 7. Follow-ups (not in this PR)
 
@@ -204,6 +228,8 @@ law (A2) the hot slabs return most of their water at the arcs and the ocean shri
 - #309's volcanic H₂/S/aerosol per kg of erupted magma: the mantle's water degassing is per
   kg of processed mantle, so a per-magma H₂ can take its hydrogen from it (debit `W_m`) without
   double counting once the volcanic H₂ is booked from the mantle.
+- A1 − A0 ocean volume is −1% at 1000 Myr with water off (lakes and the gases' water use in
+  a warmer climate): not every ocean change comes from the mantle.
 - Overlap with #208 A/B (`agent/issue-208-remaining`, ridge melt-column law, sea-floor
   elevation): this PR reads the ridge melt through the carbon drivers (`ridge_melt`,
   `ridge_melt_extra`) and changes the ocean volume via `exchange_mantle_water`; it edits none of
